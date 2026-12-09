@@ -2062,6 +2062,9 @@ export function apply(ctx, config = {}) {
     } else if (type === 'update' && u) {
       const isTool = u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update'
       if (u.sessionUpdate === 'tool_call') s.retryNotice = null
+      if (isTool && s.record.engine === 'agy' && /subagent/i.test(`${u.title ?? ''} ${u.name ?? ''}`)) {
+        void refreshIndexedAgents(s, true).catch(() => {})
+      }
       if (isTool && u.toolCallId && u.status) {
         if (isPendingToolStatus(u.status)) (s.pendingTools ??= new Set()).add(u.toolCallId)
         else s.pendingTools?.delete(u.toolCallId)
@@ -2175,14 +2178,16 @@ export function apply(ctx, config = {}) {
       id:r.id, sessionId:r.id, kind:'parallel', name:r.title, status:r.taskStatus, detail:r.taskDetail,
     }))]
   }
-  async function refreshIndexedAgents(s) {
+  const hasRunningIndexedAgents = s => Boolean(s.indexedAgents?.some(agent => agent.status === 'running' || agent.status === 'in_progress'))
+  async function refreshIndexedAgents(s, refresh = false) {
     if (!s.record.remoteId || !catalog.children) return
     if (s.indexPending) return s.indexPending
     s.indexPending=(async()=>{
-      const children=await catalog.children(s.record.engine,s.record.remoteId)
+      const children=await catalog.children(s.record.engine,s.record.remoteId,refresh)
       const next=children.map(child=>({
         id:'native:'+(child.agentId || child.remoteId),agentId:child.agentId,remoteId:child.remoteId,sessionId:localIdFor(child.engine,child.remoteId) ?? child.id,
         kind:'native',name:child.title || child.remoteId,status:child.status || (child.engine === 'agy' ? 'unknown' : 'idle'),
+        ...(Number.isFinite(child.createdAt) && child.createdAt > 0 ? { createdAt: child.createdAt } : {}),
       }))
       if(JSON.stringify(next)!==JSON.stringify(s.indexedAgents||[])) {
         s.indexedAgents=next
@@ -2606,7 +2611,11 @@ export function apply(ctx, config = {}) {
     broadcastGlobalStatus()
     const finish = async (type, result) => {
       turn.settling = true
-      if (s.steering) await s.steering.promise.catch(()=>{})
+      const pendingSteer = s.steering
+      if (pendingSteer) {
+        await Promise.race([pendingSteer.promise.catch(()=>{}), pendingSteer.aborted])
+        if (s.steering === pendingSteer && pendingSteer.cancelled) s.steering = null
+      }
       s.pendingTools?.clear()
       s.permissions.clear()
       s.elicitations.clear()
@@ -2639,7 +2648,10 @@ export function apply(ctx, config = {}) {
       if (type === 'error') s.record.lastError = typeof result?.message === 'string' && result.message ? result.message : 'Request failed'
       else if (turn.steerError) s.record.lastError = turn.steerError
       else delete s.record.lastError
-      if (s.record.engine === 'agy') s.reviewArtifacts = reviewArtifacts(s.record)
+      if (s.record.engine === 'agy') {
+        s.reviewArtifacts = reviewArtifacts(s.record)
+        void refreshIndexedAgents(s, true).catch(() => {})
+      }
       save(s)
       if (type === 'error') {
         s.queuePaused = Boolean(s.record.queue.length)
@@ -2819,7 +2831,13 @@ export function apply(ctx, config = {}) {
     if (s.steering) throw reject(409,'Steering is in progress')
     const dispatched = Promise.withResolvers()
     dispatched.promise.catch(()=>{})
-    const pending = {items:new Set(entries.map(entry=>entry.item).filter(Boolean)),dispatched:dispatched.promise}
+    const aborted = Promise.withResolvers()
+    const pending = {
+      items:new Set(entries.map(entry=>entry.item).filter(Boolean)),
+      dispatched:dispatched.promise,
+      aborted:aborted.promise,
+      abort:aborted.resolve,
+    }
     s.steering = pending
     let didDispatch = false
     pending.promise = Promise.resolve().then(async()=>{
@@ -2841,7 +2859,7 @@ export function apply(ctx, config = {}) {
         const dispatch = s.record.engine === 'agy' ? boundary() : undefined
         let recorded = false
         const commit = position => {
-          if (recorded) return
+          if (recorded || (pending.cancelled && s.turn !== turn)) return
           recorded = true
           if (pending.echo) {
             if (item && Array.isArray(pending.echo.ids)) {
@@ -2897,7 +2915,7 @@ export function apply(ctx, config = {}) {
       }
       throw error
     }).finally(()=>{
-      s.steering = null
+      if (s.steering === pending) s.steering = null
       broadcast(s,'snapshot',snapshot(s))
     })
     return pending
@@ -2918,6 +2936,16 @@ export function apply(ctx, config = {}) {
       await s.cancelling
     } else if (s.turn && !s.turn.settling) {
       if (s.steering) s.steering.cancelled = true
+      s.cancelling = Promise.resolve().then(()=>s.adapter?.cancel())
+      try { await s.cancelling }
+      finally {
+        s.cancelling = null
+        scheduleRelease(s)
+        drainQueue(s)
+      }
+    } else if (s.turn?.settling && s.steering) {
+      s.steering.cancelled = true
+      s.steering.abort()
       s.cancelling = Promise.resolve().then(()=>s.adapter?.cancel())
       try { await s.cancelling }
       finally {
@@ -4442,7 +4470,10 @@ export function apply(ctx, config = {}) {
       const nextAt = Number.isFinite(requestedAt) && requestedAt > 0 ? requestedAt : Date.now()
       s.record.agyReviewDismissedAt = Math.max(Number(s.record.agyReviewDismissedAt) || 0, nextAt)
       s.unreadDone = false
-      if (s.record.engine === 'agy') s.reviewArtifacts = reviewArtifacts(s.record)
+      if (s.record.engine === 'agy') {
+        s.reviewArtifacts = reviewArtifacts(s.record)
+        void refreshIndexedAgents(s, true).catch(() => {})
+      }
       if (!s.importViewOnly) save(s)
       broadcast(s, 'snapshot', snapshot(s))
       broadcastGlobalStatus()
@@ -4497,9 +4528,14 @@ export function apply(ctx, config = {}) {
       }
       const timer = setInterval(() => res.write(': heartbeat\n\n'), 20000)
       if (!s.indexTimer) s.indexTimer=setInterval(()=>{
-        void refreshIndexedAgents(s).catch(()=>{})
+        const agyLive = s.record.engine === 'agy' && (s.busy || hasRunningIndexedAgents(s))
+        const childLive = isAgyChildTranscript(s.record)
+        const now = Date.now()
+        if (!agyLive && !childLive && now - (s.lastIndexPollAt || 0) < 5000) return
+        s.lastIndexPollAt = now
+        void refreshIndexedAgents(s, agyLive).catch(()=>{})
         void refreshNativeMetadata(s).catch(()=>{})
-      },isAgyChildTranscript(s.record) ? 2000 : 5000).unref()
+      }, s.record.engine === 'agy' ? 2000 : 5000).unref()
       res.on('close', () => {if(s.clients.size===1){clearInterval(s.indexTimer);s.indexTimer=null};clearInterval(timer); s.clients.delete(res); scheduleRelease(s)})
       return
     }
