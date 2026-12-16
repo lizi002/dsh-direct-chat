@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { engine } from '../engines/agy.mjs'
+import { inspectContinuation } from '../server/native-continuation.mjs'
+import { composeHandoffPrompt } from '../server/handoff.mjs'
 
 function varint(value: number) {
   const bytes: number[] = []
@@ -21,6 +23,49 @@ function message(fields: Record<number, number | Buffer>) {
     ? [varint(Number(field) * 8 + 2), varint(value.length), value]
     : [varint(Number(field) * 8), varint(value)]))
 }
+
+test('AGY requires the exact stored step before accepting lossy prompt logs', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'agy-prompt-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const remoteId = randomUUID(), file = join(directory, 'conversation_summaries.db')
+  const transcript = join(directory, 'brain', remoteId, '.system_generated', 'logs', 'transcript_full.jsonl')
+  await mkdir(dirname(transcript), { recursive: true })
+  await mkdir(join(directory, 'conversations'))
+  const citation = '\ue200cite\ue202turn1search2\ue202turn2view4\ue201'
+  const handoffPrompt = `<conversation_handoff>${citation}</conversation_handoff>`
+  const first = composeHandoffPrompt(handoffPrompt, 'Review')
+  const forwarded = `Reference ${citation} and a zero\u200bwidth space`
+  const web = [{ role:'user', text:'Review' }, { role:'assistant', text:'OK' },
+    { role:'user', text:forwarded }, { role:'assistant', text:'Noted' }] as const
+  const user = (step_index: number, text: string) => ({ step_index, type:'USER_INPUT', source:'USER_EXPLICIT', status:'DONE',
+    content:`<USER_REQUEST>\n${text.replace(/[\ue200-\ue202\u200b]/g,'')}\n</USER_REQUEST>` })
+  const log = [user(0, first), {type:'PLANNER_RESPONSE',content:'OK'}, user(6, forwarded),
+    {type:'PLANNER_RESPONSE',content:'Noted'}, user(9,'Next')]
+  const jsonl = log.map(row => JSON.stringify(row)).join('\n')
+  await writeFile(transcript, jsonl)
+  const read = () => engine.history.continuation({ remoteId, file })
+  const check = async () => (await inspectContinuation(web, { switched:false, handoffPrompt }, read))?.result
+  assert.equal((await check())?.status, 'conflict')
+  const db = new DatabaseSync(join(directory, 'conversations', remoteId + '.db'))
+  try {
+    db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_format INTEGER, step_payload BLOB)')
+    const set = db.prepare('INSERT OR REPLACE INTO steps VALUES (?,14,0,?)')
+    const payload = (text:string) => message({19:message({2:Buffer.from(text)})})
+    set.run(0,payload(first))
+    set.run(5,payload(forwarded))
+    for (const other of [payload(forwarded.replace('\u200b','')),payload(forwarded+'!'),Buffer.from([0xff])]) {
+      set.run(6,other)
+      assert.equal((await check())?.status,'conflict')
+    }
+    set.run(6,payload(forwarded))
+    const result=await check()
+    assert.ok(result?.status==='synced')
+    assert.deepEqual(result.messages.slice(0,4),web)
+    assert.equal(result.messages[4].text,'Next')
+    await writeFile(transcript, jsonl.replace('Reference','Modified'))
+    assert.equal((await check())?.status,'conflict')
+  } finally { db.close() }
+})
 
 test('AGY reads the matching native context estimate and each completed planner request breakdown', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'agy-metrics-'))

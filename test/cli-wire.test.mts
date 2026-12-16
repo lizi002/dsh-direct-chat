@@ -54,6 +54,41 @@ test('a timed-out probe and late response do not consume notifications or close 
   assert.deepEqual(failures, [])
 })
 
+const unicodeSeparators = 'left\u2028middle\u2029right'
+
+test('literal Unicode separators in CLI notifications and replies are not line breaks', async t => {
+  const {wire,messages,failures} = await fixture(t, `${lines}
+    lines.on('line', line => {
+      const {id} = JSON.parse(line);
+      const text = ${JSON.stringify(unicodeSeparators)};
+      send({method:'event',params:{text}});
+      send({id,result:text});
+    });`)
+  assert.equal(await wire.request('read'), unicodeSeparators)
+  assert.deepEqual(messages, [{method:'event',params:{text:unicodeSeparators}}])
+  assert.deepEqual(failures, [])
+})
+
+test('outbound CLI frames escape Unicode separators without changing their values', async t => {
+  const {wire} = await fixture(t, `${lines}
+    lines.on('line', line => {
+      try {
+        const {id,params} = JSON.parse(line);
+        send({id,result:params.text === 'left\\u2028middle\\u2029right'});
+      } catch { console.log('fragmented request'); }
+    });`)
+  assert.equal(await wire.request('write', {text:unicodeSeparators}), true)
+})
+
+test('an unterminated final reply is handled before the child exit', async t => {
+  const {wire} = await fixture(t, `${lines}
+    lines.once('line', line => {
+      const {id} = JSON.parse(line);
+      process.stdout.write(JSON.stringify({id,result:'final'}), () => process.exit(0));
+    });`)
+  assert.equal(await wire.request('read'), 'final')
+})
+
 test('close rejects all outstanding requests once and resolves only after child cleanup', async t => {
   const {wire,cwd,failures} = await fixture(t, `${lines}
     lines.on('line', line => { const msg = JSON.parse(line); if (msg.method === 'ready') send({id:msg.id,result:true}); });

@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
+import { jsonFrame, jsonLines } from './json-lines.mjs';
 import { fileURLToPath } from 'node:url';
 import { spawnSessionCli } from '../engines/cli-process.mjs';
 import { pluginVersion } from './plugin-version.mjs';
@@ -128,7 +128,6 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
   const elicitations = new Map<string, { id: RequestId }>();
   const toolUpdate = newAgyToolUpdates(() => emit('agentIndexChanged', {}));
   const forkUpdates: Frame[] = [];
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   let requestId = 0;
   let elicitationSeq = 0;
   let sessionId: string | undefined;
@@ -143,14 +142,14 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
   let transportError: unknown;
   let closing: Promise<void> | undefined;
 
-  const exited = new Promise<true>(done => child.once('close', (code, exitSignal) => {
+  const exited = new Promise<true>(done => child.once('close', async (code, exitSignal) => {
+    await reading;
     failTransport(Object.assign(new Error(`AGY ACP exited (${exitSignal ?? code})`), { agyExited: true }));
     done(true);
   }));
   onSpawn?.(exited, child.pid);
   child.stdin.on('error', failTransport);
-  lines.on('error', failTransport);
-  lines.on('line', line => {
+  function receiveLine(line: string) {
     if (!line.trim() || transportError) return;
     let message: Frame;
     try {
@@ -164,13 +163,16 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
     } catch (error) {
       failTransport(error);
     }
-  });
+  }
+  const reading = (async () => {
+    for await (const line of jsonLines(child.stdout)) receiveLine(line);
+  })().catch(failTransport);
   signal?.addEventListener('abort', abort, { once: true });
 
   function send(message: Record<string, unknown>) {
     if (transportError) throw transportError;
     try {
-      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+      child.stdin.write(jsonFrame({ jsonrpc: '2.0', ...message }));
     } catch (error) {
       failTransport(error);
       throw error;

@@ -13,6 +13,7 @@ interface Message {
 }
 type Turn = { user?: Message; assistant: Message[]; start: number }
 type ResolvePath = (file: Attachment) => string | undefined
+type PromptCheck = { attachmentPath?: ResolvePath; verifyPrompt?(row: number, expected: string): boolean }
 type Merge<M> = { status: 'current' | 'conflict' } | { status: 'synced'; additions: M[] }
 
 export function formatFilePrompt(text: string, references: readonly {name: string; mimeType: string; path: string}[]) {
@@ -139,7 +140,7 @@ export function recoverSwitchedHistory<M extends Message>(webMessages: readonly 
   return { prefix, tail, gap: gap?.rows }
 }
 
-export function compareNativeHistory<M extends Message>(webMessages: readonly Message[], nativeMessages: readonly M[], { attachmentPath, exact = false }: { attachmentPath?: ResolvePath; exact?: boolean } = {}): Merge<M> {
+export function compareNativeHistory<M extends Message>(webMessages: readonly Message[], nativeMessages: readonly M[], { attachmentPath, verifyPrompt, exact = false }: PromptCheck & { exact?: boolean } = {}): Merge<M> {
   if (!nativeMessages.length) return { status: 'current' }
   const web = turns(webMessages)
   const native = turns(nativeMessages)
@@ -147,8 +148,13 @@ export function compareNativeHistory<M extends Message>(webMessages: readonly Me
   if (exact && web.length !== native.length) return { status: 'conflict' }
 
   let candidate = 0
+  function matchesUser(saved: Turn, actual: Turn) {
+    if (!saved.user || !actual.user) return saved.user === actual.user
+    const expected = nativeUserPrompt(saved.user, attachmentPath)
+    return expected !== undefined && (expected.trim() === actual.user.text.trim() || verifyPrompt?.(actual.start, expected))
+  }
   for (let index = 0; index < Math.min(web.length, native.length); index++) {
-    if (!sameUser(web[index].user, native[index].user, attachmentPath)) return { status: 'conflict' }
+    if (!matchesUser(web[index], native[index])) return { status: 'conflict' }
     const savedReply = reply(web[index])
     // Some CLIs round timestamps to seconds. Only a repeated question AND
     // answer at a later matching clock needs disambiguation by the gap planner.
@@ -157,7 +163,7 @@ export function compareNativeHistory<M extends Message>(webMessages: readonly Me
       candidate = Math.max(candidate, index + 1)
       while (candidate < native.length && (native[candidate].user?.timestamp ?? NaN) < clock - 2000) candidate++
       const later = native[candidate]
-      if (later && (later.user?.timestamp ?? NaN) <= clock + 2000 && sameUser(web[index].user, later.user, attachmentPath) &&
+      if (later && (later.user?.timestamp ?? NaN) <= clock + 2000 && matchesUser(web[index], later) &&
           sameReply(savedReply, reply(later))) return { status: 'conflict' }
     }
     const nativeReply = reply(native[index])
@@ -195,20 +201,20 @@ export function compareNativeTail<M extends Message>(previousMessages: readonly 
   return { status: 'synced', additions: nativeMessages }
 }
 
-export function planNativeMerge<M extends Message>(web: readonly M[], native: readonly M[], options: {
-  nativeTailStart?: number; verified: number; switched: boolean; attachmentPath?: ResolvePath
+export function planNativeMerge<M extends Message>(web: readonly M[], native: readonly M[], options: PromptCheck & {
+  nativeTailStart?: number; verified: number; switched: boolean
   blockedUsers?: ReadonlySet<number>
 }) {
-  const { nativeTailStart, verified, switched, attachmentPath } = options
+  const { nativeTailStart, verified, switched, attachmentPath, verifyPrompt } = options
   const start = nativeTailStart ?? web.length
   if (start < verified || start > web.length || !Number.isSafeInteger(start)) return { status: 'conflict' as const }
   const blocked = new Set(Array.from(options.blockedUsers ?? [], index => native[index]))
   let prefix: readonly M[] = start === web.length ? web : web.slice(0, start)
-  let result = compareNativeHistory(verified ? prefix.slice(verified) : prefix, native, { attachmentPath })
+  let result = compareNativeHistory(verified ? prefix.slice(verified) : prefix, native, { attachmentPath, verifyPrompt })
   if (!verified && result.status === 'conflict') {
     const recovered = recoverSwitchedHistory(prefix, native)
     if (recovered && (switched || (recovered.gap && compareNativeHistory(recovered.prefix,
-        native.slice(0, native.length - recovered.tail.length), { attachmentPath, exact: true }).status === 'current'))) {
+        native.slice(0, native.length - recovered.tail.length), { attachmentPath, verifyPrompt, exact: true }).status === 'current'))) {
       if (recovered.gap?.some(row => blocked.has(row))) return { status: 'conflict' as const }
       prefix = recovered.prefix
       result = recovered.tail.length ? { status: 'synced', additions: recovered.tail } : { status: 'current' }

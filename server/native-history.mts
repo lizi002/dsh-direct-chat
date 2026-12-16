@@ -3,7 +3,7 @@ import { createReadStream, existsSync, readdirSync, realpathSync, statSync } fro
 import { open } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { createInterface } from 'node:readline'
+import { jsonLines } from './json-lines.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { createZstdDecompress } from 'node:zlib'
 import { titlePrefix } from './preview-text.mjs'
@@ -57,15 +57,13 @@ export async function* transcriptLines(path: string, start = 0, observe?: (chunk
   if (observe) source.on('data', chunk => observe(typeof chunk === 'string' ? Buffer.from(chunk) : chunk))
   const input = path.endsWith('.zst') ? source.pipe(createZstdDecompress()) : source
   if (input !== source) source.on('error', error => input.destroy(error))
-  const reader = createInterface({ input, crlfDelay: Infinity })
   try {
-    for await (const line of reader) {
+    for await (const line of jsonLines(input)) {
       let value: unknown
       try { value = JSON.parse(line) } catch { continue }
       if (value && typeof value === 'object') yield value as Row
     }
   } finally {
-    reader.close()
     input.destroy()
     source.destroy()
   }

@@ -17,6 +17,7 @@ export interface NativeWindow {
   blockedUsers?: ReadonlySet<number>
   disconnected?: boolean
   fileBacked?: boolean
+  verifyPrompt?(row: number, expected: string): boolean
   checkpoint?(saved: readonly SessionMessage[]): NativeCursor | undefined
 }
 
@@ -45,9 +46,11 @@ export async function inspectContinuation(web: readonly SessionMessage[], { hand
     // The CLI received the envelope once. Only project an exact match in the comparison copy.
     if (handoffPrompt && window.start === 0 && options.nativeTailStart !== 0 && web[0]?.role === 'user' && rows[0].role === 'user') {
       const text = nativeUserPrompt(web[0], options.attachmentPath)
-      if (text && composeHandoffPrompt(handoffPrompt, text) === rows[0].text) rows[0] = { ...rows[0], text }
+      const expected = text && composeHandoffPrompt(handoffPrompt, text)
+      if (text && expected && (expected === rows[0].text || window.verifyPrompt?.(0, expected))) rows[0] = { ...rows[0], text }
     }
-    const result = planNativeMerge<SessionMessage>(web, rows, { ...options, verified: window.start, blockedUsers: window.blockedUsers })
+    const result = planNativeMerge<SessionMessage>(web, rows, { ...options, verified: window.start,
+      blockedUsers: window.blockedUsers, verifyPrompt: window.verifyPrompt })
     return { window, result }
   }
   const check = await inspect(cursor)

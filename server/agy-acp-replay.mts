@@ -1,5 +1,6 @@
 import { agyCommandExecution, agyCommandResult, agyToolActivity } from './agy-tool-activity.mjs'
 import { appendExecutionText, completeExecution } from './command-execution.mjs'
+import { unwrapAgyUserText } from './agy-user-text.mjs'
 import type { toolLocations } from './tool-preview.mjs'
 
 type Row = Record<string, unknown>
@@ -55,12 +56,6 @@ function record(value: unknown): Row | undefined {
   return value !== null && typeof value === 'object' ? value as Row : undefined
 }
 
-function unwrapUserPrompt(text: string): string {
-  const match = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(text)
-  if (match) return match[1].trim()
-  return text.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '').trim() || text
-}
-
 function textBlock(value: unknown): string {
   const item = record(value)
   return item?.type === 'text' && typeof item.text === 'string' ? item.text : ''
@@ -96,7 +91,7 @@ export function matchesPromptEcho(echo: PromptEcho, content: unknown): boolean {
   if (!chunk) return false
   const combined = echo.received + chunk
   for (const candidate of [combined, chunk]) {
-    if (candidate.trim() === echo.text || unwrapUserPrompt(candidate) === echo.text) return true
+    if (candidate.trim() === echo.text || unwrapAgyUserText(candidate) === echo.text) return true
   }
   echo.received = [combined, chunk].find(candidate => mayContinuePromptEcho(candidate, echo.text)) ?? ''
   return false
@@ -264,7 +259,7 @@ export function createAgyReplay(): { receive(update: AgyUpdate): void; finish():
 
   function finish(): HistoryRow[] {
     flushActivity()
-    return history.map(message => message.role === 'user' ? { ...message, text: unwrapUserPrompt(message.text) } : message)
+    return history.map(message => message.role === 'user' ? { ...message, text: unwrapAgyUserText(message.text) } : message)
       .filter(message => message.text.trim() || message.thought || message.tools?.length)
   }
 

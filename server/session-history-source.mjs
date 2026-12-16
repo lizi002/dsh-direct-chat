@@ -56,6 +56,10 @@ function importRevision(entry, preview) {
 function nativeRevision(entry) {
   const { file } = entry;
   const sources = file && entry.engine === "agy" ? ["transcript_full.jsonl", "transcript.jsonl"].map((name) => join(dirname(file), "brain", entry.remoteId, ".system_generated", "logs", name)) : [file];
+  if (file && entry.engine === "agy") {
+    const db = join(dirname(file), "conversations", entry.remoteId + ".db");
+    sources.push(db, db + "-wal");
+  }
   const stats = sources.map((source) => {
     try {
       return source ? statSync(source, { bigint: true, throwIfNoEntry: false }) : void 0;
@@ -73,7 +77,7 @@ function nativeRevision(entry) {
     entry.remoteId,
     fileOnly && reusableForPrompt ? null : entry.updatedAt,
     sources,
-    stats.map((stat2) => stat2 && [stat2.dev, stat2.ino, stat2.size, stat2.mtimeNs, stat2.ctimeNs].map(String))
+    stats.map((stat2, index) => stat2 && !(entry.engine === "agy" && index === 3 && !stat2.size) && [stat2.dev, stat2.ino, stat2.size, stat2.mtimeNs, stat2.ctimeNs].map(String) || null)
   ]);
   return { key, hasFile, reusableForPrompt };
 }

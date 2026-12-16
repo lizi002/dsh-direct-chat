@@ -107,22 +107,27 @@ function recoverSwitchedHistory(webMessages, nativeMessages) {
   const tail = nativeMessages.slice(native[end + 1]?.start ?? nativeMessages.length);
   return { prefix, tail, gap: gap?.rows };
 }
-function compareNativeHistory(webMessages, nativeMessages, { attachmentPath, exact = false } = {}) {
+function compareNativeHistory(webMessages, nativeMessages, { attachmentPath, verifyPrompt, exact = false } = {}) {
   if (!nativeMessages.length) return { status: "current" };
   const web = turns(webMessages);
   const native = turns(nativeMessages);
   if (!web || !native) return { status: "conflict" };
   if (exact && web.length !== native.length) return { status: "conflict" };
   let candidate = 0;
+  function matchesUser(saved, actual) {
+    if (!saved.user || !actual.user) return saved.user === actual.user;
+    const expected = nativeUserPrompt(saved.user, attachmentPath);
+    return expected !== void 0 && (expected.trim() === actual.user.text.trim() || verifyPrompt?.(actual.start, expected));
+  }
   for (let index = 0; index < Math.min(web.length, native.length); index++) {
-    if (!sameUser(web[index].user, native[index].user, attachmentPath)) return { status: "conflict" };
+    if (!matchesUser(web[index], native[index])) return { status: "conflict" };
     const savedReply = reply(web[index]);
     const clock = web[index].user?.timestamp, other = native[index].user?.timestamp;
     if (native.length > web.length && clock && other && other < clock) {
       candidate = Math.max(candidate, index + 1);
       while (candidate < native.length && (native[candidate].user?.timestamp ?? NaN) < clock - 2e3) candidate++;
       const later = native[candidate];
-      if (later && (later.user?.timestamp ?? NaN) <= clock + 2e3 && sameUser(web[index].user, later.user, attachmentPath) && sameReply(savedReply, reply(later))) return { status: "conflict" };
+      if (later && (later.user?.timestamp ?? NaN) <= clock + 2e3 && matchesUser(web[index], later) && sameReply(savedReply, reply(later))) return { status: "conflict" };
     }
     const nativeReply = reply(native[index]);
     if (sameReply(savedReply, nativeReply)) continue;
@@ -155,18 +160,18 @@ function compareNativeTail(previousMessages, nativeMessages) {
   return { status: "synced", additions: nativeMessages };
 }
 function planNativeMerge(web, native, options) {
-  const { nativeTailStart, verified, switched, attachmentPath } = options;
+  const { nativeTailStart, verified, switched, attachmentPath, verifyPrompt } = options;
   const start = nativeTailStart ?? web.length;
   if (start < verified || start > web.length || !Number.isSafeInteger(start)) return { status: "conflict" };
   const blocked = new Set(Array.from(options.blockedUsers ?? [], (index) => native[index]));
   let prefix = start === web.length ? web : web.slice(0, start);
-  let result = compareNativeHistory(verified ? prefix.slice(verified) : prefix, native, { attachmentPath });
+  let result = compareNativeHistory(verified ? prefix.slice(verified) : prefix, native, { attachmentPath, verifyPrompt });
   if (!verified && result.status === "conflict") {
     const recovered = recoverSwitchedHistory(prefix, native);
     if (recovered && (switched || recovered.gap && compareNativeHistory(
       recovered.prefix,
       native.slice(0, native.length - recovered.tail.length),
-      { attachmentPath, exact: true }
+      { attachmentPath, verifyPrompt, exact: true }
     ).status === "current")) {
       if (recovered.gap?.some((row) => blocked.has(row))) return { status: "conflict" };
       prefix = recovered.prefix;

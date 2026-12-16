@@ -6,6 +6,8 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { agyDataDirectory as dataDirectory, agyIdeDataDirectory } from '../server/agy-session-history.mjs'
 import { messageClock, nativeUuid, openNativeDatabase } from '../server/native-history.mjs'
+import { unwrapAgyUserText } from '../server/agy-user-text.mjs'
+import { jsonLines } from '../server/json-lines.mjs'
 import { metricCount, recentTranscript, recentTranscriptLines, summedUsage, totalInput, turnMetrics } from '../server/persisted-metrics.mjs'
 import { agyCommandExecution, agyToolActivity, agyTranscriptCommandResult } from '../server/agy-tool-activity.mjs'
 import { completeExecution } from '../server/command-execution.mjs'
@@ -186,13 +188,6 @@ function list({ home = homedir(), directory, remoteId }: { home?: string; direct
   return [...byId.values()]
 }
 
-function unwrapAgyUserText(text: unknown) {
-  if (typeof text !== 'string') return ''
-  const match = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(text)
-  if (match) return match[1].trim()
-  return text.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '').trim()
-}
-
 function markIntermediateCommentary(rows: TranscriptMessage[]): TranscriptMessage[] {
   return rows.map((msg, i) => {
     if (msg.role === 'assistant' && rows[i + 1]?.role === 'assistant') {
@@ -218,8 +213,9 @@ async function transcriptFileMessages(logFile: string) {
     const before = await handle.stat({ bigint:true })
     if (!before.isFile() || !before.size) return null
     // Stop at the original EOF even if the CLI keeps appending steps.
-    const lines = handle.readLines({ end:Number(before.size) - 1, highWaterMark:128 * 1024, autoClose:false })
+    const lines = jsonLines(handle.createReadStream({ end:Number(before.size) - 1, highWaterMark:128 * 1024, autoClose:false }))
     const rows: TranscriptMessage[] = []
+    const userSteps = new Map<number, number>()
     let pendingThought = ''
     let pendingTools: TranscriptTool[] = []
     let pendingSteps: TranscriptStep[] = []
@@ -272,7 +268,12 @@ async function transcriptFileMessages(logFile: string) {
       if (step?.type === 'USER_INPUT') {
         flushTo()
         const text = unwrapAgyUserText(step.content)
-        if (text) rows.push({ role: 'user', text, ...messageClock(step.created_at) })
+        if (text) {
+          if (step.source === 'USER_EXPLICIT' && step.status === 'DONE' && metricCount(step.step_index)) {
+            userSteps.set(rows.length, step.step_index)
+          }
+          rows.push({ role: 'user', text, ...messageClock(step.created_at) })
+        }
         else usageTracker.reset()
       } else if (step?.type === 'PLANNER_RESPONSE') {
         const thinking = typeof step.thinking === 'string' ? step.thinking.trim() : ''
@@ -321,7 +322,7 @@ async function transcriptFileMessages(logFile: string) {
     const after = await stat(logFile, { bigint:true }).catch(() => undefined)
     if (!after || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
         before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) return changedLog
-    return rows.length ? markIntermediateCommentary(rows) : null
+    return rows.length ? { rows: markIntermediateCommentary(rows), userSteps } : null
   } catch {
     return null
   } finally { await handle.close() }
@@ -340,7 +341,12 @@ async function continuation({ file, remoteId }: HistoryLocation) {
       const result = first === changedLog ? await transcriptFileMessages(log) : first
       // An unstable full log is not evidence that the shorter fallback is authoritative.
       if (result === changedLog || (first === changedLog && !result)) return { rows: [], start: 0 }
-      if (result) return { rows: result, start: 0, fileBacked: name === 'transcript_full.jsonl' }
+      if (result) {
+        const { rows, userSteps } = result
+        const full = name === 'transcript_full.jsonl'
+        return { rows, start: 0, fileBacked: full, verifyPrompt: full ? (row: number, expected: string) =>
+          verifyStoredInput(file, remoteId, userSteps.get(row), rows[row].text, expected) : undefined }
+      }
     }
   }
   return { rows: ftsMessages(file, remoteId), start: 0 }
@@ -419,6 +425,19 @@ function protoFields(bytes: unknown, field: number) {
 }
 
 const protoField = (bytes: unknown, field: number) => protoFields(bytes, field).at(-1)
+
+// AGY strips private-use citation markers and some invisible characters in JSONL.
+// The lossy projection only selects a candidate; the original user step must match byte for byte.
+function verifyStoredInput(file: string, remoteId: string, step: number | undefined, logged: string, expected: string) {
+  if (step === undefined || !nativeUuid.test(remoteId) || expected.replace(/[\ue000-\uf8ff\u200b\ufeff]/g, '').trim() !== logged) return false
+  let db
+  try {
+    db = openNativeDatabase(join(dirname(file), 'conversations', remoteId + '.db'))
+    const row = db?.prepare('SELECT step_payload FROM steps WHERE idx=? AND step_type=14 AND step_format=0').get(step)
+    const input = protoField(protoField(row?.step_payload, 19), 2)
+    return input instanceof Uint8Array && Buffer.from(expected).equals(input)
+  } catch { return false } finally { db?.close() }
+}
 
 function includesStep(value: number | Uint8Array, index: number) {
   if (!(value instanceof Uint8Array)) return value === index

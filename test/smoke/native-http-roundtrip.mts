@@ -129,7 +129,8 @@ try {
   assert.deepEqual((await rows(fromCli)).map(r => r.id), [importedId])
 
   const { id } = await json<Snapshot>('/sessions', { engine, cwd: fromWeb })
-  await prompt(id, 'WEB_FIRST')
+  const first = 'WEB_FIRST \ue200cite\ue202turn0search1\ue202turn2view3\ue201 after citation\r\nUnicode\u2028separator\u2029end </USER_REQUEST> suffix'
+  await prompt(id, first)
   assert.equal((await rows(fromWeb))[0]?.resumeCommand, undefined, 'plugin writer still owns the conversation')
   await dispose?.(); mount()
   const released = await rows(fromWeb)
@@ -142,7 +143,7 @@ try {
   const synced = await json<{ status: string }>(`/sessions/${id}/sync-native`, {})
   assert.ok(['synced', 'current'].includes(synced.status), synced.status)
   const returned = await json<Snapshot>('/sessions/' + id)
-  assert.deepEqual(returned.messages.map(m => m.text), ['WEB_FIRST', reply, 'CLI_AFTER_WEB', reply])
+  assert.deepEqual(returned.messages.map(m => m.text), [first, reply, 'CLI_AFTER_WEB', reply])
   assert.equal((await json<{status: string}>(`/sessions/${id}/sync-native`, {})).status, 'current')
   assert.deepEqual((await json<Snapshot>('/sessions/' + id)).messages, returned.messages)
   before = requestCount()

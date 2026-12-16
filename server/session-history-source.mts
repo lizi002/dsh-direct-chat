@@ -77,6 +77,10 @@ export function nativeRevision(entry: RevisionSource) {
   const sources = file && entry.engine === 'agy'
     ? ['transcript_full.jsonl', 'transcript.jsonl'].map(name => join(dirname(file), 'brain', entry.remoteId, '.system_generated', 'logs', name))
     : [file]
+  if (file && entry.engine === 'agy') {
+    const db = join(dirname(file), 'conversations', entry.remoteId + '.db')
+    sources.push(db, db + '-wal')
+  }
   const stats = sources.map(source => {
     try { return source ? statSync(source, { bigint:true, throwIfNoEntry:false }) : undefined }
     catch (error) {
@@ -92,6 +96,7 @@ export function nativeRevision(entry: RevisionSource) {
   const reusableForPrompt = stats.some(info => info?.isFile() && info.ino !== 0n)
   // AGY may read SQLite instead of either file. Keep the index clock in its key.
   const key = JSON.stringify([entry.engine, entry.remoteId, fileOnly && reusableForPrompt ? null : entry.updatedAt, sources,
-    stats.map(stat => stat && [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String))])
+    stats.map((stat, index) => stat && !(entry.engine === 'agy' && index === 3 && !stat.size) &&
+      [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String) || null)])
   return { key, hasFile, reusableForPrompt }
 }

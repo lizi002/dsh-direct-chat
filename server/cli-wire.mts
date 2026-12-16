@@ -1,4 +1,4 @@
-import { createInterface } from 'node:readline'
+import { jsonFrame, jsonLines } from './json-lines.mjs'
 import { spawnSessionCli } from '../engines/cli-process.mjs'
 import { wireProtocol } from './cli-wire-protocol.mjs'
 
@@ -65,7 +65,7 @@ export function openCliWire(engine: Engine, command: string, args: string[], { c
 
   function send(message: unknown) {
     if (failure) throw failure
-    child.stdin.write(JSON.stringify(message) + '\n')
+    child.stdin.write(jsonFrame(message))
   }
 
   async function request(method: string, params?: Record<string,unknown>, optionalTimeout?: number, signal?: AbortSignal) {
@@ -94,16 +94,15 @@ export function openCliWire(engine: Engine, command: string, args: string[], { c
   }
 
   child.stdin.on('error', () => { void close(new Error(`${label} connection closed`)) })
-  child.on('close', (code, signal) => {
+  child.on('close', async (code, signal) => {
+    await reading
     clearTimeout(termTimer)
     clearTimeout(killTimer)
     stop(new Error(`${label} exited (${signal ?? code})`))
     ended.resolve()
   })
 
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
-  lines.on('error', () => { void close(new Error(`${label} connection closed`)) })
-  lines.on('line', line => {
+  function receive(line: string) {
     if (failure || !line.trim()) return
     try {
       const frame = protocol.decode(JSON.parse(line))
@@ -115,7 +114,10 @@ export function openCliWire(engine: Engine, command: string, args: string[], { c
         else request.resolve(frame.result)
       }
     } catch { void close(new Error(`${label} sent an invalid protocol message`)) }
-  })
+  }
+  const reading = (async () => {
+    for await (const line of jsonLines(child.stdout)) receive(line)
+  })().catch(() => { void close(new Error(`${label} connection closed`)) })
   return { request, send, close }
 }
 
