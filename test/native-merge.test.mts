@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
+import { composeHandoffPrompt } from '../server/handoff.mjs'
+import { inspectContinuation } from '../server/native-continuation.mjs'
 import { compareNativeHistory, compareNativeTail, formatFilePrompt, planNativeMerge, recoverSwitchedHistory } from '../server/native-merge.mjs'
 
 const user = <T extends object>(text: string, fields?: T) => ({ role: 'user', text, ...fields })
@@ -131,6 +133,24 @@ test('matches the exact native suffix generated for web file attachments', () =>
   const noPrompt = [user('', { attachments: files }), assistant('Done')]
   assert.deepEqual(compareNativeHistory(noPrompt, makeNative(formatFilePrompt('', references)), { attachmentPath }),
     { status: 'conflict' })
+})
+
+test('an exact handoff with file references admits a CLI continuation without rewriting either opening', async () => {
+  const handoffPrompt = '<conversation_handoff>prior work</conversation_handoff>'
+  const file = { name: 'note.txt', mimeType: 'text/plain' }, path = resolve('media', 'note.txt')
+  const web = [{ role: 'user', text: 'Review', attachments: [{ type: 'file', ...file }] },
+    { role: 'assistant', text: 'Reviewed' }] as const
+  const prompt = composeHandoffPrompt(handoffPrompt, formatFilePrompt(web[0].text, [{ ...file, path }]))
+  const next = { role: 'user', text: 'Next' } as const
+  const rows = [{ role: 'user', text: prompt }, web[1], next] as const
+  const check = (location: string) => inspectContinuation(web, { switched: false, handoffPrompt,
+    attachmentPath: () => location }, async () => ({ rows, start: 0 }))
+  assert.equal((await check(resolve('other', 'note.txt')))?.result.status, 'conflict')
+  const result = (await check(path))?.result
+  assert.ok(result?.status === 'synced')
+  assert.deepEqual(result.messages, [...web, next])
+  assert.equal(web[0].text, 'Review')
+  assert.equal(rows[0].text, prompt)
 })
 
 test('an empty base can accept a first user turn, but a missing web prefix conflicts', () => {

@@ -2,17 +2,24 @@
 import { createHash, getHashes } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
-import { planNativeMerge } from "./native-merge.mjs";
+import { composeHandoffPrompt } from "./handoff.mjs";
+import { nativeUserPrompt, planNativeMerge } from "./native-merge.mjs";
 import { compactMessages } from "./transcript-activity.mjs";
-async function inspectContinuation(web, options, read, cursor) {
+function openingHandoffPrompt({ engine, handoffFrom: source, handoffContext: context, pendingHandoff }) {
+  if (pendingHandoff || !source?.id || !source.sessionId || !source.engine || context?.id !== source.id || context.targetEngine !== engine || context.source?.sessionId !== source.sessionId || context.source.engine !== source.engine || typeof context.prompt !== "string") return;
+  return context.prompt;
+}
+async function inspectContinuation(web, { handoffPrompt, ...options }, read, cursor) {
   async function inspect(position) {
     const window = await read(position).catch(() => void 0);
     if (!window?.rows.length) return;
-    const result = window.disconnected ? { status: "conflict" } : planNativeMerge(
-      web,
-      compactMessages(window.rows),
-      { ...options, verified: window.start, blockedUsers: window.blockedUsers }
-    );
+    if (window.disconnected) return { window, result: { status: "conflict" } };
+    const rows = compactMessages(window.rows);
+    if (handoffPrompt && window.start === 0 && options.nativeTailStart !== 0 && web[0]?.role === "user" && rows[0].role === "user") {
+      const text = nativeUserPrompt(web[0], options.attachmentPath);
+      if (text && composeHandoffPrompt(handoffPrompt, text) === rows[0].text) rows[0] = { ...rows[0], text };
+    }
+    const result = planNativeMerge(web, rows, { ...options, verified: window.start, blockedUsers: window.blockedUsers });
     return { window, result };
   }
   const check = await inspect(cursor);
@@ -54,5 +61,6 @@ async function continuationFile(file, remoteId, web, cursor) {
 }
 export {
   continuationFile,
-  inspectContinuation
+  inspectContinuation,
+  openingHandoffPrompt
 };

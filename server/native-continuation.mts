@@ -1,9 +1,10 @@
 import { createHash, getHashes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { planNativeMerge } from './native-merge.mjs'
+import { composeHandoffPrompt } from './handoff.mjs'
+import { nativeUserPrompt, planNativeMerge } from './native-merge.mjs'
 import { compactMessages } from './transcript-activity.mjs'
-import type { SessionMessage } from './session-storage.mjs'
+import type { SessionMessage, SessionRecord } from './session-storage.mjs'
 
 export interface NativeCursor {
   file: string; remoteId: string; identity: string; bytes: number; digest: string
@@ -22,15 +23,31 @@ export interface NativeWindow {
 export type ContinuationReader = (entry: { file: string; remoteId: string }, web: readonly SessionMessage[],
   cursor?: NativeCursor) => Promise<NativeWindow>
 
-type MergeOptions = Omit<Parameters<typeof planNativeMerge<SessionMessage>>[2], 'verified' | 'blockedUsers'>
+type MergeOptions = Omit<Parameters<typeof planNativeMerge<SessionMessage>>[2], 'verified' | 'blockedUsers'> & {
+  handoffPrompt?: string
+}
 
-export async function inspectContinuation(web: readonly SessionMessage[], options: MergeOptions,
+export function openingHandoffPrompt({ engine, handoffFrom: source, handoffContext: context, pendingHandoff }:
+  Pick<SessionRecord, 'engine' | 'handoffFrom' | 'handoffContext' | 'pendingHandoff'>) {
+  if (pendingHandoff || !source?.id || !source.sessionId || !source.engine || context?.id !== source.id ||
+      context.targetEngine !== engine || context.source?.sessionId !== source.sessionId ||
+      context.source.engine !== source.engine || typeof context.prompt !== 'string') return
+  return context.prompt
+}
+
+export async function inspectContinuation(web: readonly SessionMessage[], { handoffPrompt, ...options }: MergeOptions,
   read: (cursor?: NativeCursor) => Promise<NativeWindow>, cursor?: NativeCursor) {
   async function inspect(position?: NativeCursor) {
     const window = await read(position).catch(() => undefined)
     if (!window?.rows.length) return
-    const result = window.disconnected ? { status: 'conflict' as const } : planNativeMerge<SessionMessage>(web,
-      compactMessages(window.rows), { ...options, verified: window.start, blockedUsers: window.blockedUsers })
+    if (window.disconnected) return { window, result: { status: 'conflict' as const } }
+    const rows = compactMessages(window.rows)
+    // The CLI received the envelope once. Only project an exact match in the comparison copy.
+    if (handoffPrompt && window.start === 0 && options.nativeTailStart !== 0 && web[0]?.role === 'user' && rows[0].role === 'user') {
+      const text = nativeUserPrompt(web[0], options.attachmentPath)
+      if (text && composeHandoffPrompt(handoffPrompt, text) === rows[0].text) rows[0] = { ...rows[0], text }
+    }
+    const result = planNativeMerge<SessionMessage>(web, rows, { ...options, verified: window.start, blockedUsers: window.blockedUsers })
     return { window, result }
   }
   const check = await inspect(cursor)

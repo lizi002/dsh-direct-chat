@@ -36,19 +36,23 @@ function turns(messages: readonly Message[]) {
   return result
 }
 
-function sameUser(web?: Message, native?: Message, attachmentPath?: ResolvePath) {
-  if (!web || !native) return web === native
+export function nativeUserPrompt(web: Message, attachmentPath?: ResolvePath) {
   const files = web.attachments?.filter(attachment => attachment?.type === 'file') ?? []
-  if (!files.length) return web.text.trim() === native.text.trim()
+  if (!files.length) return web.text
   const references = []
   for (const file of files) {
     const { name, mimeType } = file
-    if (typeof name !== 'string' || !name || typeof mimeType !== 'string' || !mimeType) return false
+    if (typeof name !== 'string' || !name || typeof mimeType !== 'string' || !mimeType) return
     const path = attachmentPath?.(file)
-    if (typeof path !== 'string' || !isAbsolute(path)) return false
+    if (typeof path !== 'string' || !isAbsolute(path)) return
     references.push({ name, mimeType, path })
   }
-  return formatFilePrompt(web.text, references).trim() === native.text.trim()
+  return formatFilePrompt(web.text, references)
+}
+
+function sameUser(web?: Message, native?: Message, attachmentPath?: ResolvePath) {
+  if (!web || !native) return web === native
+  return nativeUserPrompt(web, attachmentPath)?.trim() === native.text.trim()
 }
 
 function reply(turn: Turn) {

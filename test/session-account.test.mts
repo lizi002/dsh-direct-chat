@@ -10,6 +10,7 @@ import { hasSavedSession, savedSession } from './session-db-fixture.mts'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { nativeId } from '../server/native-history.mjs'
+import { buildHandoffDisplayContext, buildHandoffPackage, composeHandoffPrompt } from '../server/handoff.mjs'
 import { terminalResumeCommand } from '../server/terminal-resume.mjs'
 
 const envProfile=(id:string,value=id)=>({id,name:id,kind:'env',env:{ACCOUNT:value}})
@@ -2122,6 +2123,46 @@ test('legacy web footers recover only matching native transcript metadata, leavi
   assert.deepEqual(matching[1],{...web[1],timestamp:20,completedAt:22,turnUsage})
   assert.deepEqual((await call('GET','/sessions/'+ids[1])).data.messages,web)
   assert.equal(engines.codex.starts.length,0)
+})
+
+test('manual delivery verifies the original handoff on the first CLI prompt only',async t=>{
+  const {dir,store,call,mount,engines}=await fixture(t,{agy:{},codex:{}})
+  const sourceSessionId=randomUUID(), text='Please review this'
+  await writeFile(join(store,sourceSessionId+'.json'),JSON.stringify({id:sourceSessionId,engine:'agy',remoteId:randomUUID(),cwd:dir,
+    messages:[{role:'user',text:'Question'},{role:'assistant',text}]}))
+  const source={engine:'agy',sessionId:sourceSessionId}, turns=[{user:{text:'Original task'}}]
+  const {prompt}=buildHandoffPackage({source,turns})
+  const context=buildHandoffDisplayContext({id:randomUUID(),source,targetEngine:'codex',turns,prompt})
+  const first={role:'user',text:'Continue'}, answer={role:'assistant',text:'Done'}
+  const wrapped={...first,text:composeHandoffPrompt(prompt,first.text)}
+  const targets=new Map<string,string>()
+  for (const mode of ['changed context','wrong export','wrong source','changed reply','later turn','matching']) {
+    const id=randomUUID(), remoteId=randomUUID()
+    targets.set(mode,id)
+    const follow=mode==='later turn' ? [first,answer] : []
+    const handoffFrom={...source,id:mode==='wrong export' ? randomUUID() : context.id,
+      sessionId:mode==='wrong source' ? randomUUID() : sourceSessionId}
+    await writeFile(join(store,id+'.json'),JSON.stringify({id,engine:'codex',remoteId,cwd:dir,
+      handoffFrom,handoffContext:context,messages:[first,answer,...follow]}))
+    engines.codex.imports.push({remoteId,cwd:dir,createdAt:1,updatedAt:2,messages:[
+      mode==='changed context' ? {...wrapped,text:wrapped.text.replace('Original task','Other task')} : wrapped,
+      mode==='changed reply' ? {...answer,text:'Other reply'} : answer,...(follow.length ? [wrapped,answer] : [])]})
+  }
+  await mount()
+  for (const [mode,targetSessionId] of targets) {
+    const response=await call('POST','/handoff/message',{sourceSessionId,targetSessionId,targetEngine:'codex',targetCwd:dir,
+      messageIndex:1,role:'assistant',text,requestId:randomUUID()})
+    if (mode!=='matching') {
+      assert.equal(response.data.code,'handoff_target_conflict',mode)
+      assert.equal(engines.codex.starts.length,0)
+      continue
+    }
+    assert.equal(response.status,202,response.data.error)
+    assert.deepEqual(engines.codex.prompts.map(p=>p.text),[text])
+    engines.codex.turns[0].resolve({stopReason:'end_turn'})
+    await setImmediate()
+    assert.equal((await call('GET','/sessions/'+targetSessionId)).data.messages[0].text,first.text)
+  }
 })
 
 test('a diverged web transcript may send its saved text but cannot receive a turn',async t=>{

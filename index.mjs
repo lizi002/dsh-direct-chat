@@ -52,7 +52,7 @@ import { agyAccountPrecheck, isResumeAdapterIdValid, knownNativeLayout, planSess
 import { normalizeCwdKey } from "./shared/workspace-path.mjs";
 import { supportsNativeSync } from "./shared/native-sync.mjs";
 import { createSessionEvents } from "./server/session-events.mjs";
-import { inspectContinuation } from "./server/native-continuation.mjs";
+import { inspectContinuation, openingHandoffPrompt } from "./server/native-continuation.mjs";
 import { pendingQueueItem } from "./server/turn-input.mjs";
 import { createSessionTurns } from "./server/session-turns.mjs";
 import { createModelRefresh } from "./server/session-model-refresh.mjs";
@@ -953,6 +953,7 @@ function apply(ctx, config = {}) {
       const cursor = s.nativeCursor?.account === account ? s.nativeCursor?.position : void 0;
       const prefix = nativeTailStart == null ? web : web.slice(0, nativeTailStart);
       const inspected = await inspectContinuation(web, {
+        handoffPrompt: openingHandoffPrompt(r),
         nativeTailStart,
         switched: Boolean(r.hasWebTurns && previousNativeIds(r).length && !isChild(r, entry)),
         attachmentPath: (attachment) => {
