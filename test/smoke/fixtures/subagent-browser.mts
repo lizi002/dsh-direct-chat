@@ -55,7 +55,13 @@ export async function checkSubagentViews(context: BrowserContext, address: strin
         }, fixture[engine])
         const intro = page.getByRole('dialog').getByRole('button', {name:'继续', exact:true})
         await page.addLocatorHandler(intro, () => intro.click())
-        await page.goto(address)
+        // Separate host startup from the child's status and transcript deadlines.
+        const eventsPath = `/api/direct-chat/sessions/${encodeURIComponent(fixture[engine])}/events`
+        const [stream] = await Promise.all([
+          page.waitForResponse(response => new URL(response.url()).pathname === eventsPath, {timeout:8000}),
+          page.goto(address),
+        ])
+        assert.equal(stream.status(), 200)
         const status = (text:string) => page.locator('.dchat-transcript .dchat-status').getByText(text, {exact:true})
         if (engine === 'claude') {
           const trigger = page.locator('button.dchat-agent-trigger')

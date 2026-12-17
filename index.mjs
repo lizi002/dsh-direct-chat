@@ -1011,6 +1011,9 @@ function apply(ctx, config = {}) {
   function isAgyChildTranscript(r) {
     return r.engine === "agy" && r.imported && r.parentId && !r.requestId && !r.hasWebTurns;
   }
+  function publishChildTranscript(s) {
+    if (s.clients.size && isAgyChildTranscript(s.record)) broadcast(s, "snapshot", snapshot(s));
+  }
   async function syncImportedFromEntry(s, entry, mode = "poll", owner) {
     const r = s.record;
     const isolatedAgy = r.engine === "agy" && agyHistoryProfileId(r) !== "default" && !isAgyChildTranscript(r);
@@ -1052,6 +1055,7 @@ function apply(ctx, config = {}) {
       }
       if (!s.importViewOnly) save(s);
       if (["codex", "agy"].includes(r.engine)) shutdown.release(s);
+      publishChildTranscript(s);
       return true;
     })().finally(() => {
       s.nativeSync = null;
@@ -1089,7 +1093,7 @@ function apply(ctx, config = {}) {
       }
     }
     const titleChanged = entry.nativeTitle ? setNativeTitle(s, entry.nativeTitle, false) : false;
-    if (artifactsChanged || synced || wasArchived !== isArchived(s.record) || titleChanged) broadcast(s, "snapshot", snapshot(s));
+    if (artifactsChanged || synced && !isAgyChildTranscript(s.record) || wasArchived !== isArchived(s.record) || titleChanged) broadcast(s, "snapshot", snapshot(s));
     if (artifactsChanged || wasArchived !== isArchived(s.record)) broadcastGlobalStatus();
   }
   const { emit: publishEvent, finishActivity, updateQuestionStep, settlePendingQuestions } = createSessionEvents({
@@ -1977,6 +1981,7 @@ function apply(ctx, config = {}) {
           session.record.messages = messages;
           if (upgraded) save(session);
         }
+        publishChildTranscript(session);
       }
       return session;
     }
@@ -2707,7 +2712,7 @@ function apply(ctx, config = {}) {
         return json(res, 200, { messages });
       }
       const changed = await syncImportedFromEntry(s2, entry, "force");
-      broadcast(s2, "snapshot", snapshot(s2));
+      if (!changed || !isAgyChildTranscript(r)) broadcast(s2, "snapshot", snapshot(s2));
       return json(res, 200, { status: nativeSyncBusy(s2) ? "busy" : s2.nativeReadUnavailable ? "unavailable" : s2.nativeConflict ? "conflict" : changed ? "synced" : "current" });
     }
     if (action === "config" && req.method === "POST") {

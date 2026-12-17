@@ -305,6 +305,45 @@ test('web and imported sessions synchronize terminal history and resume the same
     assert.deepEqual((await call('GET','/'+id)).data.messages,messages)
   })
 
+  for (const newerSummary of [false, true]) {
+    await t.test(`AGY child completion reaches the open stream when a terminal lookup wins (newer summary: ${newerSummary})`, async t => {
+      const remoteId = randomUUID(), childId = nativeId('agy', remoteId)
+      const logs = join(temp, 'brain', remoteId, '.system_generated', 'logs')
+      await mkdir(logs, { recursive: true })
+      const transcript = join(logs, 'transcript.jsonl')
+      await writeFile(transcript, 'running')
+      const child = { ...entry, id: childId, remoteId, parentId: id, nativeParent: entry.remoteId,
+        file: join(temp, 'conversation_summaries.db'), status: 'running', messages: [{ role: 'user', text: 'start' }] }
+      historyMod.entries.set(childId, child)
+      const snapshots: Snapshot[] = []
+      const ready = Promise.withResolvers<void>()
+      const completed = Promise.withResolvers<void>()
+      t.mock.timers.enable({ apis: ['setInterval'] })
+      const stream = openEvents(childId, event => {
+        if (event.type === 'snapshot') {
+          snapshots.push(event.data)
+          ready.resolve()
+        } else if (event.data === 'completed') completed.resolve()
+      })
+      try {
+        await ready.promise
+        assert.equal(snapshots[0].observedAgentStatus, 'running')
+        const messages = [...child.messages, { role: 'assistant', text: 'quick result' }]
+        historyMod.entries.set(childId, { ...child, status: 'completed', messages, updatedAt: child.updatedAt + Number(newerSummary) })
+        await writeFile(transcript, 'completed with result')
+        const list = () => call('GET', `/${childId}/terminal?list=1`)
+        assert.equal((await list()).status, 200)
+        assert.deepEqual(snapshots.at(-1)?.messages, messages)
+        assert.equal(snapshots.at(-1)?.busy, false)
+        await list()
+        t.mock.timers.tick(2000)
+        await completed.promise
+        assert.equal(snapshots.length, 2)
+        assert.ok(!registry.resumed.some(row => row.resumeId === remoteId))
+      } finally { stream.close() }
+    })
+  }
+
   await t.test('open AGY child streams new transcript messages while its summary timestamp is unchanged', async t => {
     const remoteId = randomUUID()
     const childId = nativeId('agy', remoteId)

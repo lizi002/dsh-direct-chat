@@ -983,6 +983,11 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
   function isAgyChildTranscript(r: SessionRecord) {
     return r.engine === 'agy' && r.imported && r.parentId && !r.requestId && !r.hasWebTurns
   }
+  // A lookup (including the terminal list) can consume the new revision before
+  // the stream's next poll. Publish once where the child transcript is applied.
+  function publishChildTranscript(s: LiveSession) {
+    if (s.clients.size && isAgyChildTranscript(s.record)) broadcast(s, 'snapshot', snapshot(s))
+  }
   async function syncImportedFromEntry(s: LiveSession, entry: Entry | undefined, mode: HistoryCheck = 'poll', owner?: BindingChange) {
     const r = s.record
     const isolatedAgy = r.engine === 'agy' && agyHistoryProfileId(r) !== 'default' && !isAgyChildTranscript(r)
@@ -1025,6 +1030,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       }
       if (!s.importViewOnly) save(s)
       if (['codex', 'agy'].includes(r.engine)) shutdown.release(s)
+      publishChildTranscript(s)
       return true
     })().finally(() => { s.nativeSync = null })
     return s.nativeSync
@@ -1060,7 +1066,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       }
     }
     const titleChanged=entry.nativeTitle ? setNativeTitle(s,entry.nativeTitle,false) : false
-    if(artifactsChanged || synced || wasArchived!==isArchived(s.record) || titleChanged) broadcast(s,'snapshot',snapshot(s))
+    if(artifactsChanged || (synced && !isAgyChildTranscript(s.record)) || wasArchived!==isArchived(s.record) || titleChanged) broadcast(s,'snapshot',snapshot(s))
     if(artifactsChanged || wasArchived!==isArchived(s.record)) broadcastGlobalStatus()
   }
   const { emit: publishEvent, finishActivity, updateQuestionStep, settlePendingQuestions } = createSessionEvents({
@@ -1820,6 +1826,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
           session.record.messages=messages
           if (upgraded) save(session)
         }
+        publishChildTranscript(session)
       }
       return session
     }
@@ -2420,7 +2427,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
         return json(res, 200, { messages })
       }
       const changed = await syncImportedFromEntry(s, entry, 'force')
-      broadcast(s, 'snapshot', snapshot(s))
+      if (!changed || !isAgyChildTranscript(r)) broadcast(s, 'snapshot', snapshot(s))
       return json(res, 200, { status: nativeSyncBusy(s) ? 'busy' : s.nativeReadUnavailable ? 'unavailable' : s.nativeConflict ? 'conflict' : changed ? 'synced' : 'current' })
     }
     if (action==='config' && req.method==='POST') {
