@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, toNamespacedPath } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { HistoryBusy, replaceHistoryEntry } from './history-write.mjs'
 import { appendConflictLog, compareComparableValues, createSymlink, refreshSharedLink, sameFile, sameResolvedPath, type LinkStatus, type MigrationOptions } from './profile-files.mjs'
@@ -26,9 +26,12 @@ function snapshotSqliteConnection(dbPath: string, snapshotPath: string, connecti
   const tmp = join(dirname(snapshotPath), `${randomUUID()}.tmp`)
   writeFileSync(tmp, '', {mode: 0o600, flag: 'wx'})
   try {
+    // SQLite needs the Windows extended path even when fs can create the file,
+    // since the snapshot journal adds its own suffix.
+    const sqliteTmp = toNamespacedPath(tmp)
     const db = connection ?? new DatabaseSync(dbPath, { readOnly: true })
-    try { db.prepare('VACUUM INTO ?').run(tmp) } finally { if (!connection) db.close() }
-    const verify = new DatabaseSync(tmp, { readOnly: true })
+    try { db.prepare('VACUUM INTO ?').run(sqliteTmp) } finally { if (!connection) db.close() }
+    const verify = new DatabaseSync(sqliteTmp, { readOnly: true })
     try {
       const check = verify.prepare('PRAGMA integrity_check').get()
       if (check?.integrity_check !== 'ok') {
@@ -119,7 +122,8 @@ function mergeSqliteDatabase(isolatedDb: string, nativeDb: string, {
     }
 
     // Validate required tables exist in isolated DB BEFORE touching nativeDb.
-    const probe = new DatabaseSync(sourceToAttach, { readOnly: true })
+    const sqliteSnapshot = toNamespacedPath(sourceToAttach)
+    const probe = new DatabaseSync(sqliteSnapshot, { readOnly: true })
     try {
       if (rejectConflicts) {
         for (const {name} of probe.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all()) {
@@ -159,7 +163,7 @@ function mergeSqliteDatabase(isolatedDb: string, nativeDb: string, {
         }
       }
 
-      target.prepare('ATTACH DATABASE ? AS legacy').run(sourceToAttach)
+      target.prepare('ATTACH DATABASE ? AS legacy').run(sqliteSnapshot)
       let inserted = 0
       let updated = 0
       const conflicts: Conflict[] = []

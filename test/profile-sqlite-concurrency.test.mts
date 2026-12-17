@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import fs, { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, toNamespacedPath } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
 import { ensureSharedSqliteLink } from '../server/profile-sqlite.mjs'
@@ -57,6 +57,31 @@ function fsHooks(t: TestContext) {
 }
 
 for (const mode of ['DELETE', 'WAL']) {
+  test(`${mode}: Windows long backup paths preserve both histories on failure and retry`, {skip: process.platform !== 'win32'}, t => {
+    const {root, native, isolated} = fixture(t)
+    create(isolated, mode)
+    create(native, mode, 'native')
+    const backupDir = join(root, ...Array<string>(10).fill('中文 migration backups 0123456789'))
+    const isoBackup = join(backupDir, 'isolated-isolated.db')
+    const nativeBackup = join(backupDir, 'native-native.db')
+
+    // Block publication of the second snapshot after the first was verified.
+    fs.mkdirSync(nativeBackup, {recursive:true})
+    assert.equal(ensureSharedSqliteLink(native, isolated, {tables, backupDir}).status, 'failed')
+    assert.deepEqual(ids(isolated), ['isolated'])
+    assert.deepEqual(ids(native), ['native'])
+    assert.deepEqual(ids(toNamespacedPath(isoBackup)), ['isolated'])
+    assert.deepEqual(fs.readdirSync(backupDir).sort(), ['isolated-isolated.db', 'native-native.db'])
+    fs.rmdirSync(nativeBackup)
+
+    assert.equal(ensureSharedSqliteLink(native, isolated, {tables, backupDir}).status, 'migrated')
+    assert.deepEqual(ids(toNamespacedPath(isoBackup)), ['isolated'])
+    assert.deepEqual(ids(toNamespacedPath(nativeBackup)), ['native'])
+    assert.deepEqual(ids(native), ['isolated', 'native'])
+    assert.deepEqual(ids(isolated), ['isolated', 'native'])
+    assert.equal(ensureSharedSqliteLink(native, isolated, {tables, backupDir}).status, 'linked')
+  })
+
   test(`${mode}: failure to link the migrated database leaves the original usable`, t => {
     const {native, isolated} = fixture(t)
     create(isolated, mode)
