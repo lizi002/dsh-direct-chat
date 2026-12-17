@@ -4,7 +4,7 @@
 
 | Direct Chat | 适配 DSH（精确版本） | 发布状态 | 验证范围 |
 | --- | --- | --- | --- |
-| `0.2.0-pre.3` | `0.3.0-rc.3` | 本地预览包，未发布 | Linux Web；[Windows 待验](windows-preview.zh-CN.md)，macOS、桌面版待验 |
+| `0.2.0-pre.3` | `0.3.0-rc.3` | 本地预览包，未发布 | Linux Web；[Windows Web 隔离试装](windows-preview.zh-CN.md)（模拟 CLI）；Windows 真实 CLI、macOS、桌面版待验 |
 | `0.2.0-pre.2` | `0.2.2-rc.5` | 本地预览包 | Linux Web 试装；Windows、macOS 待验 |
 | `0.2.0-pre.1` | `0.2.2-rc.5` | 本地预览包 | Linux Web 试装；Windows、macOS 待验 |
 | `0.1.0` | 未记录 | 历史开发版本 | 不追认兼容范围 |

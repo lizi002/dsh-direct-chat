@@ -2,6 +2,8 @@
 
 本次只测 **Direct Chat `0.2.0-pre.3` + DSH `0.3.0-rc.3`** 的 Web 配置。见[逐版兼容表](compatibility.zh-CN.md)。不要用 WSL 代替 Windows 原生测试，也不要把 Web 试装当成桌面版安装。
 
+2026-12-17 已在 Windows 原生环境使用模拟 CLI 和合成历史完成隔离 Web 试装。真实 CLI 和桌面端仍待验。原 `pre.3` 预览包手动合并历史时，过长的备份路径可能导致 SQLite 无法创建快照。源码已修复，原安装包仍受影响。遇到此类错误请保留源库和备份，先检查哪些条目已经合并，再决定如何重试。
+
 ## 先隔离数据
 
 建议用单独的 Windows 测试用户或沙盒、测试账号和无敏感数据的仓库。**`DSH_HOME` 只隔离 DSH 和插件数据，不隔离原生 CLI 的配置、历史、凭据管理器或实际工作区。** 同一原生会话不要让插件和外部 CLI 同时写入。
@@ -51,12 +53,14 @@ dsh web --host 127.0.0.1 --port 0
 
 ## 从源码验证
 
-登录终端测试需要宿主提供的 `node-pty`。如果使用默认路径安装的 Windows 桌面版，可在隔离测试用户的新 PowerShell 窗口中进入源码目录，安装开发依赖后执行以下命令。其他安装位置请把路径改为对应的宿主依赖目录。
+在隔离测试用户的新 PowerShell 窗口中进入源码目录，按锁文件安装开发依赖。升级桌面版不会同步更新源码目录的 `node_modules`。登录终端测试需要宿主提供的完整 `node-pty`，包括 JavaScript 入口和 Windows 原生模块。下例适用于依赖已展开的安装。如果只有 `app.asar` 和 `app.asar.unpacked`，请把路径换成同版本宿主完整展开后的 `dsh/node_modules`。单独指向 `app.asar.unpacked` 会缺少 JavaScript 入口。
 
 ```powershell
 $env:NODE_PATH = Join-Path $env:LOCALAPPDATA 'Programs/DeepSeek Harness/resources/app/dsh/node_modules'
-node -p "require.resolve('node-pty')"
+node -p "typeof require('node-pty').spawn === 'function' || process.exit(1)"
+if ($LASTEXITCODE -ne 0) { throw 'Check the complete DSH node_modules path' }
 npm run build:server
+if ($LASTEXITCODE -ne 0) { throw 'Server build failed' }
 npm test
 ```
 
