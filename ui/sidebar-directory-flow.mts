@@ -3,8 +3,18 @@ import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots'
 export const nativeDirectorySlot = 'sidebar.workspaces.directoryFlow'
 export const sidebarDirectorySlot = 'direct-chat.sidebar.directoryFlow'
 export const sidebarActionsSlot = 'direct-chat.sidebar.row.action'
-type NativeSlot = typeof nativeDirectorySlot | 'sidebar.workspaces.session.row.action'
-type ChildSlot = typeof sidebarDirectorySlot | typeof sidebarActionsSlot
+export const sidebarLeadingSlot = 'direct-chat.sidebar.row.leading'
+export const sidebarTrailingSlot = 'direct-chat.sidebar.row.trailing'
+export const sidebarHoverSlot = 'direct-chat.sidebar.row.hover'
+const nativeSlots = {
+  [sidebarDirectorySlot]: nativeDirectorySlot,
+  [sidebarActionsSlot]: 'sidebar.workspaces.session.row.action',
+  [sidebarLeadingSlot]: 'sidebar.session.row.leading',
+  [sidebarTrailingSlot]: 'sidebar.session.row.trailing',
+  [sidebarHoverSlot]: 'sidebar.session.row.hover',
+} as const
+export type ChildSlot = keyof typeof nativeSlots
+type NativeSlot = typeof nativeSlots[ChildSlot]
 
 type Options = Pick<StoredEntry,'select'|'inject'|'locale'>
 type Entry = Options & Pick<StoredEntry,'component'> & Partial<Pick<StoredEntry,'options'>>
@@ -18,8 +28,8 @@ export type DirectorySlots = {
 // The merged browser can only render its own child slots. Keep the host's
 // elected components and injection factories, including permission checks.
 export function connectSidebarChildren(slots: DirectorySlots, target: ChildSlot) {
-  const list = target === sidebarActionsSlot
-  const nativeSlot = list ? 'sidebar.workspaces.session.row.action' : nativeDirectorySlot
+  const list = target !== sidebarDirectorySlot
+  const nativeSlot = nativeSlots[target]
   const mounted = new Map<Entry, Dispose>()
   const sync = () => {
     const entries = slots.entriesOfSlot(nativeSlot)

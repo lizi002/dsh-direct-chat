@@ -28,10 +28,11 @@ export function nativeSessionHeader(session?: LiveHeader) {
   return session?.header ?? session
 }
 type Events = Iterable<NativeEvent>
-type Observation = {header?: Header; events?: Events; [Symbol.dispose]?(): void}
+type EventReader = {readEvents(from: number, to: number): Promise<readonly NativeEvent[]>}
+type Observation = Disposable & {header: Header; cursor?: number; data?: EventReader}
 type Services = {
   sessionQuery?: {observeSession(id: string, options: {signal?: AbortSignal; projectionMode: 'none'}): Promise<Observation | null>}
-  sessions?: {get(id: string): LiveHeader & {snapshotEvents?(seq: number): Events; events?: Events} | undefined}
+  sessions?: {get(id: string): LiveHeader & Partial<EventReader> & {seq?: number} | undefined}
 }
 type Context = Services & {get?<K extends keyof Services>(key: K): Services[K]}
 
@@ -395,7 +396,11 @@ export async function readNativeSessionForHandoff(ctx: Context, sessionId: strin
   const service = <K extends keyof Services>(key: K) => {
     try { return ctx.get?.(key) ?? ctx[key] } catch { return ctx[key] }
   }
-  const read = (header: Header, events: Events) => {
+  const read = async (header: Header, data: EventReader, end: number) => {
+    if (!Number.isSafeInteger(end) || end < 0) return null
+    const events = await data.readEvents(0, end)
+    signal?.throwIfAborted()
+    if (events.length !== end) return null
     const extracted = extractNativeEvents(events)
     return {
       engine: 'native', sessionId, cwd: header.cwd || '',
@@ -418,18 +423,20 @@ export async function readNativeSessionForHandoff(ctx: Context, sessionId: strin
     if (observation) {
       try {
         signal?.throwIfAborted()
-        if (observation.events) return read(observation.header ?? {}, observation.events)
+        // Hold the observation until the exact captured range has been read.
+        if (observation.data && observation.cursor !== undefined) {
+          return await read(observation.header, observation.data, observation.cursor + 1)
+        }
       } finally {
-        observation?.[Symbol.dispose]?.()
+        observation[Symbol.dispose]()
       }
     }
   }
 
   const sessionsSvc = service('sessions')
   const live = typeof sessionsSvc?.get === 'function' ? sessionsSvc.get(sessionId) : undefined
-  if (live) {
-    const events = live.snapshotEvents?.(0) ?? live.events
-    if (events) return read(nativeSessionHeader(live) ?? {}, events)
+  if (live?.readEvents && live.seq !== undefined) {
+    return read(nativeSessionHeader(live) ?? {}, {readEvents:live.readEvents.bind(live)}, live.seq)
   }
   return null
 }

@@ -62,8 +62,8 @@ export function patchWorkspaceBrowser(source: string) {
     '        {rows.map((node) => {\n          if ((node as any).directChat) return extension.renderRow(node, RowsCss, timeLabel(node.updatedAt, now, t), directChatFormatTime)\n          const active = drag !== null && drag.pinned === node.pinned',
     'FlatList directChat row')
   source = replaceExact(source,
-    '  renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu,\n  t,\n}: WorkspaceBrowserProps) {',
-    '  renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu,\n  t,\n  extension,\n}: WorkspaceBrowserProps & { extension?: any }) {',
+    '  t,\n}: WorkspaceBrowserProps) {',
+    '  t,\n  extension,\n}: WorkspaceBrowserProps & { extension?: any }) {',
     'WorkspaceBrowser params')
   source = replaceExact(source,
     '        <div className={clsx(css.headerActions, wide && searchExpanded && css.headerActionsHidden)}>',
@@ -83,7 +83,8 @@ export function patchWorkspaceBrowser(source: string) {
     '      selectedIds={[\n        "agent:" + extension.agent,\n        groupBy,', 'Selected Agent')
   source = replaceExact(source, "icon: <IconArchiveCheckOutlineRegular /> },",
     "icon: <IconArchiveCheckOutlineRegular /> },\n        ...extension.agentItems,", 'Agent choices')
-  source = replaceExact(source, "        if (id === 'workspace' ||", "        if (id.startsWith('agent:')) extension.setAgent(id.slice(6))\n        else if (id === 'workspace' ||", 'Agent selection')
+  source = replaceExact(source, "    if (id === 'workspace' ||", "    if (id.startsWith('agent:')) extension.setAgent(id.slice(6))\n    else if (id === 'workspace' ||", 'Agent selection')
+  source = replaceExact(source, '[onArchivedFilterPick, onGroupPick, onOrderPick]', '[extension.setAgent, onArchivedFilterPick, onGroupPick, onOrderPick]', 'Agent selection dependencies')
   source = replaceExact(source, "{wide && (normalizedQuery !== ''", "{wide && (normalizedQuery !== '' && !extension.directOnly", 'Agent search results')
   source = replaceExact(source, ": groupBy === 'flat'", ": groupBy === 'flat' || (normalizedQuery && extension.directOnly)", 'Filtered search list')
   source = replaceExact(source, '<FlatList\n                extension={extension}', '<FlatList\n                extension={{ ...extension, query: normalizedQuery }}', 'Filtered search query')

@@ -27,6 +27,16 @@ test('package and relative registry entry points share the same module', () => {
   assert.equal(packageRegistry, relativeRegistry)
 })
 
+test('history prewarming is explicit and requires a continuation reader', async () => {
+  const registry = relativeRegistry.createEngineRegistry({ engines: ['codex', 'claude', 'agy'] })
+  await registry.ready
+  assert.deepEqual(registry.list().filter(e => e.history?.prewarmAfterTurn).map(e => e.id), ['codex'])
+  for (const invalid of [{continuation: true}, {prewarmAfterTurn: true}, {prewarmAfterTurn: 'yes'}]) {
+    const history = { list: () => [], messages: () => [], ...invalid }
+    assert.throws(() => registry.register({...definition('invalid'), history}), /history/)
+  }
+})
+
 test('DSH grants require an explicit module, matching ID and declared protocol', async t => {
   const writeEngine = await engineFixtures(t)
   const file = await writeEngine('agent', `export default {id:'agent',label:'Agent',start(){},dshProtocol:'openai-responses'}`)

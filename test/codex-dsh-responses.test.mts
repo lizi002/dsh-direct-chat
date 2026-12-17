@@ -5,7 +5,7 @@ import { Agent, createServer, request, type ClientRequest, type IncomingMessage 
 import { Duplex, PassThrough, Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import { ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, ImageBlock, StreamChunk } from '@deepseek-ai/dsh-llm/types'
 import { handleCodexResponses } from '../server/codex-dsh-responses.mjs'
 import { codexRequest } from '../server/codex-responses-request.mjs'

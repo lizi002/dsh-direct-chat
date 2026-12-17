@@ -1,4 +1,5 @@
-import type { SessionPendingInteractionBase, SessionStatus } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionPendingInteractionBase } from '@deepseek-ai/dsh-client-ui-session/client'
+import type { SessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { DirectStatus } from './direct-status-store.mts'
 import { engineLabel } from './engine-catalog.mts'
 import { petTerminalKey, type createNativeFailures } from './pet-failures.mts'
@@ -13,7 +14,7 @@ type NativeRow = Pick<HostRow, 'id' | 'title' | 'archived' | 'blank' | 'pendingI
   displayTitle?: string; updatedAt?: number; retainedBy?: { mainView?: number } | null
 }
 export type NativeSessions = { byId: Readonly<Record<string, NativeRow | null | undefined>> }
-export type NativeStatus = Partial<Pick<SessionStatus, 'running' | 'completionUnread'>> & { pendingInteraction?: Interaction }
+export type NativeStatus = Partial<Pick<SessionStatus, 'running' | 'completionUnread' | 'completionFailed'>> & { pendingInteraction?: Interaction }
 type TaskData = {
   direct: readonly DirectStatus[]
   native: NativeSessions
@@ -74,6 +75,7 @@ export function sessionPetTasks({ direct, native, live, status, archived, engine
     const state = (pending ?? row.pendingInteraction) ? 'attention'
       : failure ? 'error'
       : (current?.running ?? row.running) ? 'running'
+      : current?.completionUnread && current.completionFailed ? 'error'
       : (current?.completionUnread ?? row.completed) ? 'done' : null
     if (!state) continue
     items.push({

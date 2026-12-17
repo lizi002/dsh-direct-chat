@@ -14,6 +14,7 @@ export type HostRow = RowBase & {
   running?: boolean
   runningSubagentCount?: number
   completed?: boolean
+  failed?: boolean
   sidebarNativeAccountKey?: string
 }
 export type DirectNode<Row extends DirectRow = DirectRow> = {
@@ -187,7 +188,7 @@ function nativeState(row: HostRow, failures: Pick<ReadonlySet<string>, 'has'>): 
   if (row.pendingInteraction) return 'attention'
   if (failures.has(row.id)) return 'error'
   if (row.running || (row.runningSubagentCount ?? 0) > 0) return 'running'
-  if (row.completed) return 'done'
+  if (row.completed) return row.failed ? 'error' : 'done'
 }
 
 export function paintNativeRows<Row extends SidebarRow>(rows: readonly Row[], failures: Pick<ReadonlySet<string>, 'has'>,

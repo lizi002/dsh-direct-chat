@@ -15,7 +15,7 @@ import { HideTestsSwitch, LensControl, LensMenu, ViewedProgress, type LensProps 
 import type { ReviewActions } from '@deepseek-ai/dsh-experimental-client-ui-forge/src/client/ReviewComposer.tsx'
 import { ReviewThread, useFileReview } from '@deepseek-ai/dsh-experimental-client-ui-forge/src/client/ReviewThread.tsx'
 import { ViewOptionsMenu } from '@deepseek-ai/dsh-experimental-client-ui-forge/src/client/ViewOptionsMenu.tsx'
-import { drawnLines, matchesHunks, textLines } from '@deepseek-ai/dsh-experimental-client-ui-forge/src/client/diff-rows.ts'
+import { drawnLines, matchesHunks, revealGap, textLines, type GapExpansion, type GapReveal } from '@deepseek-ai/dsh-experimental-client-ui-forge/src/client/diff-rows.ts'
 import { changedFileTree, filesInTreeOrder } from '@deepseek-ai/dsh-experimental-client-ui-forge/src/client/file-tree.ts'
 import { en, zh } from '@deepseek-ai/dsh-experimental-client-ui-forge/src/client/locales.ts'
 import { formatReviewComment, type ReviewSource } from '@deepseek-ai/dsh-experimental-client-ui-forge/src/client/review.ts'
@@ -38,7 +38,7 @@ export type ForgeChangesProps = {
   t: ForgeChangesTranslate
 }
 type LoadedDiff = { scope: LocalDiffScope; revision: number; value: ForgeLocalDiff | null; error: ForgeKey | null }
-type Gap = { text: DiffFileText; open: ReadonlySet<number> }
+type Gap = { text: DiffFileText; open: ReadonlyMap<number, GapReveal> }
 type Drafts = ReturnType<typeof createForgeReviewDrafts>
 type ChangesBodyProps = Pick<ForgeChangesProps, 'onQuote' | 't'> & {
   id?: string; scope: LocalDiffScope; setScope: (scope: LocalDiffScope) => void; current: LoadedDiff | null
@@ -46,7 +46,7 @@ type ChangesBodyProps = Pick<ForgeChangesProps, 'onQuote' | 't'> & {
 }
 
 const emptyFiles: readonly ForgeDiffFile[] = []
-const noGaps: ReadonlySet<number> = new Set()
+const noGaps: ReadonlyMap<number, GapReveal> = new Map()
 const noContext: ReadonlyMap<string, Gap> = new Map()
 const emptyDraftState: Pick<ReturnType<Drafts['getSnapshot']>, 'threads' | 'error'> = { threads: [], error: null }
 const noDraftSubscription = () => () => {}
@@ -137,6 +137,7 @@ function ChangesBody({ id, scope, setScope, current, reading, refresh, available
   const [treeState, setTreeState] = useState(initialTree)
   const [treePosition, setTreePosition] = useState<FileTreePosition>('left')
   const [treeWidth, setTreeWidth] = useState(240)
+  const [lensWidth, setLensWidth] = useState(0)
   const [chosen, setChosen] = useState(() => new Map<string, boolean>())
   const [revealed, setRevealed] = useState(() => new Set<string>())
   const [wanted, setWanted] = useState<string | null>(null)
@@ -201,15 +202,15 @@ function ChangesBody({ id, scope, setScope, current, reading, refresh, available
     else entries.delete(path)
     return { owner: data, entries }
   })
-  const expandGap = (file: ForgeDiffFile, index: number) => {
+  const expandGap = (file: ForgeDiffFile, index: number, expansion: GapExpansion) => {
     if (id === undefined) return
     if (context.has(file.path) || contextRequests.current.has(file.path)) {
-      setGap(file.path, latest => latest && { ...latest, open: new Set([...latest.open, index]) })
+      setGap(file.path, latest => latest && { ...latest, open: revealGap(latest.open, index, expansion) })
       return
     }
     const request = new AbortController()
     contextRequests.current.set(file.path, request)
-    setGap(file.path, { text: 'loading', open: new Set([index]) })
+    setGap(file.path, { text: 'loading', open: revealGap(undefined, index, expansion) })
     setNotice(null)
     void readForgeDiffText(id, scope, file, request.signal)
       .then(text => {
@@ -265,11 +266,17 @@ function ChangesBody({ id, scope, setScope, current, reading, refresh, available
   const handlers = useMemo<DiffFileHandlers>(() => ({
     toggle: file => choose(file.path, !live.current.isExpanded(file)),
     reveal: path => setRevealed(previous => new Set([...previous, path])),
-    expand: (file, index) => live.current.expandGap(file, index),
+    expand: (file, index, expansion) => live.current.expandGap(file, index, expansion),
+    readContext: () => {}, // Keep reads explicit: expanding a gap is the only context request.
     view: (file, viewed) => live.current.markViewed(file, viewed),
     actions: file => live.current.fileActions(file),
     section: (path, element) => { if (element) sections.current.set(path, element); else sections.current.delete(path) },
-    nextThread: () => {}, // Local changes have no host review threads.
+    // Direct Chat passes no write controls, host threads, annotations, plugin rows, or hunk folds.
+    write: () => {},
+    nextThread: () => {},
+    annotation: () => null,
+    fileMenu: () => null,
+    unfold: () => {},
     reach,
   }), [reach])
   const review = useMemo<ReviewActions>(() => ({
@@ -312,7 +319,10 @@ function ChangesBody({ id, scope, setScope, current, reading, refresh, available
   })
   const toggleSplit = () => setSplit(value => !value)
   const toggleWrap = () => setWrap(value => !value)
-  const toggleTests = () => setHideTests(value => !value)
+  const toggleTests = () => {
+    if (!hideTests && lens === 'test') setLens('all')
+    setHideTests(value => !value)
+  }
   const expansionLabel = t(anyExpanded ? 'diff.collapseAll' : 'diff.expandAll')
   const treeAction = treePosition === 'left' ? 'diff.moveFileTreeRight' : treePosition === 'right' ? 'diff.hideFileTree' : 'diff.showFileTreeLeft'
   const total = files.reduce((sum, file) => {
@@ -328,7 +338,7 @@ function ChangesBody({ id, scope, setScope, current, reading, refresh, available
 
   return <div className="dchat-forge-body" onKeyDown={keyboard}>
     <div className={css.toolbar} data-tree={tree} style={toolbarStyle}>
-      {tree !== 'hidden' && <div className={css.lensCell}><LensControl {...lensProps} /></div>}
+      {tree !== 'hidden' && <div className={css.lensCell}><LensControl {...lensProps} need={setLensWidth} /></div>}
       <div ref={toolbar} className={css.toolbarMain}>
         <ScopeMenu scope={scope} choose={setScope} available={available} t={t} />
         <span className={css.filesSlot}><ChangedFilesMenu {...navigatorProps} visible /></span>
@@ -356,7 +366,8 @@ function ChangesBody({ id, scope, setScope, current, reading, refresh, available
             </Tool>
           </span>}
           <ViewOptionsMenu visible options={{ anyExpanded, hasFiles: Boolean(files.length), toggleExpansion, split, toggleSplit, wrap,
-            toggleWrap, hideTests: allFiles.length ? hideTests : undefined, toggleTests, refresh }} t={t} />
+            toggleWrap, hideTests: allFiles.length ? hideTests : undefined, toggleTests, refresh: available ? refresh : undefined,
+            lenses: [], chooseLens: () => {}, plugins: () => null }} t={t} />
         </span>
       </div>
     </div>
@@ -376,14 +387,15 @@ function ChangesBody({ id, scope, setScope, current, reading, refresh, available
           const renamed = file.status === 'renamed' && previousPath !== null
           const badge = file.status === 'added' ? t('diff.newFile') : file.status === 'deleted' ? t('diff.deletedFile') :
             renamed ? t('diff.renamed', { from: previousPath }) : ''
-          return <DiffFile key={JSON.stringify([path, digest])} {...{ file, t, handlers, review, split, wrap, badge }} visible
+          const badgeLetter = file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : renamed ? 'R' : ''
+          return <DiffFile key={JSON.stringify([path, digest])} {...{ file, t, handlers, review, split, wrap, badge, badgeLetter }} visible
             expanded={isExpanded(file)} large={drawnLines(file) > largeFileLines} revealed={revealed.has(path)}
             text={state?.text} open={state?.open ?? noGaps} tooltip={renamed ? t('diff.renamedPath', { from: previousPath, path }) : path}
             viewed={viewedStateOf(marks, path, digest)} viewedNote={t('viewed.hint')} viewedDisabled={false} />
         })}
         {orphanPaths.map(path => <MissingFileDrafts key={path} {...{ path, review, t }} />)}
       </div>
-      {allFiles.length > 0 && <FileTreePane {...navigatorProps} id={treeId} position={treePosition} onWidth={setTreeWidth} />}
+      {allFiles.length > 0 && <FileTreePane {...navigatorProps} id={treeId} position={treePosition} least={lensWidth} onWidth={setTreeWidth} />}
     </div>
   </div>
 }

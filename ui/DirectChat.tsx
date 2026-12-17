@@ -56,7 +56,7 @@ function readDraftConfigs(): Record<string, unknown> {
   } catch { return {} }
 }
 
-export function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, renderFactorySlot, useContextMenu, workspaceSource, engineSource, diffController, renderRightbar, performanceSettings, submissionSettings, queueDock, questionComposer, statusStore, nativeFailures, nativeSessions, useSessions, useSessionStatus, useWorkspaces, usePanelInfo, openDirect, openNative, t }: DirectChatProps) {
+export function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, renderFactorySlot, useContextMenu, workspaceSource, engineSource, diffController, renderRightbar, performanceSettings, submissionSettings, queueDock, questionComposer, composerControls, statusStore, nativeFailures, nativeSessions, useSessions, useSessionStatus, useWorkspaces, usePanelInfo, openDirect, openNative, t }: DirectChatProps) {
   const BloomSwitcher = useSyncExternalStore(bloomSwitcher.subscribe, bloomSwitcher.getSnapshot)
   const target = useSyncExternalStore(navigation.subscribe, navigation.getSnapshot)
   const { engines, status: engineStatus } = useSyncExternalStore(engineSource.subscribe, engineSource.getSnapshot)
@@ -211,7 +211,7 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
           <SessionPane key={target.key ?? target.id ?? target.engine} target={target} navigation={navigation} startNative={startNative} instantHandoff={instantHandoff} openDirect={openDirect} openNative={openNative} performanceSettings={performanceSettings} submissionSettings={submissionSettings}
             engine={engine} engines={engines} engineStatus={engineStatus} engineSource={engineSource} reloadEngines={engineSource.refresh} diffController={diffController} canAutoOpenPlan={canShowSplit}
             configId={draftConfigId} selectDraftConfig={selectDraftConfig}
-            queueDock={queueDock} questionComposer={questionComposer} onAgentSummary={setAgentSummary} onRuntimeSummary={setRuntimeSummary} onSession={setMetadata}
+            queueDock={queueDock} questionComposer={questionComposer} composerControls={composerControls} onAgentSummary={setAgentSummary} onRuntimeSummary={setRuntimeSummary} onSession={setMetadata}
             renderFactorySlot={renderFactorySlot} workspaceSource={workspaceSource} t={t} />
         </div>
         <WidthControls container={column} phase={target.id ? 'active' : 'hero'} />

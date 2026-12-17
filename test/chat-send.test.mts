@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { createChatSend } from '../server/chat-send.mts'
+import { readTail } from '../server/chat-read.mjs'
 import { recentDshMessages } from '../server/dsh-message-source.mts'
 import { registerDshChatTool, type DshChatHost } from '../server/dsh-chat-tool.mts'
 import { createChatToolServer, type ChatTool } from '../server/chat-tool.mts'
@@ -129,10 +130,34 @@ test('DSH surface reads exclude hidden events, reasoning and injected messages',
   const msg=(kind:string,text:string)=>({id:text,source:{kind},content:[{type:'text',text},{type:'reasoning',text:'secret'}]})
   const events=[{type:'user/message',data:msg('user','hidden')},{type:'user/message',data:msg('user','hello')},
     {type:'user/message',data:msg('system','injected')},{type:'assistant/message',data:{message:msg('model','hi')}}]
-  const session={header:{id:'dsh',cwd:'/work'},seq:4,surface:{nodes:[1,2,3]},eventAt:(i:number)=>events[i]}
-  const ctx={sessionQuery:{async inspectSession<T>(_id:string,fn:(s:typeof session)=>T){return fn(session)}},workspaceRegistry:{archivedSessionIds:[]}}
+  const surface={session:{id:'dsh',cwd:'/work'},capturedThroughSeq:3,events:events.slice(1).map((event,i)=>({...event,seq:i+1}))}
+  const ctx={sessionQuery:{async readSurface(){return surface}},workspaceRegistry:{archivedSessionIds:[]}}
   const result=await recentDshMessages(ctx,'dsh','/work',new AbortController().signal)
   assert.deepEqual(result.messages,[{role:'user',text:'hello'},{role:'assistant',text:'hi'}])
+  const cancel = new AbortController()
+  cancel.abort()
+  await assert.rejects(recentDshMessages(ctx,'dsh','/work',cancel.signal), {name:'AbortError'})
+})
+
+test('live DSH reads touch only the visible tail and reject a changed log',async()=>{
+  const nodes=Array.from({length:readTail+10},(_,i)=>i*100)
+  const reads:number[]=[]
+  const live={header:{id:'dsh',cwd:'/work'},seq:nodes.at(-1)!+1,surface:{nodes},
+    async readEvents(from:number,to:number){
+      assert.equal(to,from+1)
+      reads.push(from)
+      return [{type:'user/message',data:{id:String(from),source:{kind:'user'},content:[{type:'text',text:String(from)}]}}]
+    }}
+  const ctx={sessions:{get:()=>live},sessionQuery:{async readSurface():Promise<never>{throw Error('full history read')}},
+    workspaceRegistry:{archivedSessionIds:[]}}
+  const read=()=>recentDshMessages(ctx,'dsh','/work',new AbortController().signal)
+  const result=await read()
+  assert.deepEqual(reads,nodes.slice(-readTail))
+  assert.deepEqual(result.messages.map(row=>row.text),reads.map(String))
+  assert.equal(result.total,nodes.length)
+  const pending=read()
+  live.seq++
+  await assert.rejects(pending,{status:409})
 })
 
 test('a CLI can use a bracket-encoded native ID with another marker, without broadening the send',async()=>{

@@ -64,6 +64,13 @@ node --test test/dsh-native-route.test.mts test/dsh-native-catalog.test.mts test
 node test/smoke/session-config-browser.mts --release --long-transcript
 # Same 256 KiB stream with paragraph boundaries. Use --profile-stream separately; profiling distorts frame timing.
 node test/smoke/session-config-browser.mts --release --long-transcript --stream-paragraphs
+node test/smoke/session-config-browser.mts --release --long-transcript --stream-markdown
+node test/smoke/session-config-browser.mts --release --long-transcript --stream-code
+# Run alone: single 16/32/64/128 KiB TypeScript blocks, three runs per width after warm-up.
+# Compare key round trips with idle and slower 16/32 KiB streams; timings are diagnostic, not CI limits.
+node test/smoke/session-config-browser.mts --release --long-transcript --code-sizes
+# Repeated switches between three large histories: active SSE, current rows and post-GC heap/DOM samples
+node test/smoke/session-config-browser.mts --release --long-transcript --switch-sessions
 node test/smoke/session-config-browser.mts --release --subagents
 node --test ui/shared-assets-settings.browser.ts
 # Real Claude CLI, isolated loopback provider and an unattended background command

@@ -1,0 +1,40 @@
+.dialog[role='dialog'] {
+  width: min(640px, 100%);
+  max-height: 100%;
+}
+
+.content {
+  overflow: auto;
+}
+
+.rows {
+  display: grid;
+  gap: 8px;
+}
+
+.label.label,
+.detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status,
+.detail {
+  margin-inline-start: 8px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.status {
+  flex: none;
+  white-space: nowrap;
+}
+
+.output {
+  margin-block-start: 4px;
+  max-height: 280px;
+  overflow: auto;
+}

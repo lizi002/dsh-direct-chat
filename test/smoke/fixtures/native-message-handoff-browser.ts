@@ -221,6 +221,7 @@ export async function checkNativeMessageHandoff({ context, address, home, dsh, r
     // Hold a real native model turn after selection so rejection comes from the host, not from a picker filter.
     assert.equal((await promptNative(holdPrompt)).accepted, true)
     await Promise.race([nativeProvider.held, delay(20000, undefined, { ref: false }).then(() => { throw Error('Native busy fixture never reached the model') })])
+    await page.locator('.dchat-pet-root[data-mood="running"]').waitFor({state:'attached',timeout:5000})
     const rejected = await submit()
     assert.equal(rejected.status(), 409)
     assert.equal((await rejected.json() as { code: string }).code, 'handoff_target_busy')
@@ -231,6 +232,7 @@ export async function checkNativeMessageHandoff({ context, address, home, dsh, r
     assert.ok(!inboxMessages(await nativeLog()).some(m => messageText(m) === cliReply), 'Busy rejection must not queue the delivery')
     nativeProvider.release()
     await nativeTurn(holdReply)
+    await page.locator('.dchat-pet-root[data-mood="running"]').waitFor({state:'detached',timeout:5000})
     assert.ok(nativeProvider.inputs.every(input => !userTexts(input).includes(cliReply)), 'Busy attempt must not reach the model')
 
     const inboundResponse = await submit('重试发送')

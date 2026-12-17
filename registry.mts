@@ -43,6 +43,7 @@ export type RuntimeEngine = RegisteredEngine & RuntimeOperations & ProfileStatus
   lastUserInputAt?: typeof lastAgyUserInputAt
   history?: {
     continuation?: ContinuationReader
+    prewarmAfterTurn?: boolean
   }
 }
 type RuntimeRegistry = Omit<EngineRegistry, 'get' | 'list'> & {
@@ -108,8 +109,14 @@ function validate(input: unknown): RuntimeEngine {
     if (!hasProperties(history) || typeof history.list !== 'function' || typeof history.messages !== 'function') {
       throw new Error('Direct-chat engine history requires list and messages functions')
     }
-    if (history.metrics !== undefined && typeof history.metrics !== 'function') {
-      throw new Error('Direct-chat engine history.metrics must be a function')
+    for (const key of ['metrics', 'continuation']) {
+      if (history[key] !== undefined && typeof history[key] !== 'function') {
+        throw new Error(`Direct-chat engine history.${key} must be a function`)
+      }
+    }
+    if (history.prewarmAfterTurn !== undefined && (typeof history.prewarmAfterTurn !== 'boolean' ||
+        (history.prewarmAfterTurn && !history.continuation))) {
+      throw new Error('Direct-chat engine history.prewarmAfterTurn must be a boolean and requires a continuation reader when enabled')
     }
     entry.history = history
   }

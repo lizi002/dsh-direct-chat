@@ -24,7 +24,7 @@ export async function seedLongTranscripts(dsh: string, cwd: string) {
           output: outputSize ? `${outputMarker(engine, i, j)}\n${'x'.repeat(outputSize)}` : '' },
       }))
       return [
-        { role: 'user', text: `Question ${i}` },
+        { role: 'user', text: i === turns - 1 ? `Latest ${id}` : `Question ${i}` },
         { role: 'assistant', text: engine === 'agy' && i === turns - 3 ? ' ' : `Answer ${i}`,
           tools, steps: tools.map(tool => ({ kind: 'tool', tool })) },
       ]

@@ -4,9 +4,10 @@ This file tracks intentional compromises and known limitations in `dsh-direct-ch
 
 ## 1. Build-time source patches on DSH workspace packages (`ui/build.mts`)
 
-- **What**: `ui/build.mts` applies `replaceExact` patches to `@deepseek-ai/dsh-client-ui-workspace` (`tree.ts`, `WorkspaceBrowser.tsx`, `Rows.tsx`) and `dsh-client-ui-jobs` (`JobListAction.tsx`) when bundling `ui/client.js`.
+- **What**: `ui/build.mts` applies `replaceExact` patches to the plugin's bundled copy of `@deepseek-ai/dsh-client-ui-workspace` (`tree.ts`, `WorkspaceBrowser.tsx`, `Rows.tsx`). No installed host files are changed. CLI jobs use public UI primitives; DSH's activity panel and job controls belong to native sessions.
 - **Why**: The DSH host does not yet expose fine-grained sidebar slots for merging external CLI rows, passing `orderBy`, keeping user-only watermarks, or keeping the leading agent logo visible during running states.
 - **Risk & Exit path**: Upgrading `@deepseek-ai/dsh-*` devDependencies may break exact string match points (detected immediately by `npm run build:ui`). Replace patches with official host slots as soon as DSH exposes them.
+- **Runtime boundary**: The terminal, PDF and spreadsheet bodies still use the host's private `modules.importChunk` through `ui/index.tsx`. The native slots require a native session. A signature or chunk change can pass the build and fail only on first open. Recheck `--sidebar-terminal` and `--turn-footer` against the packed plugin on every host upgrade. Prefer public session-independent renderers when available.
 
 ## 2. Minimal provider-specific routing quirks (native catalog, selection, and auth)
 

@@ -45,8 +45,8 @@ export function useTranscriptWindow({ sessionKey, messageCount, enabled }: Optio
     return () => follow.cancelSample()
   }, [follow, sessionKey])
 
-  // Restore after every commit: disclosure settings and streamed text can change
-  // layout without changing either endpoint. ResizeObserver handles later reflow.
+  // Explicit navigation must land before paint. Let ResizeObserver handle text,
+  // disclosure and composer reflow instead of forcing layout for every delta.
   useLayoutEffect(() => {
     function sync() {
       const node = viewportRef.current
@@ -79,7 +79,7 @@ export function useTranscriptWindow({ sessionKey, messageCount, enabled }: Optio
     syncViewport.current = sync
     sync()
     return () => { syncViewport.current = null }
-  })
+  }, [enabled, sessionKey, selection, range, atTail, follow, touch])
 
   useLayoutEffect(() => {
     const node = viewportRef.current

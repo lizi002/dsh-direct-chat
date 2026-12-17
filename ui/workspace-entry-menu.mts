@@ -1,13 +1,12 @@
 import mime from 'mime'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
-import type { SessionOpenWorkspacePathRequest, SessionWorkspacePathApplication } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { DesktopFileOpenRequest as OpenRequest, NativeFileApplication } from '@deepseek-ai/dsh-api-remotes/client'
 
 type RemoteResult<T> = { ok: true; value: T } | { ok: false }
-type OpenRequest = SessionOpenWorkspacePathRequest
 type Desktop = {
-  openWorkspacePath(request: OpenRequest): Promise<{ ok: boolean }>
-  canOpenWorkspacePath(): Promise<RemoteResult<boolean>>
-  workspacePathApplications(request: { path: string }, signal: AbortSignal): Promise<RemoteResult<readonly SessionWorkspacePathApplication[]>>
+  open(request: OpenRequest): Promise<{ ok: boolean }>
+  canOpen(): Promise<RemoteResult<boolean>>
+  applications(request: { path: string }, signal: AbortSignal): Promise<RemoteResult<readonly NativeFileApplication[]>>
 }
 type SaveMode = 'download' | 'saveAs'
 type Source = { url: string; name: string; mediaType: string; read?(signal: AbortSignal): Promise<Blob> }
@@ -18,11 +17,11 @@ type Notifications = {
   notify(message: string, success: boolean, action?: { label: string; failureLabel: string; run(): Promise<void> }): void
 }
 type NativeMenu = Notifications & {
-  session?: Pick<Desktop, 'openWorkspacePath'>
+  desktopFiles?: Pick<Desktop, 'open'>
   fileActions?: Downloads | { canSaveAs: false }
 }
 type EntryMenu = Notifications & {
-  session: Desktop
+  desktopFiles: Desktop
   fileActions: Downloads & { copyImage(source: Source): Promise<void> }
   pathLabel(key: string, params?: { app: string }): string
   writeClipboard(path: string): Promise<boolean>
@@ -64,7 +63,7 @@ function triggerStreamingDownload(url: URL, filename: string) {
 }
 
 function buildDirectoryDownloadAction({ url, zipName, available, fileActions, fileLabel, openPath, manager, notify, separatorBefore = true }:
-  Omit<NativeMenu, 'session'> & { url: URL; zipName: string; available: boolean; manager: string; separatorBefore?: boolean;
+  Omit<NativeMenu, 'desktopFiles'> & { url: URL; zipName: string; available: boolean; manager: string; separatorBefore?: boolean;
     openPath?: (request: OpenRequest) => Promise<void> }): MenuItem {
   const save = async (mode: SaveMode) => {
     if (fileActions?.canSaveAs && mode === 'saveAs') {
@@ -105,9 +104,9 @@ function buildDirectoryDownloadAction({ url, zipName, available, fileActions, fi
   }
 }
 
-export function workspaceEntryMenu({ session, fileActions, pathLabel, fileLabel, writeClipboard, notify }: EntryMenu) {
+export function workspaceEntryMenu({ desktopFiles, fileActions, pathLabel, fileLabel, writeClipboard, notify }: EntryMenu) {
   async function openPath(request: OpenRequest) {
-    const result = await session.openWorkspacePath(request)
+    const result = await desktopFiles.open(request)
     if (!result.ok) throw new Error('Host could not open path')
   }
 
@@ -120,7 +119,7 @@ export function workspaceEntryMenu({ session, fileActions, pathLabel, fileLabel,
       const url = new URL('/api/direct-chat/sessions/' + encodeURIComponent(sessionId) + endpoint, document.baseURI)
       url.searchParams.set('path', entry.path)
       const [desktop, available] = await Promise.all([
-        session.canOpenWorkspacePath().then(result => result.ok && result.value).catch(() => false),
+        desktopFiles.canOpen().then(result => result.ok && result.value).catch(() => false),
         fetch(url, { method: 'HEAD', signal, credentials: 'same-origin' }).then(res => res.ok).catch(() => false),
       ])
       signal.throwIfAborted()
@@ -146,7 +145,7 @@ export function workspaceEntryMenu({ session, fileActions, pathLabel, fileLabel,
       }
 
       const apps = desktop && available
-        ? await session.workspacePathApplications({ path: absolutePath }, signal).catch(() => null) : null
+        ? await desktopFiles.applications({ path: absolutePath }, signal).catch(() => null) : null
       signal.throwIfAborted()
       const application = apps?.ok ? apps.value.find(app => app.default) : undefined
       const mediaType = mime.getType(entry.name) ?? 'application/octet-stream'
@@ -191,15 +190,15 @@ export function workspaceEntryMenu({ session, fileActions, pathLabel, fileLabel,
   } as const
 }
 
-function nativeOpener(session: NativeMenu['session']) {
-  if (!session) return undefined
+function nativeOpener(desktopFiles: NativeMenu['desktopFiles']) {
+  if (!desktopFiles) return undefined
   return async (request: OpenRequest) => {
-    const result = await session.openWorkspacePath(request)
+    const result = await desktopFiles.open(request)
     if (!result?.ok) throw new Error('Host could not open path')
   }
 }
 
-export function nativeDirectoryDownloadMenu({ session, fileActions, fileLabel, notify }: NativeMenu) {
+export function nativeDirectoryDownloadMenu({ desktopFiles, fileActions, fileLabel, notify }: NativeMenu) {
   return {
     id: 'direct-chat.native.directory.download',
     target: 'directory' as const,
@@ -214,13 +213,13 @@ export function nativeDirectoryDownloadMenu({ session, fileActions, fileLabel, n
       const manager = document.documentElement.dataset.platform === 'darwin' ? 'menu.finder' : 'menu.reveal'
       const zipName = directoryBaseName(path) + '.zip'
       return [buildDirectoryDownloadAction({
-        url, zipName, available, fileActions, fileLabel, openPath: nativeOpener(session), manager, notify, separatorBefore: true,
+        url, zipName, available, fileActions, fileLabel, openPath: nativeOpener(desktopFiles), manager, notify, separatorBefore: true,
       })]
     },
   }
 }
 
-export function nativeWorkspaceDownloadMenu({ session, fileActions, fileLabel, notify }: NativeMenu) {
+export function nativeWorkspaceDownloadMenu({ desktopFiles, fileActions, fileLabel, notify }: NativeMenu) {
   return {
     id: 'direct-chat.native.workspace.download',
     target: 'workspace' as const,
@@ -235,7 +234,7 @@ export function nativeWorkspaceDownloadMenu({ session, fileActions, fileLabel, n
       const manager = document.documentElement.dataset.platform === 'darwin' ? 'menu.finder' : 'menu.reveal'
       const zipName = directoryBaseName(path, displayTitle) + '.zip'
       return [buildDirectoryDownloadAction({
-        url, zipName, available, fileActions, fileLabel, openPath: nativeOpener(session), manager, notify, separatorBefore: true,
+        url, zipName, available, fileActions, fileLabel, openPath: nativeOpener(desktopFiles), manager, notify, separatorBefore: true,
       })]
     },
   }

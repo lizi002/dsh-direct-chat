@@ -1,11 +1,11 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { useLayoutEffect, useMemo, useRef, type ComponentProps } from 'react'
 import {
   Button, IconChevronRightOutlineRegular, IconCloseOutlineRegular, IconPaperclipOutlineRegular,
   IconSendOutlineRegular, MarkdownText, Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AttachmentRail } from '@deepseek-ai/dsh-client-ui-attachment/src/AttachmentRail.tsx'
 import type { MessageQueue } from './MessageQueue.tsx'
-import type { Message } from './session-events.mts'
+import { longReplyLength, type Message } from './session-events.mts'
 import type { Translate } from './SidebarActions.tsx'
 import { questionReply } from './codex-transcript.mts'
 import { normalizeMarkdownFileUrls } from './file-references.mts'
@@ -92,34 +92,33 @@ export function UserMessage({ text, structuredReply }: { text?: string; structur
   return text ? <p>{text}</p> : null
 }
 
-// Native streaming Markdown reparses the open paragraph. Batch only its visual updates.
-const longTail = 32 * 1024
-function useStreamingText(text: string, active: boolean) {
-  const [published, publish] = useState<string>()
-  const latest = useRef(text)
-  const batch = active && text.length >= longTail && !/\n[ \t]*\r?\n/.test(text.slice(-longTail))
-  const base = batch && published && text.startsWith(published) ? published : batch ? text : undefined
-  const pending = base !== undefined && base !== text
-
-  useLayoutEffect(() => {
-    latest.current = text
-    if (base !== published) publish(base)
-  }, [text, base, published])
-  useLayoutEffect(() => {
-    if (!pending) return
-    // Further chunks update the ref without pushing the deadline back.
-    const timer = setTimeout(() => publish(latest.current), 160)
-    return () => clearTimeout(timer)
-  }, [pending, base])
-  return base ?? text
-}
-
 type AssistantProps = Omit<ComponentProps<typeof MarkdownText>, 'text'> & {
-  message: Pick<Message, 'text'>; flush: boolean
+  message: Pick<Message, 'text'>
 }
 
-export function AssistantMessage({ message, flush, ...props }: AssistantProps) {
-  const text = useStreamingText(message.text ?? '', Boolean(props.streaming) && !flush)
+function PlainParagraph({ text }: { text: string }) {
+  const paragraph = useRef<HTMLParagraphElement>(null)
+  useLayoutEffect(() => {
+    // Keep the existing text node during streaming so the browser can reuse laid-out lines.
+    const node = paragraph.current!
+    const current = node.firstChild
+    if (current instanceof Text && text.startsWith(current.data)) {
+      if (text.length > current.length) current.appendData(text.slice(current.length))
+    } else node.textContent = text
+  }, [text])
+  return <p ref={paragraph} className="dchat-plain-paragraph" />
+}
+
+export function AssistantMessage({ message, ...props }: AssistantProps) {
+  const text = message.text ?? ''
   const normalized = useMemo(() => normalizeMarkdownFileUrls(text), [text])
-  return normalized ? <div className="dchat-response" data-chat-group-part="response"><MarkdownText text={normalized} {...props} /></div> : null
+  // A single long prose paragraph has no block boundary for the host parser to cache.
+  // Exclude indentation, ordered lists and GFM autolinks even within the narrow alphabet.
+  const plain = useMemo(() => normalized.length >= longReplyLength &&
+    !/^(?: |\d{1,9}\. )|www\.|[^\p{L}\p{M}\p{N} ,.!?;'"，。！？、；：“”‘’（）]/iu.test(normalized), [normalized])
+  return normalized ? <div className="dchat-response" data-chat-group-part="response">
+    {plain && props.variant !== 'compact'
+      ? <PlainParagraph text={normalized} />
+      : <MarkdownText text={normalized} {...props} />}
+  </div> : null
 }

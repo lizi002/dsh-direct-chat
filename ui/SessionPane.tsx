@@ -14,7 +14,7 @@ import { TodoPanel } from '@deepseek-ai/dsh-client-ui-conversation/src/client/sk
 import { dshDraftSelection, composerAccount, engineLabel, draftSessionConfig, draftSessionKey, liveSessionConfig, sessionConfigAvailability } from './engine-catalog.mts'
 import { configGroups, pendingSteerText, promptDelivery } from './composer-state.mts'
 import { createSession, getGitBranches, openEvents, sessionAction } from './chat-api.mts'
-import { applyEvent, applySessionConfigResponse, permissionId, projectActivity } from './session-events.mts'
+import { applyEvent, applySessionConfigResponse, createReplyStream, permissionId, projectActivity } from './session-events.mts'
 import { stripHandoffEnvelope } from '../server/handoff.mjs'
 import { attachmentIssue, encodeAttachment, hasDraggedFiles } from './attachments.mts'
 import { useWorkspaceMarkdown } from './workspace-markdown.mts'
@@ -51,9 +51,9 @@ import { sessionInputHistory, stepInputHistory } from './input-history.mts'
 import { McpBindingConflict } from './McpBindingConflict.tsx'
 import type { ComponentProps, ReactNode } from 'react'
 import type { Session, ReviewArtifact } from './chat-api.mts'
-import type { Capabilities, Tool, Message, SessionEvent } from './session-events.mts'
+import type { Capabilities, Tool, Message } from './session-events.mts'
 import type { SessionPaneProps } from './chat-panel.ts'
-import { SessionAccount, hasClaudeStyle, subscribeClaudeStyle, ConfigMenu } from './session-config-menus.tsx'
+import { SessionAccount, ConfigMenu } from './session-config-menus.tsx'
 import { ModelConfigMenu } from './session-model-menu.tsx'
 import { McpStatusDialog, ParallelTasks, useSideQuestion } from './session-dialogs.tsx'
 import { sideQuestionText } from '../shared/side-question.mts'
@@ -130,7 +130,7 @@ function localizeError(t: SessionPaneProps['t'], value: unknown, code: unknown) 
 const configCatalogErrors = new Set(['config_mcp_binding_conflict', 'config_resources_unavailable', 'session_config_unsupported', 'config_source_changed'])
 
 
-export function SessionPane({ queueDock, questionComposer, onAgentSummary, onRuntimeSummary, target, navigation, startNative, instantHandoff, openDirect, openNative, performanceSettings, submissionSettings, onSession, renderFactorySlot, workspaceSource, engine, engines, engineStatus, engineSource, reloadEngines, diffController, configId, selectDraftConfig, canAutoOpenPlan = false, t }: SessionPaneProps) {
+export function SessionPane({ queueDock, questionComposer, composerControls, onAgentSummary, onRuntimeSummary, target, navigation, startNative, instantHandoff, openDirect, openNative, performanceSettings, submissionSettings, onSession, renderFactorySlot, workspaceSource, engine, engines, engineStatus, engineSource, reloadEngines, diffController, configId, selectDraftConfig, canAutoOpenPlan = false, t }: SessionPaneProps) {
   const blank = !target.id
   const instantState = useSyncExternalStore(instantHandoff.subscribe, instantHandoff.getSnapshot)
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
@@ -214,7 +214,8 @@ export function SessionPane({ queueDock, questionComposer, onAgentSummary, onRun
   const [queueEcho, setQueueEcho] = useState<ReturnType<typeof pendingQueueSubmission> | null>(null)
   const subscribeSubmission = useCallback((listener: () => void) => submissionSettings?.subscribe(listener) ?? (() => {}), [submissionSettings])
   const readSubmission = useCallback(() => submissionSettings?.getSnapshot()?.value?.busyEnter, [submissionSettings])
-  const nativeComposerHooks = !useSyncExternalStore(subscribeClaudeStyle, hasClaudeStyle, () => false)
+  const controls = useSyncExternalStore(composerControls.subscribe, composerControls.getSnapshot)
+  const { nativeComposerHooks } = controls
   const busyEnter = useSyncExternalStore(subscribeSubmission, readSubmission, readSubmission)
   const [mobileOptionsOpen, setMobileOptionsOpen] = useState(false)
   const optionsRowId = useId()
@@ -311,23 +312,32 @@ export function SessionPane({ queueDock, questionComposer, onAgentSummary, onRun
     if (!id) return
     setStream({ id, phase: 'connecting' })
     const source = openEvents(id)
-    source.onerror = () => setStream({ id, phase: 'disconnected' })
+    const replies = createReplyStream<Session>(event => {
+      if (event.type === 'snapshot') {
+        const { engine, cwd, title, parentId, handoffFrom, handoffContext } = event.data
+        onSession({ id, engine, cwd, title, parentId, handoffFrom, handoffContext })
+        setStream({ id, phase: 'ready' })
+        setInvalidEvent(false)
+      }
+      setFeed(previous => applyEvent(previous?.id === id ? previous : null, event))
+      if (event.type === 'done' || event.type === 'error') void navigation.refreshHistory?.()
+    })
+    source.onerror = () => {
+      replies.flush()
+      setStream({ id, phase: 'disconnected' })
+    }
     source.onmessage = ({ data }) => {
       try {
-        const event: SessionEvent<Session> = JSON.parse(data)
-        if (event.type === 'snapshot') {
-          const { engine, cwd, title, parentId, handoffFrom, handoffContext } = event.data
-          onSession({ id, engine, cwd, title, parentId, handoffFrom, handoffContext })
-          setStream({ id, phase: 'ready' })
-          setInvalidEvent(false)
-        }
-        setFeed(previous => applyEvent(previous?.id === id ? previous : null, event))
-        if (event.type === 'done' || event.type === 'error') void navigation.refreshHistory?.()
+        replies.push(JSON.parse(data))
       } catch {
+        replies.flush()
         setInvalidEvent(true)
       }
     }
-    return () => source.close()
+    return () => {
+      source.close()
+      replies.cancel()
+    }
   }, [id, connectAttempt, onSession, navigation])
 
   useLayoutEffect(() => {
@@ -793,7 +803,6 @@ export function SessionPane({ queueDock, questionComposer, onAgentSummary, onRun
   }
   const activeSteerEcho = steerEcho ?? (session?.steering ? { id: session.id, ...session.steering } : null)
   const waitingText = pendingSteerText(activeSteerEcho, session)
-  const inputHistory = useMemo(() => sessionInputHistory(allMessages), [allMessages])
   const historyIndexRef = useRef<number | 'bottom' | null>(null)
   useEffect(() => { historyIndexRef.current = null }, [id, target.key])
   const agyPlacement = useMemo(() => placeAgyReviewArtifacts(allMessages, agyArtifacts), [allMessages, agyArtifacts])
@@ -852,7 +861,7 @@ export function SessionPane({ queueDock, questionComposer, onAgentSummary, onRun
         stop: busy && ready && !stopBlocked ? stopCurrentTurn : null,
       })
     }
-  }, [blank, id, runtimeTools, busy, ready, pending, stopBlocked, nativeConflict, stopCurrentTurn, onRuntimeSummary])
+  }, [blank, id, runtimeTools.tools, busy, ready, pending, stopBlocked, nativeConflict, stopCurrentTurn, onRuntimeSummary])
 
   const resolvedActiveTurn = (followingTail ? null : activeTurn) ?? turnItems.at(-1)?.turn ?? null
   const showLiveActivity = hasLiveActivity && (transcriptPolicyState.stepGrouping !== 'collapsed' || transcriptPolicyState.liveProcessDetail)
@@ -878,7 +887,6 @@ export function SessionPane({ queueDock, questionComposer, onAgentSummary, onRun
           expandedTools={activeExpandedTools} toggleExecution={toggleExecution}
           settledReasoningPreview={transcriptPolicyState.settledReasoningPreview} t={t} />}
         <AssistantMessage key={id} message={message} labels={markdownLabels} fileMentions={fileMentions}
-          flush={!ready || invalidEvent || hasElicitations || Boolean(session.permissions?.length || session.retry || session.error)}
           streaming={busy && isLastAssistant && !showLiveActivity} />
         {Boolean(agyPlacement.byMessage.get(i)?.length) && (
           <AgyArtifactCards artifacts={agyPlacement.byMessage.get(i)} onOpen={file => openFile(file.path)} t={t} />
@@ -1262,7 +1270,7 @@ export function SessionPane({ queueDock, questionComposer, onAgentSummary, onRun
                 return
               }
               const step = stepInputHistory({
-                history: inputHistory,
+                history: event.key === 'ArrowUp' || event.key === 'ArrowDown' ? sessionInputHistory(allMessages) : [],
                 index: historyIndexRef.current,
                 draft,
                 key: event.key,
@@ -1355,9 +1363,9 @@ export function SessionPane({ queueDock, questionComposer, onAgentSummary, onRun
                 t={t}
               />
             )}
-            {model || effort ? <ModelConfigMenu key={id} titleModel={titleModel} engine={currentEngine} dshProvider={dshProvider}
+            {model || effort ? <ModelConfigMenu key={JSON.stringify([id,currentEngine,displayedAccount?.id,selectedConfigId])} titleModel={titleModel} engine={currentEngine} dshProvider={dshProvider}
               refreshModels={id && capabilities.refreshModels ? force => sessionAction(id,'refresh-models',{force}) : undefined}
-              nativeComposerHooks={nativeComposerHooks} model={model} effort={effort} commands={teamCommands}
+              controls={controls} model={model} effort={effort} commands={teamCommands}
               chooseCommand={commandPicker.stageNative} change={changeModel} triggerRef={modelTriggerRef}
               disabled={configDisabled} t={t} /> :
               !readOnly && !connectionError && !draftConfigBlocked && (ready

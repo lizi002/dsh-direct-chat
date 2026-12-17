@@ -432,6 +432,12 @@ html [data-sidebar-drawer] .dchat-title {
   overflow-wrap: anywhere;
 }
 
+.dchat-plain-paragraph {
+  margin: 0;
+  font: var(--dsw-font-markdown-base);
+  color: var(--dsw-alias-label-primary);
+}
+
 .dchat-message[data-role="user"] {
   box-sizing: border-box;
   align-self: flex-end;
@@ -1032,6 +1038,15 @@ html [data-sidebar-drawer] .dchat-title {
   max-height: min(440px, 60dvh);
   overflow: auto;
 }
+
+.dchat-model-control {
+  min-width: 0;
+  max-width: 360px;
+}
+
+.dchat-model-control:empty { display: none; }
+.dchat-model-control:not(:empty) + .dchat-model { flex: none; }
+.dchat-model-control:not(:empty) + .dchat-model .dchat-model-trigger { padding: 0 6px; }
 
 .dchat-model {
   position: relative;

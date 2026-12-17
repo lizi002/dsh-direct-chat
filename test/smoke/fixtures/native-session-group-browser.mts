@@ -14,6 +14,8 @@ export async function checkNativeSessionGroup({context,address,home}: { context:
   // The network-isolated fixture has only loopback. DSH pauses its native feed
   // when Chromium reports the OS offline, even though the host is reachable.
   await page.addInitScript(()=>Object.defineProperty(navigator,'onLine',{get:()=>true}))
+  const anonymous = await context.request.get(new URL('/api/direct-chat/sessions', address).href)
+  assert.equal(anonymous.status(), 401, 'Direct Chat requires a verified DSH connection')
   await page.goto(address)
   const api=async(path: string,data?: object)=>{
     const response=await context.request.fetch(new URL('/api/direct-chat'+path,address).href,data ? {method:'POST',data} : {})

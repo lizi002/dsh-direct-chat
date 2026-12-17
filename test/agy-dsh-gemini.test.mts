@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import test, { type TestContext } from 'node:test'
-import { ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import { ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm/types'
 import { handleAgyGemini } from '../server/agy-dsh-gemini.mjs'
 

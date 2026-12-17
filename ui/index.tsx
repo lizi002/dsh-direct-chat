@@ -47,6 +47,8 @@ import { createEngineCatalog } from './engine-catalog.mts'
 import { createDirectStatusStore } from './direct-status-store.mts'
 import { createNavigation } from './navigation.mts'
 import { configureHostIntegration } from './host-integration.mts'
+import { createComposerControls } from './composer-controls.ts'
+import { claudeStyle } from './skins/claude-style.ts'
 import { createNativeGroupDraft, openHandoffWithDraft, openNativeBlankSession, startDirectFromNative, startNativeFromDirect } from './native-draft.mts'
 import { createNativeDraftBridge } from './native-draft-bridge.ts'
 import { AgentSwitchControl, HandoffHistorySection, HandoffModalHost, HandoffOriginBadge } from './HandoffModal.tsx'
@@ -76,7 +78,7 @@ declare const compiledNativeStyles: string
 const panelId = 'direct-chat'
 const mainPanelId = brandString<MainPanelId>(panelId)
 const forgeLocale = 'direct-chat-forge'
-export const inject = ['slots', 'layout', 'locale', 'uiWorkspace', 'workspaces', 'contextMenus']
+export const inject = ['slots', 'layout', 'locale', 'uiWorkspace', 'workspaces', 'contextMenus', 'uiSession', 'uiSession.sessionStatus']
 
 type Listener = () => void
 type ArchiveRequest = NonNullable<ReturnType<Parameters<typeof registerMergedWorkspace>[1]['archiveRequest']['getSnapshot']>>
@@ -118,7 +120,11 @@ export function apply(ctx: Context) {
     if (modules === null || typeof modules !== 'object' || !('importChunk' in modules)) return
     const { importChunk } = modules
     if (typeof importChunk !== 'function') return
-    return { async importChunk(plugin, chunk) { const value: unknown = importChunk.call(modules, plugin, chunk); return value } }
+    // Host-owned terminal and document chunks have no extra prefetch hints.
+    return { async importChunk(plugin, chunk) {
+      const value: unknown = importChunk.call(modules, plugin, chunk, [])
+      return value
+    } }
   }
   const forgeT = ctx.locale.bind(forgeLocale)
   const DocumentWorkspacePane = (props: Omit<WorkspacePaneProps, 'forgeT'>) => <DocumentModulesContext.Provider value={getModules}>
@@ -129,6 +135,7 @@ export function apply(ctx: Context) {
   const engineSource = createEngineCatalog(listEngines)
   const queueDock = createQueueDockSource(ctx)
   const questionComposer = createQuestionComposerSource(ctx)
+  const composerControls = createComposerControls(ctx.uiSession.adapter.current, claudeStyle)
   // Other utilities in this session-scoped slot act on the native DSH session.
   const utilitiesSlot = 'conversation.session.header.utilities'
   const bloomSwitcher = {
@@ -195,9 +202,9 @@ export function apply(ctx: Context) {
   ctx.inject(['inputTriggers'], child => {
     child.effect(() => child.inputTriggers.registerSource(mentions.source), 'direct-chat: recipient mention')
   })
-  ctx.inject(['fileActions', 'remote', 'remote.session'], child => {
+  ctx.inject(['fileActions', 'remote', 'remote.desktopFiles'], child => {
     const menuDeps = {
-      session: child.remote.session, fileActions: child.fileActions, writeClipboard,
+      desktopFiles: child.remote.desktopFiles, fileActions: child.fileActions, writeClipboard,
       pathLabel: child.locale.bind('open-in-app'), fileLabel: child.locale.bind('fileActions'),
       notify: (message: string, success: boolean) => child.contextMenus.notify(message, success),
     }
@@ -386,7 +393,7 @@ export function apply(ctx: Context) {
 
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main', key: panelId, locale: panelId,
-    inject: () => ({ ...sessionPetProps(), navigation, startNative, instantHandoff, workspaceSource, diffController, renderRightbar, queueDock, questionComposer, bloomSwitcher,
+    inject: () => ({ ...sessionPetProps(), navigation, startNative, instantHandoff, workspaceSource, diffController, renderRightbar, queueDock, questionComposer, composerControls, bloomSwitcher,
       performanceSettings: ctx.get('configForms')?.get<ChatSettings>('ui-chat'),
       submissionSettings: ctx.get('configForms')?.get<ConversationSettings>('ui-conversation') }),
   }, props => <EngineSettingsHost><DirectChat {...props} t={t} /></EngineSettingsHost>))

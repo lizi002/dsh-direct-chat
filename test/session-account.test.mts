@@ -1692,9 +1692,13 @@ test('DSH native footer delivers the identified message to an external engine wi
   const events=[{type:'turn/start',data:{turn:1}},
     {type:'assistant/message',data:{turn:1,message:{id:messageId,source:{kind:'model'},content:[{type:'reasoning',text:'private'},{type:'text',text}]}}},
     {type:'turn/end',data:{turn:1,reason:{kind:'stop'}}},{type:'session/title',data:{title:'Planning'}}]
-  const session={header:{id,cwd:'/fixture'},surface:{nodes:[1]},eventAt:(i:number)=>events[i],get seq(){return events.length}}
-  const services={sessions:{get:(key:string)=>key===id ? session : undefined},workspaceRegistry:{archivedSessionIds:[]},
-    sessionQuery:{inspectSession:async(_key:string,read:(value:typeof session)=>unknown)=>read(session)}}
+  const session={header:{id,cwd:'/fixture'},surface:{nodes:[1]},readEvents:async(start:number,end:number)=>events.slice(start,end),get seq(){return events.length}}
+  let live=true, disposed=0, cursorOffset=0
+  const services={sessions:{get:(key:string)=>live && key===id ? session : undefined},workspaceRegistry:{archivedSessionIds:[]},
+    sessionQuery:{
+      async readSurface(){return {session:session.header,capturedThroughSeq:session.seq-1,events:[{...events[1],seq:1}]}},
+      async observeSession(){return {header:session.header,cursor:session.seq-1+cursorOffset,data:session,[Symbol.dispose](){disposed++}}},
+    }}
   const {call,dir,engine,mount}=await fixture(t,{external:{}},undefined,[],services)
   const input={sourceSessionId:id,nativeMessage:{seq:1,messageId},role:'assistant',text,
     targetEngine:'external',targetCwd:dir,newSession:{},requestId:randomUUID()}
@@ -1706,8 +1710,14 @@ test('DSH native footer delivers the identified message to an external engine wi
   assert.equal((await send()).status,409)
   events.pop()
   assert.equal(engine.starts.length,0)
+  live=false
+  cursorOffset=1
+  assert.equal((await send()).status,409)
+  assert.equal(disposed,1)
+  cursorOffset=0
   const received=await send()
   assert.equal(received.status,202,received.data.error)
+  assert.ok(disposed>=2)
   assert.deepEqual(engine.prompts.map(p=>p.text),[text])
   engine.turns[0].resolve({stopReason:'end_turn'})
   await setImmediate()

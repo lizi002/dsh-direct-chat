@@ -49,6 +49,19 @@ test('live rows replace fallback rows, and explicit false statuses supersede sta
   assert.deepEqual(tasks.map(item => [item.id, item.state]), [['active', 'done']])
 })
 
+test('a native unread failure survives reload without overriding a new turn or an acknowledgement', () => {
+  const status = new Map<string, NativeStatus>([
+    ['failed', {completionUnread:true, completionFailed:true}],
+    ['retry', {completionUnread:true, completionFailed:true, running:true}],
+    ['read', {completionUnread:false, completionFailed:false}],
+  ])
+  const tasks = sessionPetTasks({...snapshot(), status, live:{byId:{
+    failed:{id:'failed'}, retry:{id:'retry'}, read:{id:'read', completed:true},
+  }}})
+  assert.deepEqual(tasks.map(item => [item.id, item.state]), [['failed','error'],['retry','running']])
+  assert.equal(sessionPetCounts(tasks, new Set()).unseenError, 1)
+})
+
 test('seen completions stay read while a repeated native failure gets a new badge', () => {
   const failures = createNativeFailures()
   const tasks = () => sessionPetTasks({

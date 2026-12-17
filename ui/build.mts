@@ -1,43 +1,23 @@
 import { createRequire } from 'node:module'
-import { existsSync, realpathSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
-import { delimiter, dirname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
 import { patchWorkspaceBrowser, replaceExact } from './workspace-browser-build.mts'
 
-const require = createRequire(import.meta.url)
-const harnessPackages = new URL('../../deepseek-harness/node_modules/.pnpm/', import.meta.url)
-let esbuild: typeof import('esbuild')
-try {
-  esbuild = require('esbuild')
-} catch {
-  const esbuildPkg = new URL('esbuild@0.28.1/node_modules/esbuild/package.json', harnessPackages)
-  if (!existsSync(esbuildPkg)) {
-    throw new Error('esbuild is required to build ui/client.js; run `npm install` first or use the prebuilt ui/client.js.')
+const native = createRequire(import.meta.url)
+const { engines, devDependencies } = native('../package.json')
+for (const [name, version] of Object.entries(devDependencies)) {
+  if (!name.startsWith('@deepseek-ai/dsh-')) continue
+  if (version !== engines.dsh || native(`${name}/package.json`).version !== engines.dsh) {
+    throw new Error(`Expected ${name}@${engines.dsh}; align the DSH dependencies and run npm ci`)
   }
-  esbuild = createRequire(esbuildPkg)('.')
 }
-const { build } = esbuild
 const forgePackage = '@deepseek-ai/dsh-experimental-client-ui-forge'
 
-const nativePackages = ['dsh-experimental-client-ui-forge', 'dsh-client-ui-attachment', 'dsh-client-ui-chat', 'dsh-client-ui-conversation', 'dsh-client-ui-input-trigger', 'dsh-client-ui-jobs', 'dsh-client-ui-sidebar-right', 'dsh-client-ui-sidebar-terminal', 'dsh-client-ui-workspace']
+const nativePackages = ['dsh-experimental-client-ui-forge', 'dsh-client-ui-attachment', 'dsh-client-ui-chat', 'dsh-client-ui-conversation', 'dsh-client-ui-input-trigger', 'dsh-client-ui-sidebar-right', 'dsh-client-ui-workspace', 'dsh-util-text-search']
   .map(name => '@deepseek-ai/' + name)
 
-function resolveNativePackages() {
-  const installations = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
-    .map(directory => join(directory, 'dsh')).filter(existsSync)
-  for (const candidate of [require, ...installations.map(path => createRequire(realpathSync(path)))]) {
-    try {
-      for (const name of [...nativePackages, '@deepseek-ai/dsh-util-workspace-path', '@deepseek-ai/dsh-api-workspace-controller']) candidate.resolve(`${name}/package.json`)
-      return candidate
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'MODULE_NOT_FOUND')) throw error
-    }
-  }
-  throw new Error(`Install DSH with ${forgePackage} or install the direct-chat development dependencies`)
-}
-
-const native = resolveNativePackages()
 const rightbarSource = native.resolve('@deepseek-ai/dsh-client-ui-sidebar-right/src/client/shell/SidebarRight.tsx')
 const viewedFilesSource = native.resolve(`${forgePackage}/src/client/viewed-files.ts`)
 const { outputFiles } = await build({
@@ -51,11 +31,6 @@ const { outputFiles } = await build({
   target: 'es2022',
   jsx: 'automatic',
   loader: { '.css': 'text', '.module.css': 'local-css', '.png': 'dataurl' },
-  nodePaths: [
-    fileURLToPath(new URL('../node_modules', import.meta.url)),
-    fileURLToPath(new URL('@tanstack+react-virtual@3.14.9_react-dom@18.3.1_react@18.3.1__react@18.3.1/node_modules', harnessPackages)),
-    fileURLToPath(new URL('clsx@2.1.1/node_modules', harnessPackages)),
-  ].filter(existsSync),
   external: ['react', 'react/jsx-runtime', 'react-dom', 'zod', '@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-ui-dockkit', '@deepseek-ai/dsh-client-ui-primitives'],
   plugins: [{
     name: 'native-dsh-ui',
@@ -66,16 +41,9 @@ const { outputFiles } = await build({
       build.onResolve({ filter: /^@deepseek-ai\/dsh-api-workspace-controller\/default-workspace$/ }, () => ({
         path: native.resolve('@deepseek-ai/dsh-api-workspace-controller/src/default-workspace.ts'),
       }))
-      build.onResolve({ filter: /^@deepseek-ai\/dsh-(?:experimental-client-ui-forge|client-ui-(?:attachment|chat|conversation|input-trigger|jobs|sidebar-right|sidebar-terminal|workspace))\/src\// }, ({ path }) => ({
+      build.onResolve({ filter: /^@deepseek-ai\/dsh-(?:experimental-client-ui-forge|client-ui-(?:attachment|chat|conversation|input-trigger|sidebar-right|workspace))\/src\// }, ({ path }) => ({
         path: native.resolve(path),
       }))
-      build.onLoad({ filter: /JobListAction\.tsx$/ }, async ({ path }) => {
-        if (!path.includes('dsh-client-ui-jobs')) return
-        const source = await readFile(path, 'utf8')
-        // The rc.1 host exposes the checklist icon for the task list.
-        const contents = replaceExact(source, 'IconLayersOutlineRegular,', 'IconChecklistOutlineRegular as IconLayersOutlineRegular,', 'JobListAction icon')
-        return { contents, loader: 'tsx', resolveDir: dirname(path) }
-      })
       build.onLoad({ filter: /tree\.ts$/ }, async ({ path }) => {
         if (!path.includes('dsh-client-ui-workspace')) return
         const source = await readFile(path, 'utf8')
@@ -97,11 +65,19 @@ const { outputFiles } = await build({
           'aria-expanded={row.expanded} data-dchat-row-state={(group as any).liveState}', 'Workspace row state')
         source = replaceExact(source, 'ref={rowRef}\n      data-row-key=',
           'ref={rowRef} data-dchat-row-state={(node as any).liveState}\n      data-row-key=', 'Session row state')
-        source = replaceExact(source,
+        source = "import { FishLogo as DirectChatFishLogo } from '@deepseek-ai/dsh-client-ui-primitives'\n" + replaceExact(source,
           "      <span className={css.slot}>\n        {!row.archived && !row.blank && (showStatus\n          ? <SessionStatusDots statuses={statuses} />\n          : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}\n      </span>",
-          "      <span className={css.slot}>\n        {!row.archived && renderSlot('sidebar.session.row.leading', { sessionId: node.id })}\n        {!row.archived && !row.blank && showStatus && statuses.map(status => (\n          <span className={css.visuallyHidden} key={status.label}>{status.label}</span>\n        ))}\n      </span>",
+          `      <span className={css.slot}>
+        {!row.archived && !row.blank && (primaryStatus.state === 'ongoing'
+          ? <>
+              <span className="dchat-sidebar-native-logo" aria-hidden="true"><DirectChatFishLogo size={14} /></span>
+              {statuses.map(status => <span className={css.visuallyHidden} key={status.label}>{status.label}</span>)}
+            </>
+          : showStatus
+            ? <SessionStatusDots statuses={statuses} />
+            : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
+      </span>`,
           'Keep native session logo visible while running')
-        source = replaceExact(source, 'function useTitleMarquee(', 'export function useTitleMarquee(', 'Rows title marquee')
         source = replaceExact(source,
           'function timeLabel(',
           'export function timeLabel(',
@@ -123,11 +99,11 @@ const { outputFiles } = await build({
           '      tabIndex={directGroupAction ? 0 : undefined}\n      data-row-key={`workspace:${group.key}`}',
           'Rows ProjectRow row-key')
         source = replaceExact(source,
-          'value: { ...workspaceMenuTarget, displayTitle: label } })}',
+          'value: { ...workspaceMenuTarget, displayTitle: label } }, undefined, menuOpener)}',
           `value: { ...workspaceMenuTarget, displayTitle: label } }, { onKeyDown: event => {
         if (!directGroupAction || event.currentTarget !== event.target || !['Enter', ' '].includes(event.key)) return
         event.preventDefault(); onToggle()
-      } })}`,
+      } }, menuOpener)}`,
           'Rows keyboard workspace toggle')
         source = replaceExact(source,
           '      <span className={css.rowActions}>\n        {workspaceMenuTarget !== undefined && (',
@@ -143,7 +119,7 @@ const { outputFiles } = await build({
           'Rows time title')
         return { contents: source, loader: 'tsx' }
       })
-      // rc.5 shares its dock kit publicly but keeps the two panel buttons local to this module.
+      // The dock kit is public, but the two panel buttons remain local to this module.
       build.onLoad({ filter: /SidebarRight\.tsx$/ }, async ({ path }) => {
         if (path !== rightbarSource) return
         const source = await readFile(path, 'utf8')

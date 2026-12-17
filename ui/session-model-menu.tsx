@@ -5,10 +5,12 @@ import { createPortal } from 'react-dom'
 import {
   focusWithoutRing, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular,
   IconCloseFillRegular, IconDataOutlineRegular, Input, isMobileDevice, MenuGroup, MenuSurface, observeStickyMenuGroups,
-  IconRefreshOutlineRegular, rankByName, StateDot, Tag, Tooltip,
+  IconEllipsisOutlineRegular, IconRefreshOutlineRegular, StateDot, Tag, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import type { commandEntries } from './composer-commands.mts'
 import { configGroups } from './composer-state.mts'
+import { useModelControl, type ComposerControls, type ModelView } from './composer-controls.ts'
 import { connectionOrder, orderedChoices } from './connection-menu.mts'
 import type { SessionState } from './session-events.mts'
 import type { Translate } from './SidebarActions.tsx'
@@ -17,19 +19,21 @@ type Option = Pick<NonNullable<SessionState['options']>[number], 'id' | 'current
 type Choice = ReturnType<typeof configGroups>[number]['choices'][number]
 type Pane = 'root' | 'model' | 'title' | 'effort'
 type Props = {
-  titleModel?: Option; engine?: string; dshProvider?: boolean; nativeComposerHooks: boolean; model?: Option; effort?: Option
+  titleModel?: Option; engine?: string; dshProvider?: boolean; controls: ComposerControls; model?: Option; effort?: Option
   commands: readonly Pick<ReturnType<typeof commandEntries>[number], 'name' | 'description'>[]
   chooseCommand(name: string): void; change(id: string, value: string): Promise<boolean>
   refreshModels?(force: boolean): Promise<unknown>
   triggerRef?: RefObject<HTMLButtonElement | null>; disabled: boolean; t: Translate
 }
 
-export function ModelConfigMenu({ titleModel, engine, dshProvider, nativeComposerHooks, model, effort, commands, chooseCommand, change, refreshModels, triggerRef, disabled, t }: Props) {
+export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, model, effort, commands, chooseCommand, change, refreshModels, triggerRef, disabled, t }: Props) {
   const [pane, setPane] = useState<Pane | null>(null)
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState<number | null>(null)
   const [selection, setSelection] = useState<{ id: string; value: string } | null>(null)
   const selecting = selection !== null
+  const saving = useRef(false)
+  const loading = useRef(false)
   const [refreshing, setRefreshing] = useState(false)
   const [refreshFailed, setRefreshFailed] = useState(false)
   const root = useRef<HTMLDivElement>(null)
@@ -55,7 +59,9 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, nativeCompose
   const currentModel = currentChoice?.name
   const routeLabel = currentChoice?.routeMode === 'converted' && t('model.route.converted')
   const routeHint = currentChoice?.routeMode && t('model.route.' + currentChoice.routeMode)
-  const currentEffort = effortGroups.flatMap(group => group.choices).find(choice => choice.value === selectedValue(effort))?.name
+  const efforts = useMemo(() => effortGroups.flatMap(group => group.choices), [effortGroups])
+  const effortChoice = efforts.find(choice => choice.value === selectedValue(effort))
+  const currentEffort = effortChoice?.name
   const modelLabel = model && (currentModel ?? t('model.choose'))
   const effortLabel = effort && (currentEffort ?? t('model.effort'))
   const label = currentModel && currentEffort ? t('model.currentEffort', { model: currentModel, effort: currentEffort })
@@ -64,16 +70,19 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, nativeCompose
   const canRefresh = pane === 'model' && Boolean(refreshModels)
   const showSearch = canRefresh || ((pane === 'model' || pane === 'title') && models.length > 4)
   const menuOrder = useRef<Record<'model' | 'title', ReturnType<typeof connectionOrder>> | null>(null)
+  const indexed = useMemo(() => {
+    if (pane !== 'model' && pane !== 'title') return []
+    return (pane === 'title' ? titleGroups : modelGroups).map(group => {
+      const choices = orderedChoices(group.choices, menuOrder.current?.[pane], 'value')
+      return { group, choices, index: new TextSearchIndex(choices, choice => ({ fuzzy: [choice.name, choice.value] })) }
+    })
+  }, [pane, titleGroups, modelGroups])
   const groups = useMemo(() => {
     if (pane === 'effort') return effortGroups
     if (pane !== 'model' && pane !== 'title') return []
-    const source = (pane === 'title' ? titleGroups : modelGroups).map(group => ({...group,
-      choices: orderedChoices(group.choices,menuOrder.current?.[pane],'value'),
-    }))
-    if (!showSearch || !query.trim()) return source
-    return source.map(group => ({ ...group, choices: rankByName(group.choices, query.trim()) }))
+    return indexed.map(({ group, choices, index }) => ({ ...group, choices: showSearch && query.trim() ? index.search(query) : choices }))
       .filter(group => group.choices.length > 0)
-  }, [pane, effortGroups, modelGroups, titleGroups, showSearch, query])
+  }, [pane, effortGroups, indexed, showSearch, query])
   const choices = useMemo(() => groups.flatMap(group => group.choices), [groups])
   const activeOption = pane === 'effort' ? effort : pane === 'title' ? titleModel : model
   const selectedIndex = choices.findIndex(choice => choice.value === activeOption?.currentValue)
@@ -86,12 +95,13 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, nativeCompose
     setPane(null)
   }
   const refresh = async (force: boolean) => {
-    if (!refreshModels || refreshing || disabled || selecting) return
+    if (!refreshModels || loading.current || disabled || saving.current) return
+    loading.current = true
     setRefreshing(true)
     setRefreshFailed(false)
     try { await refreshModels(force) }
     catch { setRefreshFailed(force) }
-    finally { setRefreshing(false) }
+    finally { loading.current = false; setRefreshing(false) }
   }
   const show = (next: Pane) => {
     if (!pane) menuOrder.current = dshProvider ? {
@@ -149,22 +159,46 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, nativeCompose
     }
   }, [showSearch, activeIndex, choices])
 
-  const choose = async (choice: Choice) => {
-    if (disabled || selecting || !activeOption) return
-    if (choice.value === activeOption.currentValue) {
-      close(true)
-      return
-    }
-    if (trigger.current) focusWithoutRing(trigger.current, { preventScroll: true })
-    setSelection({ id: activeOption.id, value: choice.value })
-    if (dshProvider) close(true)
+  const save = async (option: Option, choice: Choice) => {
+    if (disabled || saving.current || choice.value === option.currentValue) return false
+    saving.current = true
+    setSelection({ id: option.id, value: choice.value })
     try {
-      const applied = await change(activeOption.id, choice.value)
-      if (!dshProvider && applied) close(true)
+      return await change(option.id, choice.value)
     } finally {
+      saving.current = false
       setSelection(null)
     }
   }
+  const choose = async (choice: Choice) => {
+    if (disabled || saving.current || !activeOption) return
+    if (choice.value === activeOption.currentValue) return close(true)
+    if (trigger.current) focusWithoutRing(trigger.current, { preventScroll: true })
+    if (dshProvider) close(true)
+    const applied = await save(activeOption, choice)
+    if (!dshProvider && applied) close(true)
+  }
+  const view = useMemo<ModelView | undefined>(() => {
+    if (!controls.mountModel || !currentChoice || (effort && !effortChoice)) return
+    const groups = modelGroups.map(group => ({
+      name: group.name ?? t('model'),
+      choices: group.choices.map(({value, name, routeMode}) => ({
+        value, name: routeMode === 'converted' ? `${name} · ${t('model.route.converted')}` : name,
+      })),
+    }))
+    return {
+      groups, model: currentChoice.value, disabled: disabled || selecting,
+      efforts: efforts.map(({name, value}) => ({name, value})), effort: effortChoice?.value,
+    }
+  }, [controls, currentChoice, effort, effortChoice, modelGroups, efforts, disabled, selecting, t])
+  const {host, mounted} = useModelControl(controls.mountModel, view, {
+    refresh: () => refresh(false),
+    async select(kind, value) {
+      const option = kind === 'model' ? model : effort
+      const choice = (kind === 'model' ? models : efforts).find(item => item.value === value)
+      if (choice && option) await save(option, choice)
+    },
+  })
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.ctrlKey || event.altKey || event.metaKey) return
     const { key, shiftKey, target } = event
@@ -211,14 +245,16 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, nativeCompose
   }
   const menuLabel = model && effort ? t('model.menu') : t(model ? 'model' : 'thought_level')
   let choiceIndex = 0
-  return <div ref={root} data-slot={nativeComposerHooks ? 'conversation.input.model' : undefined} className="dchat-model" onKeyDown={onKeyDown} onBlur={event => {
+  return <>
+  {controls.mountModel && <div className="dchat-model-control" ref={host} />}
+  <div ref={root} data-slot={controls.nativeComposerHooks ? 'conversation.input.model' : undefined} className="dchat-model" onKeyDown={onKeyDown} onBlur={event => {
     if (event.relatedTarget && !root.current?.contains(event.relatedTarget) && !menu.current?.contains(event.relatedTarget)) close()
   }} onMouseDown={event => {
     if (event.target instanceof Element && event.target.closest('button')) event.preventDefault()
   }}>
     <button ref={setTriggerRef} className="dchat-model-trigger" style={anchor} type="button"
       disabled={disabled && !selecting} aria-disabled={selecting || undefined} aria-busy={selecting}
-      aria-label={[label, routeLabel].filter(Boolean).join(' · ')} title={[modelLabel, effortLabel, routeHint].filter(Boolean).join(' · ')}
+      aria-label={mounted ? menuLabel : [label, routeLabel].filter(Boolean).join(' · ')} title={mounted ? menuLabel : [modelLabel, effortLabel, routeHint].filter(Boolean).join(' · ')}
       aria-haspopup="menu" aria-expanded={open} aria-controls={open ? `dchat-model-menu-${id}` : undefined}
       onClick={() => {
         if (disabled || selecting) return
@@ -226,11 +262,13 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, nativeCompose
         if (open) close(true)
         else show(openPane)
       }}>
-      <IconDataOutlineRegular className="dchat-model-icon" size={16} />
-      {modelLabel && <span className="dchat-model-name">{modelLabel}</span>}
-      {routeLabel && <Tag tone="neutral" className="dchat-route-mode">{routeLabel}</Tag>}
-      {effortLabel && <span className="dchat-model-effort">{effortLabel}</span>}
-      {selecting && !dshProvider ? <StateDot state="ongoing" /> : <IconChevronDownOutlineRegular className="dchat-model-chevron" size={12} />}
+      {mounted ? <IconEllipsisOutlineRegular size={16} /> : <>
+        <IconDataOutlineRegular className="dchat-model-icon" size={16} />
+        {modelLabel && <span className="dchat-model-name">{modelLabel}</span>}
+        {routeLabel && <Tag tone="neutral" className="dchat-route-mode">{routeLabel}</Tag>}
+        {effortLabel && <span className="dchat-model-effort">{effortLabel}</span>}
+        {selecting && !dshProvider ? <StateDot state="ongoing" /> : <IconChevronDownOutlineRegular className="dchat-model-chevron" size={12} />}
+      </>}
     </button>
     {open && createPortal(<MenuSurface ref={menu} className="dchat-model-menu" style={anchor}
       id={`dchat-model-menu-${id}`} role={showSearch ? 'group' : 'menu'} aria-label={menuLabel}
@@ -300,4 +338,5 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, nativeCompose
       </>}
     </MenuSurface>, document.body)}
   </div>
+  </>
 }

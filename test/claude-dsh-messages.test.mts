@@ -4,7 +4,7 @@ import { Agent, createServer, request, type ClientRequest, type IncomingMessage 
 import { Duplex, PassThrough, Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, ImageBlock, StreamChunk, SystemPromptUpdate, ToolCallBlock } from '@deepseek-ai/dsh-llm/types'
 import { handleClaudeMessages } from '../server/claude-dsh-messages.mjs'
 

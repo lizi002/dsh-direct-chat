@@ -9,6 +9,7 @@ export function patchSessionGroupBrowser(source: string, replaceExact: (source: 
   const sessionGroupsOf = (group: GroupNode) => (group as any).sessionGroups ?? []
   const scopes = groups.flatMap(group => [group, ...sessionGroupsOf(group)])
   const sectionParents = new Map<string, string>(groups.flatMap(group => sessionGroupsOf(group).map(section => [section.key, group.key])))
+  const scopeParents = new Map([...parents, ...sectionParents])
   const revealGroup = (revealSessionId === undefined ? undefined : groups.find(group =>
     sessionGroupsOf(group).some(section => section.sessions.some(node => node.id === revealSessionId)))?.key) ?? nativeRevealGroup
   const looseDraft = extension?.activeId?.startsWith('direct-chat:draft:') &&
@@ -24,12 +25,11 @@ export function patchSessionGroupBrowser(source: string, replaceExact: (source: 
     ['    group.key === revealGroup ? revealSessionId : undefined,',
       '    (sectionParents.get(group.key) ?? group.key) === revealGroup ? revealSessionId : undefined,', 'watermark reveal'],
     ['!underFoldedAncestor(key)))', '!underFoldedAncestor(sectionParents.get(key) ?? key)))', 'watermark ancestry'],
-    ['for (let owner: string | undefined = key; owner !== undefined; owner = parents.get(owner))',
-      'for (let owner: string | undefined = sectionParents.get(key) ?? key; owner !== undefined; owner = parents.get(owner))', 'watermark reset'],
-    ['  const dropWatermarks = (drop: (key: string) => boolean): void => {',
-      '  const dropWatermarks = (drop: (key: string) => boolean, resetMotion = true): void => {', 'watermark motion option'],
-    ['    setWatermarkMotionKey(key => key + 1)\n  }\n  const withinGroup',
-      '    if (resetMotion) setWatermarkMotionKey(key => key + 1)\n  }\n  const withinGroup', 'watermark motion reset'],
+    ['          parents={parents}', '          parents={scopeParents}', 'watermark reset'],
+    ['  const dropWatermarks = useCallback((drop: (key: string) => boolean): void => {',
+      '  const dropWatermarks = useCallback((drop: (key: string) => boolean, resetMotion = true): void => {', 'watermark motion option'],
+    ['    setWatermarkMotionKey(key => key + 1)\n  }, [storedWatermarks])',
+      '    if (resetMotion) setWatermarkMotionKey(key => key + 1)\n  }, [storedWatermarks])', 'watermark motion reset'],
     ['    const group = groups.find(candidate => candidate.key === activeDrag.accountKey)',
       '    const group = scopes.find(candidate => candidate.key === activeDrag.accountKey)', 'drag scope'],
     ['    const accountSessionIds = activeDrag.accountKey === UNGROUPED_KEY\n      ? ungroupedSessionIds\n      : workspaces.find(workspace => workspace.workspaceId === activeDrag.accountKey)?.sessionIds',
@@ -91,8 +91,8 @@ export function patchSessionGroupBrowser(source: string, replaceExact: (source: 
     ['const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned',
       'const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned &&\n            (sessions.find(row => row.id === drag.sessionId) as any)?.sidebarNativeAccountKey === (node as any).sidebarNativeAccountKey'],
     ['accountKey: group.key, sessionId:', 'accountKey: scope.key, sessionId:'],
-    ['? () => { onSessionRevealed(node.id) }',
-      '? () => { extension?.revealSessionGroup?.(group, section, setGroupExpanded); onSessionRevealed(node.id) }'],
+    ['? revealSession : undefined}',
+      '? (row) => { extension?.revealSessionGroup?.(group, section, setGroupExpanded); revealSession(row) } : undefined}'],
     ['data-row-key={`overflow:${group.key}`}', 'data-row-key={`overflow:${scope.key}`}'],
     ['dropWatermarks(key => key === group.key)', 'dropWatermarks(key => key === scope.key)'],
     ['[group.key]: visible.hiddenCount', '[scope.key]: visible.hiddenCount'],

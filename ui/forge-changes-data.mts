@@ -2,6 +2,8 @@ import type { ForgeDiffFile, ForgeDiffHunk, ForgeLocalDiff } from '@deepseek-ai/
 import { localDiffScopes } from './forge-review-drafts.mts'
 
 export type LocalDiffScope = typeof localDiffScopes[number]
+type WorkspaceDiffFile = Omit<ForgeDiffFile, 'submodule'>
+type WorkspaceDiff = Omit<ForgeLocalDiff, 'files'> & { readonly files: readonly WorkspaceDiffFile[] }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -17,7 +19,7 @@ function isHunk(value: unknown): value is ForgeDiffHunk {
     value.lines.every((line: unknown) => typeof line === 'string')
 }
 
-function isFile(value: unknown): value is ForgeDiffFile {
+function isFile(value: unknown): value is WorkspaceDiffFile {
   return isRecord(value) && typeof value.path === 'string' &&
     (value.previousPath === null || typeof value.previousPath === 'string') &&
     (value.status === 'added' || value.status === 'deleted' || value.status === 'modified' || value.status === 'renamed') &&
@@ -26,7 +28,7 @@ function isFile(value: unknown): value is ForgeDiffFile {
     (value.layer === 'interface' || value.layer === 'implementation' || value.layer === 'test') && typeof value.digest === 'string'
 }
 
-function isLocalDiff(value: unknown): value is ForgeLocalDiff {
+function isLocalDiff(value: unknown): value is WorkspaceDiff {
   return isRecord(value) && (value.base === null || typeof value.base === 'string') &&
     isLineCount(value.omitted) && Array.isArray(value.files) && value.files.every(isFile)
 }
@@ -43,10 +45,12 @@ async function readChanges(id: string, action: 'diff' | 'diff-text', parameters:
   return response.json()
 }
 
-export async function readForgeDiff(id: string, scope: LocalDiffScope, signal: AbortSignal) {
+export async function readForgeDiff(id: string, scope: LocalDiffScope, signal: AbortSignal): Promise<ForgeLocalDiff> {
   const value = await readChanges(id, 'diff', { scope }, signal)
   if (!isLocalDiff(value)) throw new Error('Invalid workspace changes')
-  return value
+  // The workspace endpoint exposes gitlinks as patch rows, not as a separate file type.
+  // Forge uses this flag for restore eligibility; Direct Chat never enables diff writes.
+  return { ...value, files: value.files.map(file => ({ ...file, submodule: false })) }
 }
 
 export async function readForgeDiffText(id: string, scope: LocalDiffScope, file: Pick<ForgeDiffFile, 'path' | 'digest'>, signal: AbortSignal) {

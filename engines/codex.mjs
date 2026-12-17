@@ -84,7 +84,7 @@ const engine = {
       if (!current.length || current.some((thread) => thread.archived !== archived)) throw error;
     }
   },
-  history: { list, messages, metrics, context, continuation: readCodexContinuation }
+  history: { list, messages, metrics, context, continuation: readCodexContinuation, prewarmAfterTurn: true }
 };
 var codex_default = engine;
 export {

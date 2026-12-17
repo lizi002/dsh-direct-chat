@@ -29,8 +29,8 @@ type WorktreeToggleProps = {
   t: (key: WorktreeKey, values?: Record<string, string>) => string
 }
 
-function pickKeys(source: Record<WorktreeKey, string>) {
-  return Object.fromEntries(worktreeKeys.map(key => [key, source[key]]))
+function pickKeys(source: Record<Exclude<WorktreeKey, 'worktree.baseMenu'> | 'diff.base.local', string>) {
+  return Object.fromEntries(worktreeKeys.map(key => [key, source[key === 'worktree.baseMenu' ? 'diff.base.local' : key]]))
 }
 
 export const worktreeCopy = {
@@ -48,47 +48,47 @@ function BaseMenu({ base, current, branches, disabled, onRefresh, onSelect, t }:
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
 
-  const toggle = () => {
+  const toggle = async () => {
+    if (disabled || loading) return
     if (open) {
       setOpen(false)
       return
     }
-    if (!onRefresh) {
-      setOpen(true)
-      return
+    if (onRefresh) {
+      setLoading(true)
+      try { await onRefresh() } catch { /* Keep the last known branches. */ }
+      finally { setLoading(false) }
     }
-    setLoading(true)
-    void Promise.resolve(onRefresh()).finally(() => {
-      setLoading(false)
-      setOpen(true)
-    })
+    setOpen(true)
   }
 
   const items = [
-    { type: 'label' as const, id: 'title', text: t('worktree.baseMenu') },
-    ...(branches ?? []).map(name => ({
+    { type: 'label' as const, id: 'branch:heading', text: t('worktree.baseMenu') },
+    ...branches.map(name => ({
       id: name,
       label: name === current
-        ? <span className={css.option}><span className={css.optionName}>{name}</span><span className={css.optionNote}>{t('worktree.currentBranch')}</span></span>
+        ? <span className={css.option}><span className={css.optionName}>{name}</span><span className={css.tag}>{t('worktree.currentBranch')}</span></span>
         : <span className={css.optionName}>{name}</span>,
     })),
   ]
 
   return (
     <Menu
-      open={open}
+      open={open && !disabled}
       items={items}
       selectedId={base ?? undefined}
       onSelect={id => {
         setOpen(false)
-        if (id !== base) onSelect(id)
+        if (!disabled && id !== base && branches.includes(id)) onSelect(id)
       }}
       onClose={() => setOpen(false)}
       side="bottom"
       align="end"
       portal
+      autoFocus
       anchor={
-        <button type="button" className={css.base} aria-haspopup="menu" aria-expanded={open} disabled={loading || disabled} onClick={toggle}>
+        <button type="button" className={css.base} data-forge-base-branch="" aria-haspopup="menu" aria-expanded={open && !disabled}
+          disabled={loading || disabled} onClick={() => { void toggle() }}>
           <span className={css.baseLabel}>{base === null ? t('worktree.baseHead') : t('worktree.base', { branch: base })}</span>
           <IconChevronDownOutlineRegular size={12} className={clsx(css.chevron, open && css.chevronOpen)} />
         </button>

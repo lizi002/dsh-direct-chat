@@ -7,6 +7,7 @@ import type { HostObservable, PropsRenderFactories, PropsRuntime, Translate } fr
 import type { WorkspacePaneProps } from './WorkspaceDiff.tsx'
 import type { createQueueDockSource } from './MessageQueue.tsx'
 import type { createQuestionComposerSource } from './NativeQuestion.tsx'
+import type { ComposerControls } from './composer-controls.ts'
 import type { createEngineCatalog } from './engine-catalog.mts'
 import type { createDirectStatusStore } from './direct-status-store.mts'
 import type { createNavigation } from './navigation.mts'
@@ -37,6 +38,7 @@ export type DirectChatProps = ApplicableHostProps & Pick<ComponentProps<typeof S
   submissionSettings?: ConfigForm<ConversationSettings>
   queueDock: ReturnType<typeof createQueueDockSource>
   questionComposer: ReturnType<typeof createQuestionComposerSource>
+  composerControls: HostObservable<ComposerControls>
   statusStore: ReturnType<typeof createDirectStatusStore>
   nativeFailures: ReturnType<typeof createNativeFailures>
   t: Translate
@@ -50,7 +52,7 @@ export type RuntimeSummary = {
 }
 export type SessionPaneProps = Pick<DirectChatProps, 'navigation' | 'startNative' | 'instantHandoff' | 'openDirect' |
   'openNative' | 'performanceSettings' | 'submissionSettings' | 'renderFactorySlot' | 'workspaceSource' | 'engineSource' |
-  'diffController' | 'queueDock' | 'questionComposer' | 't'> & {
+  'diffController' | 'queueDock' | 'questionComposer' | 'composerControls' | 't'> & {
     target: ReturnType<Navigation['getSnapshot']>
     engine?: string
     engines: ReturnType<Catalog['getSnapshot']>['engines']

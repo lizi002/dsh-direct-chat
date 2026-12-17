@@ -19,6 +19,10 @@ import {
 import { createHandoffStore } from '../server/handoff-store.mjs'
 import { summarizeViaDshLlm } from '../server/handoff-summary.mjs'
 
+function observedEvents<T>(events: readonly T[]) {
+  return {cursor: events.length - 1, data: {async readEvents(from: number, to: number) {return events.slice(from, to)}}}
+}
+
 test('stripHandoffEnvelope and composeHandoffPrompt round-trip cleanly without nesting', () => {
   const envelope = '<conversation_handoff>\n<metadata>\nsource_agent: Claude Code\n</metadata>\n</conversation_handoff>'
   const combined = composeHandoffPrompt(envelope, 'Continue writing the tests')
@@ -83,7 +87,7 @@ test('extractNativeEvents skips synthetic context messages and extracts modelSpe
       async observeSession(id: string) {
         return {
           header: { id, cwd: '/tmp/billing', title: 'Fallback', createdAt: 1, updatedAt: 2 },
-          events,
+          ...observedEvents(events),
           [Symbol.dispose]() { disposed = true },
         }
       },
@@ -99,7 +103,7 @@ test('extractNativeEvents skips synthetic context messages and extracts modelSpe
 })
 
 test('live DSH handoff uses the session header when storage is not available', async () => {
-  const live = { header: { cwd: '/tmp/current', title: 'Current' }, events: [] }
+  const live = { header: { cwd: '/tmp/current', title: 'Current' }, seq: 0, async readEvents() {return []} }
   const source = await readNativeSessionForHandoff({ sessions: { get: () => live } }, 'live')
   assert.equal(source?.cwd, '/tmp/current')
   assert.equal(source?.title, 'Current')
@@ -110,11 +114,30 @@ test('a header-only DSH observation cannot hide live history or count as an empt
   const sessionQuery = {
     async observeSession() { return { header: {}, [Symbol.dispose]() { disposed = true } } },
   }
-  const live = { events: [{ type: 'user/message', data: { content: 'live question' } }] }
+  const live = { seq: 1, async readEvents() {return [{ type: 'user/message', data: { content: 'live question' } }]} }
   const source = await readNativeSessionForHandoff({ sessionQuery, sessions: { get: () => live } }, 'live')
   assert.ok(disposed)
   assert.equal(source?.turns[0]?.user?.text, 'live question')
   assert.equal(await readNativeSessionForHandoff({ sessionQuery, sessions: { get: () => ({ header: {} }) } }, 'live'), null)
+})
+
+test('native handoff pins the observation cursor and releases it on short reads and cancellation', async () => {
+  const controller = new AbortController()
+  let count = 1, disposed = 0
+  const sessionQuery = {async observeSession() {
+    return {header:{cwd:'/fixture'},cursor:0,data:{async readEvents(from:number,to:number) {
+      assert.deepEqual([from,to],[0,1])
+      if (count < 0) controller.abort()
+      return count === 0 ? [] : [{type:'user/message',data:{content:'only observed'}}]
+    }},[Symbol.dispose]() {disposed++}}
+  }}
+  const read = () => readNativeSessionForHandoff({sessionQuery},'native',controller.signal)
+  assert.equal((await read())?.turns[0]?.user?.text, 'only observed')
+  count = 0
+  assert.equal(await read(), null)
+  count = -1
+  await assert.rejects(read(), {name:'AbortError'})
+  assert.equal(disposed,3)
 })
 
 test('buildHandoffPackage switches between full, windowed, and summary modes cleanly', () => {
@@ -514,11 +537,11 @@ test('HTTP handoff routes work end-to-end for CLI->CLI, CLI->Native (with agent/
         if (sessionId !== 'native-source-1') return null
         return {
           header: { id: sessionId, cwd: repoDir, title: 'Native API redesign', createdAt: 10, updatedAt: 20 },
-          events: [
+          ...observedEvents([
             { type: 'request/header', data: { header: { config: { provider: 'deepseek', model: 'deepseek-chat' } } } },
             { type: 'user/message', data: { content: [{ type: 'text', text: 'Design v2 REST endpoints' }], source: { kind: 'user' } } },
             { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Drafted OpenAPI spec for v2.' }] } } },
-          ],
+          ]),
           [Symbol.dispose]() {},
         }
       },
@@ -753,7 +776,7 @@ test('CLI -> Native DSH creates a real non-blank seeded DSH session directly whe
         if (!created) return null
         return {
           header: { id, cwd: repoDir },
-          events: [...records(created.seed), { type: 'user/message', data: { content: 'native follow-up' } }],
+          ...observedEvents([...records(created.seed), { type: 'user/message', data: { content: 'native follow-up' } }]),
           [Symbol.dispose]() {},
         }
       },

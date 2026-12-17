@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore, type ReactNode } from 'react'
-import { FishLogo, IconFolderOpenOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconFolderOpenOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { LocaleNamespaceMap, PropsRenderSlots, SlotComponent, SlotMap, StoredEntry } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { createWorkspaceViewStore } from '@deepseek-ai/dsh-client-ui-workspace/src/client/stores.ts'
@@ -8,7 +8,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { DirectoryFlowOwnerProps, SessionRowOwnerProps, WorkspaceBrowserInjected, WorkspaceBrowserProps } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { WorkspaceBrowser } from '@deepseek-ai/dsh-client-ui-workspace/src/client/rows/WorkspaceBrowser.tsx'
 import RowsCss from '@deepseek-ai/dsh-client-ui-workspace/src/client/rows/Rows.module.css'
-import { connectSidebarChildren, nativeDirectorySlot, sidebarActionsSlot, sidebarDirectorySlot, type DirectorySlots } from './sidebar-directory-flow.mts'
+import { connectSidebarChildren, nativeDirectorySlot, sidebarActionsSlot, sidebarDirectorySlot, sidebarHoverSlot, sidebarLeadingSlot, sidebarTrailingSlot, type ChildSlot, type DirectorySlots } from './sidebar-directory-flow.mts'
 import { SidebarRefresh, useSidebarProjection, type SidebarServices } from './SidebarProjection.tsx'
 import { normalizeCwdKey, sidebarNativeGroupTarget } from './sidebar-history.mts'
 import { SessionGroupAction } from './SidebarSessionGroups.tsx'
@@ -20,6 +20,9 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     [sidebarDirectorySlot]: SlotMap[typeof nativeDirectorySlot]
     [sidebarActionsSlot]: SlotMap['sidebar.workspaces.session.row.action']
+    [sidebarLeadingSlot]: SlotMap['sidebar.session.row.leading']
+    [sidebarTrailingSlot]: SlotMap['sidebar.session.row.trailing']
+    [sidebarHoverSlot]: SlotMap['sidebar.session.row.hover']
   }
 }
 
@@ -51,7 +54,7 @@ function mirrorChildren(slots: SlotRegistry): DirectorySlots {
 
 export function registerMergedWorkspace(slots: SlotRegistry, services: Services) {
   const children = mirrorChildren(slots)
-  for (const child of [sidebarDirectorySlot, sidebarActionsSlot] as const) {
+  for (const child of [sidebarDirectorySlot, sidebarActionsSlot, sidebarLeadingSlot, sidebarTrailingSlot, sidebarHoverSlot] as const) {
     slots.inject(child, () => connectSidebarChildren(children, child))
   }
   // The directory slot belongs to the native browser. Its declaration tracks
@@ -66,21 +69,28 @@ export function registerMergedWorkspace(slots: SlotRegistry, services: Services)
       children: {
         [sidebarDirectorySlot]: { kind: 'single', scope: 'root' },
         [sidebarActionsSlot]: { kind: 'list', scope: 'root' },
+        [sidebarLeadingSlot]: { kind: 'list', scope: 'root', inline: true },
+        [sidebarTrailingSlot]: { kind: 'list', scope: 'root', inline: true },
+        [sidebarHoverSlot]: { kind: 'list', scope: 'root' },
       },
       inject: () => ({ ...injected, ...services }),
     }, MergedWorkspaceBrowser)
   })
 }
 
-type ChildSlots = PropsRenderSlots<typeof sidebarDirectorySlot | typeof sidebarActionsSlot>
+type ChildSlots = PropsRenderSlots<ChildSlot>
 type Props = Services & Omit<WorkspaceBrowserProps, keyof ChildSlots> & ChildSlots
 
 function isDirectoryOwner(owner: object): owner is DirectoryFlowOwnerProps {
   return 'open' in owner && 'busy' in owner && 'onPicked' in owner && 'onCancel' in owner && 'onError' in owner
 }
 
+function hasSessionId(owner: object): owner is Pick<SessionRowOwnerProps, 'sessionId'> {
+  return 'sessionId' in owner && typeof owner.sessionId === 'string'
+}
+
 function isRowOwner(owner: object): owner is SessionRowOwnerProps {
-  return 'sessionId' in owner && typeof owner.sessionId === 'string' && 'displayTitle' in owner && typeof owner.displayTitle === 'string'
+  return hasSessionId(owner) && 'displayTitle' in owner && typeof owner.displayTitle === 'string'
 }
 
 function MergedWorkspaceBrowser({
@@ -103,7 +113,9 @@ function MergedWorkspaceBrowser({
 
   const renderChild: WorkspaceBrowserProps['renderSlot'] = (slot, owner) => {
     if (slot === nativeDirectorySlot && isDirectoryOwner(owner)) return renderSlot(sidebarDirectorySlot, owner)
-    if (slot === 'sidebar.session.row.leading') return <span className="dchat-sidebar-native-logo" aria-hidden="true"><FishLogo size={14} /></span>
+    if (slot === 'sidebar.session.row.leading' && hasSessionId(owner)) return renderSlot(sidebarLeadingSlot, owner)
+    if (slot === 'sidebar.session.row.trailing' && hasSessionId(owner)) return renderSlot(sidebarTrailingSlot, owner)
+    if (slot === 'sidebar.session.row.hover' && hasSessionId(owner)) return renderSlot(sidebarHoverSlot, owner)
     if (slot !== 'sidebar.workspaces.session.row.action' || !isRowOwner(owner)) return null
     const { sessionId } = owner
     const target = sidebarNativeGroupTarget(nativeSessions[sessionId], nativeWorkspaces.get(sessionId), extension.definitionsByCwd)

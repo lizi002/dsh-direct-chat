@@ -291,6 +291,12 @@ test('collapsed workspaces aggregate native and direct status before rows are mo
   assert.equal(expanded.sessions[0].failureLabel, 'Failed')
   assert.equal(paintNativeRows([{ id: 'native', archived: true }], failures)[0].liveState, undefined)
   assert.equal(paintNativeRows([{ id: 'parent', runningSubagentCount: 1 }], failures)[0].liveState, 'running')
+  const failed = {id:'unread', completed:true, failed:true}
+  assert.equal(paintSidebarGroup({...group, foldedMembers:[failed]}, failures, direct).liveState, 'attention')
+  direct.clear()
+  assert.equal(paintSidebarGroup({...group, foldedMembers:[failed]}, failures, direct).liveState, 'error')
+  assert.equal(paintNativeRows([{...failed, running:true}], failures)[0].liveState, 'running')
+  assert.equal(paintNativeRows([{...failed, completed:false}], failures)[0].liveState, undefined)
 })
 
 test('direct workspace colors respect agent, archive filter and acknowledged active session', () => {

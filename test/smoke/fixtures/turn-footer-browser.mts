@@ -164,9 +164,31 @@ async function checkQueueLayout(page: Page, id: string) {
   assert.equal(await input.inputValue(),'Unconfirmed follow-up')
 }
 
+async function checkBackgroundJob(page: Page, messages: ReturnType<typeof jsonRows>) {
+  const job = { toolCallId:'fixture-job', kind:'execute', status:'in_progress',
+    execution:{command:'fixture command', background:true, stdout:'fixture head', stdoutTail:'fixture tail', stderr:'fixture error'} }
+  await page.evaluate(detail => window.dispatchEvent(new CustomEvent('queue-fixture', { detail })), {
+    messages: [...messages.slice(0, -1), { ...messages.at(-1), tools:[job] }],
+  })
+  await page.getByRole('button',{name:'后台任务',exact:true}).click({timeout:5000})
+  const dialog = page.getByRole('dialog').filter({hasText:'后台任务'})
+  await dialog.getByText('fixture command',{exact:true}).click({timeout:5000})
+  await dialog.getByText('fixture tail').first().waitFor({timeout:5000})
+  assert.match(await dialog.innerText(), /fixture head[\s\S]+fixture tail[\s\S]+fixture error/)
+  assert.equal(await dialog.getByRole('button',{name:'停止当前回复'}).count(),0)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({state:'hidden',timeout:5000})
+}
+
 async function checkWorkspaceSelection(page: Page, home: string, messages: ReturnType<typeof jsonRows>) {
   const first = 'from-chat.txt', second = 'from-tree.txt'
   await Promise.all([first, second].map(name => writeFile(join(home, name), name)))
+  const document = await page.context().newPage()
+  try {
+    await document.setContent('<h1>Preview fixture</h1>')
+    await document.pdf({path: join(home, 'preview.pdf')})
+  } finally { await document.close() }
+  await writeFile(join(home, 'preview.csv'), 'name,value\nfixture,123\n')
   await page.evaluate(detail => window.dispatchEvent(new CustomEvent('queue-fixture', { detail })), {
     busy: false, messages: [...messages.slice(0, -1), { ...messages.at(-1), text: '`from-chat.txt`' }],
   })
@@ -195,6 +217,12 @@ async function checkWorkspaceSelection(page: Page, home: string, messages: Retur
     await browse.click({timeout:5000})
     await selected(first)
   }
+  await page.setViewportSize({width:1280, height:800})
+  await panel.locator('.dchat-files-row[title="preview.pdf"]:visible').click({timeout:5000})
+  await panel.locator('canvas[aria-label="PDF 第 1 页"]:visible').waitFor({timeout:10000})
+  await browse.click({timeout:5000})
+  await panel.locator('.dchat-files-row[title="preview.csv"]:visible').click({timeout:5000})
+  await panel.locator('[data-excel-preview] canvas:visible').first().waitFor({timeout:10000})
 }
 
 export async function checkTurnFooter({ context, address, home, agentTheme }: { context: BrowserContext; address: string; home: string; agentTheme?: string }) {
@@ -391,7 +419,8 @@ export async function checkTurnFooter({ context, address, home, agentTheme }: { 
   await tipBranch.click()
   assert.deepEqual(forks, [{ tail: { index: 3, text: messages[3].text } }])
   await checkQueueLayout(page,id)
+  await checkBackgroundJob(page,messages)
   await checkWorkspaceSelection(page,home,messages)
   await page.close()
-  console.log('CLI footer: live usage, dated clock, safe historical branch, responsive layout, queue dock and workspace selection passed.')
+  console.log('CLI footer: usage, clock, branch, layout, queue, jobs, workspace selection, PDF and CSV passed.')
 }

@@ -49,7 +49,8 @@ function mountTree(sections: Section[]) {
     },
     useRef: (initial: unknown) => ({ current: initial }), useMemo: (read: () => unknown) => read(), useEffect() {}, useNativeDragAcceptance() {},
     deriveGroups: () => [workspace], UNGROUPED_KEY: 'ungrouped', clsx() {}, css: {}, RowsCss: {}, timeLabel() {}, directChatFormatTime() {},
-    ProjectRowItem: 'ProjectRowItem', SessionNodeItem: 'SessionNodeItem', EmptySessions: 'EmptySessions',
+    useCallback: (callback: unknown) => callback, currentRowSessionId: () => undefined,
+    GroupProjectRow: 'GroupProjectRow', SessionNodeItem: 'SessionNodeItem', EmptySessions: 'EmptySessions',
   }
   const SessionTree = compileFunction(`${code}\nreturn SessionTree`, Object.keys(bindings))(...Object.values(bindings))
   const extension = {

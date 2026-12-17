@@ -92,7 +92,7 @@ function permissionDetail(input) {
   return "command" in input && input.command || "file_path" in input && input.file_path || "path" in input && input.path || "";
 }
 const name = "direct-chat";
-const inject = { webServer: true, connection: true, tools: false, subprocess: false, llm: false, attachments: false, settings: false, credentials: false, deepseekAccount: false, configEditor: false, launchEnvironment: false, sessionQuery: false, sessions: false, agents: false, sessionController: false, sessionPersistence: false, agentDefaultModel: false, workspaceRegistry: false };
+const inject = { webServer: true, connection: true, "connection.authentication": true, tools: false, subprocess: false, llm: false, attachments: false, settings: false, credentials: false, deepseekAccount: false, configEditor: false, launchEnvironment: false, sessionQuery: false, sessions: false, agents: false, sessionController: false, sessionPersistence: false, agentDefaultModel: false, workspaceRegistry: false };
 const base = "/api/direct-chat/sessions";
 const store = join(process.env.DSH_HOME || join(homedir(), ".dsh"), "direct-chat");
 function apply(ctx, config = {}) {
@@ -947,7 +947,7 @@ function apply(ctx, config = {}) {
     const account = sessionProfileId(r);
     const check = s.nativeMergeCheck;
     const read = engines.get(r.engine)?.history?.continuation;
-    const reuse = mode === "poll" || reusableForPrompt && !s.nativeConflict && (check?.fileBacked || mode === "prompt" && r.engine === "codex");
+    const reuse = mode === "poll" || reusableForPrompt && !s.nativeConflict && check?.fileBacked;
     if (reuse && !s.nativeReadUnavailable && check?.revision === revision && check.account === account && check.web === web && check.length === length && check.updatedAt === updatedAt) return false;
     s.nativeMergeCheck = void 0;
     s.nativeSync = (async () => {
@@ -1626,7 +1626,7 @@ function apply(ctx, config = {}) {
     refreshAfterTurn(s) {
       void refreshIndexedAgents(s).then(() => ensureAgentPoll(s)).catch(() => {
       });
-      if (s.record.engine !== "codex" || !s.clients.size || s.record.queue.length || isChild(s.record)) return;
+      if (!engines.get(s.record.engine)?.history?.prewarmAfterTurn || !s.clients.size || s.record.queue.length || isChild(s.record)) return;
       void residency.reading(async (read) => {
         const r = s.record, account = sessionProfileId(r);
         await read(r);

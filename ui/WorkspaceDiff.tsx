@@ -3,7 +3,7 @@ import { DockLayout, activeDockPaneId, dockPaneIds, findTabPane, getPane } from 
 import {
   Button, FileTypeIcon, GuideArtworkBrowser, GuideArtworkFiles,
   IconGlobeOutlineRegular, IconListPenOutlineRegular, IconPanelLeftOutlineRegular, IconRefreshOutlineRegular, Input,
-  MarkdownDelegateProvider, MarkdownText, PluginArtworkTerminal, Tooltip,
+  IconApiOutlineRegular, MarkdownDelegateProvider, MarkdownText, PluginArtworkTerminal, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ComponentProps, CSSProperties, FormEvent, ReactNode } from 'react'
 import type { PaneId, TabId, TabRecord } from '@deepseek-ai/dsh-client-ui-dockkit'
@@ -23,7 +23,6 @@ import { PanelChrome } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client
 import { canCloseTab, type OpenContentIntent } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/stores.ts'
 import { GuideBody } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/tabs/guide/GuideBody.tsx'
 import { GuideTitle } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/tabs/guide/GuideTitle.tsx'
-import { TerminalIcon } from '@deepseek-ai/dsh-client-ui-sidebar-terminal/src/client/TerminalIcon.tsx'
 import { WorkspaceFiles, filesCopy } from './FilePreview.tsx'
 import { ForgeChanges, type ForgeChangesTranslate } from './ForgeChanges.tsx'
 import { workspaceFileLocation, workspaceSessionKey, workspaceTabMenuGroup } from './workspace-diff-view.mts'
@@ -352,9 +351,10 @@ export function WorkspaceDiffPane({
   // host's @starting-style even when the panel itself stayed mounted.
   const [wasShown, setWasShown] = useState(false)
   const [opening, setOpening] = useState(false)
-  if (wasShown !== shown) {
-    setWasShown(shown)
-    setOpening(shown)
+  const visibleDock = shown && canRender && Boolean(live?.expanded)
+  if (wasShown !== visibleDock) {
+    setWasShown(visibleDock)
+    setOpening(visibleDock)
   }
 
   useEffect(() => {
@@ -406,7 +406,7 @@ export function WorkspaceDiffPane({
       case 'files': return <><FileTypeIcon kind="folder" size={14} />{title}</>
       case 'changes': return <><IconListPenOutlineRegular size={14} />{title}</>
       case 'plan': return <><FileTypeIcon kind="markdown" size={14} />{title}</>
-      case 'terminal': return <><TerminalIcon />{closingIds.has(tab.contentId) ? <span role="status">{t('guide.terminalClosing')}</span> : title}</>
+      case 'terminal': return <><IconApiOutlineRegular size={16} />{closingIds.has(tab.contentId) ? <span role="status">{t('guide.terminalClosing')}</span> : title}</>
       case 'browser': return <><IconGlobeOutlineRegular size={14} />{title}</>
       default: return <><FileTypeIcon path={details.requested && 'path' in details.requested ? details.requested.path : ''} size={14} />{title}</>
     }

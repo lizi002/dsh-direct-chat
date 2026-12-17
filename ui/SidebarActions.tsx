@@ -3,9 +3,8 @@ import {
   Button, HoverCard, IconArchiveOutlineRegular, IconBranchOutlineRegular, IconCopyOutlineRegular,
   IconEditOutlineRegular, IconEllipsisOutlineRegular, IconPinFillRegular, IconPinOutlineRegular,
   IconProjectAddOutlineRegular, IconRightUpOutlineRegular, IconTrashOutlineRegular, IconUnarchiveOutlineRegular,
-  Menu, Modal, StateDot, Tooltip,
+  MarqueeText, Menu, Modal, StateDot, Tooltip, useHoverMarquee,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { useTitleMarquee } from '@deepseek-ai/dsh-client-ui-workspace/src/client/rows/Rows.tsx'
 import { EngineLogo } from './EngineHero.tsx'
 import { ActionConfirmModal } from './ActionConfirmModal.tsx'
 import { sidebarTime, type DirectNode } from './sidebar-history.mts'
@@ -112,7 +111,6 @@ export function ExternalSessionRow({ node, css, label, compactTime, formatTime, 
   const [open, setOpen] = useState(false)
   const [point, setPoint] = useState<Point | null>(null)
   const [pending, setPending] = useState(false)
-  const rowRef = useRef<HTMLDivElement>(null)
   const titleRef = useRef<HTMLSpanElement>(null)
   const mousePress = useRef(false)
   const renameArmed = useRef(false)
@@ -121,11 +119,7 @@ export function ExternalSessionRow({ node, css, label, compactTime, formatTime, 
     disarmRename()
     return () => window.removeEventListener('blur', disarmRename)
   }, [active, row.id, disarmRename])
-  const marquee = useTitleMarquee(titleRef)
-  useEffect(() => {
-    if (open || rowRef.current?.matches(':hover')) marquee.enter()
-    else marquee.leave()
-  }, [open, marquee])
+  const marquee = useHoverMarquee(titleRef, { hold: open })
   const title = row.title || label
   const origin = row.origin === 'terminal' ? t('sidebar.terminal') : undefined
   const created = sidebarTime(row.createdAt)
@@ -201,7 +195,7 @@ export function ExternalSessionRow({ node, css, label, compactTime, formatTime, 
     else if (id === 'fork' && canFork) await mutate('fork', {}, 'sidebar.forked')
   }
   const activate = () => node.archived ? report(t('sidebar.restoreToOpen'), false) : openDirect(row.id)
-  const anchor = <div ref={rowRef} onPointerEnter={marquee.enter} onPointerLeave={() => { if (!open) marquee.leave() }} role="treeitem" tabIndex={0} data-row-key={`session:${node.id}`} data-direct-row=""
+  const anchor = <div {...marquee} role="treeitem" tabIndex={0} data-row-key={`session:${node.id}`} data-direct-row=""
     data-dchat-row-state={liveState || undefined}
     className={[css.sessionRow, active && css.selected, node.archived && css.archived, open && css.menuOpen].filter(Boolean).join(' ')}
     aria-selected={active} aria-description={node.archived ? t('sidebar.restoreToOpen') : undefined}
@@ -219,7 +213,7 @@ export function ExternalSessionRow({ node, css, label, compactTime, formatTime, 
     <span className={`${css.slot} dchat-sidebar-slot`} aria-hidden="true">
       <EngineLogo engine={row.engine} label={label} size={14} />
     </span>
-    <span ref={titleRef} className={css.title} onPointerDown={event => {
+    <MarqueeText ref={titleRef} className={css.title} onPointerDown={event => {
       mousePress.current = event.pointerType === 'mouse'
       if (!mousePress.current) disarmRename()
     }} onMouseDown={event => {
@@ -232,7 +226,7 @@ export function ExternalSessionRow({ node, css, label, compactTime, formatTime, 
       if (!renameArmed.current) return
       disarmRename()
       if (!pending && canRename) rename(row)
-    }}>{title}</span>
+    }}>{title}</MarqueeText>
     <span className={css.rowResting}>
       {fullTime && <time className={`${css.time} ${css.timestamp}`} dateTime={new Date(node.updatedAt).toISOString()} title={fullTime}>
         {compactTime}

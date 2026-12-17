@@ -96,6 +96,56 @@ export type SessionEvent<T extends SessionState = SessionState> = Snapshot<T> | 
   | { [K in keyof EventData]: { type: K; data: EventData[K] } }[keyof EventData]
 type Feed = SessionState | null | undefined
 
+export const longReplyLength = 32 * 1024
+
+// Coalesce only adjacent append operations. Never defer an interaction or let a
+// later snapshot overtake text that was produced against the previous one.
+export function createReplyStream<T extends SessionState = SessionState>(emit: (event: SessionEvent<T>) => void) {
+  let length = 0
+  let pending: UpdateParams | undefined
+  let text = ''
+  let timer: ReturnType<typeof setTimeout> | undefined
+  function cancel() {
+    clearTimeout(timer)
+    timer = undefined
+    pending = undefined
+    text = ''
+  }
+  function flush() {
+    if (!pending) return
+    const data = { ...pending, update: { ...pending.update, content: { type: 'text', text } } }
+    cancel()
+    emit({ type: 'update', data })
+  }
+  function push(event: SessionEvent<T>) {
+    if (event.type === 'update' && event.data.update?.sessionUpdate === 'agent_message_chunk') {
+      const chunk = streamText(event.data.update.content)
+      if (chunk) {
+        const batch = length >= longReplyLength
+        length += chunk.length
+        if (batch) {
+          if (pending && pending.sessionId !== event.data.sessionId) flush()
+          pending = event.data
+          text += chunk
+          if (text.length >= 64 * 1024) flush()
+          else timer ??= setTimeout(flush, 160)
+          return
+        }
+      }
+    } else if (event.type === 'snapshot') {
+      const last = event.data.messages?.at(-1)
+      length = event.data.busy && last?.role === 'assistant' ? last.text?.length ?? 0 : 0
+    } else if (event.type === 'message') {
+      length = event.data.message.role === 'assistant' ? event.data.message.text?.length ?? 0 : 0
+    } else if (event.type === 'done' || event.type === 'error') {
+      length = 0
+    }
+    flush()
+    emit(event)
+  }
+  return { push, flush, cancel }
+}
+
 export function permissionId(permission: Permission) {
   return permission.toolCall.toolCallId
 }

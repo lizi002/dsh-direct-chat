@@ -50,6 +50,10 @@ for (const append of [false, true]) {
     const pending = Promise.withResolvers<object[]>()
     let reads = 0
     engine.engine.history.messages = () => ++reads === 1 ? pending.promise : [...messages]
+    Object.assign(engine.engine.history, {
+      prewarmAfterTurn: true,
+      continuation: async () => ({ rows: await engine.engine.history.messages(row), start: 0, fileBacked: true }),
+    })
     engine.turns[0].resolve({ stopReason: 'end_turn' })
     for (let i = 0; i < 100 && !reads; i++) await new Promise(resolve => setTimeout(resolve, 5))
     assert.equal(reads, 1, 'active viewer should not wait for the next 5s poll')
@@ -71,7 +75,7 @@ for (const append of [false, true]) {
   })
 }
 
-for (const change of ['unchanged', 'index clock only', 'append', 'rewrite', 'replace', 'no file'] as const) {
+for (const change of ['unchanged', 'index clock only', 'append', 'rewrite', 'replace', 'no file', 'unverified reader'] as const) {
   test(`Codex prompt checks the original transcript: ${change}`, async t => {
     const { store, dir, engine, call, mount, unload } = await fixture(t, { codex: {} })
     await unload()
@@ -90,11 +94,16 @@ for (const change of ['unchanged', 'index clock only', 'append', 'rewrite', 'rep
     engine.imports.push(row)
     let reads = 0
     engine.engine.history.messages = entry => { reads++; return entry.messages }
+    if (change !== 'unverified reader') Object.assign(engine.engine.history, {
+      continuation: async () => ({ rows: await engine.engine.history.messages(row), start: 0, fileBacked: true }),
+    })
     await mount()
     assert.equal((await call('GET', path)).status, 200)
     assert.equal(reads, 1)
     assert.equal((await call('POST', `${path}/sync-native`)).status, 200)
-    assert.equal(reads, 2, 'manual sync must always read')
+    const verified = row.file && change !== 'unverified reader'
+    const syncReads = verified ? 1 : 2
+    assert.equal(reads, syncReads, 'manual sync can reuse only verified file-backed reads')
     const changed = change !== 'unchanged' && change !== 'index clock only'
     if (change === 'index clock only') row.updatedAt += 1000
     if (change === 'append') await appendFile(file, ' appended')
@@ -110,7 +119,7 @@ for (const change of ['unchanged', 'index clock only', 'append', 'rewrite', 'rep
     if (changed) messages.push({ role: 'user', text: 'from terminal' })
     const sent = await call('POST', `${path}/prompt`, { text: 'next' })
     assert.equal(sent.status, 202, sent.data.error)
-    assert.equal(reads, changed ? 3 : 2)
+    assert.equal(reads, syncReads + Number(changed))
     assert.equal(engine.prompts.length, 1)
     engine.turns[0].resolve({ stopReason: 'end_turn' })
     await new Promise<void>(resolve => setImmediate(resolve))

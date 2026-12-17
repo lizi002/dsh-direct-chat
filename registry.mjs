@@ -77,8 +77,13 @@ function validate(input) {
     if (!hasProperties(history) || typeof history.list !== "function" || typeof history.messages !== "function") {
       throw new Error("Direct-chat engine history requires list and messages functions");
     }
-    if (history.metrics !== void 0 && typeof history.metrics !== "function") {
-      throw new Error("Direct-chat engine history.metrics must be a function");
+    for (const key of ["metrics", "continuation"]) {
+      if (history[key] !== void 0 && typeof history[key] !== "function") {
+        throw new Error(`Direct-chat engine history.${key} must be a function`);
+      }
+    }
+    if (history.prewarmAfterTurn !== void 0 && (typeof history.prewarmAfterTurn !== "boolean" || history.prewarmAfterTurn && !history.continuation)) {
+      throw new Error("Direct-chat engine history.prewarmAfterTurn must be a boolean and requires a continuation reader when enabled");
     }
     entry.history = history;
   }

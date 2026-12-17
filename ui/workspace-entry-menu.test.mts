@@ -46,10 +46,10 @@ function fixture(t: TestContext, { desktop = false, saveAs = false, available = 
   const saved: { mode: string; source: Source }[] = []
   const notifications: unknown[][] = []
   const menu = workspaceEntryMenu({
-    session: {
-      async canOpenWorkspacePath() { return { ok: true, value: desktop } },
-      async workspacePathApplications() { return { ok: true, value: [{ default: true, name: 'Viewer', id: 'viewer', icon: null }] } },
-      async openWorkspacePath(request) { calls.push(request); return { ok: true } },
+    desktopFiles: {
+      async canOpen() { return { ok: true, value: desktop } },
+      async applications() { return { ok: true, value: [{ default: true, name: 'Viewer', id: 'viewer', icon: null }] } },
+      async open(request) { calls.push(request); return { ok: true } },
     },
     fileActions: {
       canSaveAs: saveAs,
@@ -136,7 +136,7 @@ test('native directory and workspace menus resolve against /api/direct-chat/nati
   })
   const notifications: unknown[][] = []
   const deps: Parameters<typeof nativeDirectoryDownloadMenu>[0] = {
-    session: { async openWorkspacePath() { return { ok: true } } },
+    desktopFiles: { async open() { return { ok: true } } },
     fileActions: { canSaveAs: false },
     fileLabel: key => key,
     notify: (...args) => notifications.push(args),

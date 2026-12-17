@@ -340,7 +340,11 @@ async function readNativeSessionForHandoff(ctx, sessionId, signal) {
       return ctx[key];
     }
   };
-  const read = (header, events) => {
+  const read = async (header, data, end) => {
+    if (!Number.isSafeInteger(end) || end < 0) return null;
+    const events = await data.readEvents(0, end);
+    signal?.throwIfAborted();
+    if (events.length !== end) return null;
     const extracted = extractNativeEvents(events);
     return {
       engine: "native",
@@ -368,17 +372,18 @@ async function readNativeSessionForHandoff(ctx, sessionId, signal) {
     if (observation) {
       try {
         signal?.throwIfAborted();
-        if (observation.events) return read(observation.header ?? {}, observation.events);
+        if (observation.data && observation.cursor !== void 0) {
+          return await read(observation.header, observation.data, observation.cursor + 1);
+        }
       } finally {
-        observation?.[Symbol.dispose]?.();
+        observation[Symbol.dispose]();
       }
     }
   }
   const sessionsSvc = service("sessions");
   const live = typeof sessionsSvc?.get === "function" ? sessionsSvc.get(sessionId) : void 0;
-  if (live) {
-    const events = live.snapshotEvents?.(0) ?? live.events;
-    if (events) return read(nativeSessionHeader(live) ?? {}, events);
+  if (live?.readEvents && live.seq !== void 0) {
+    return read(nativeSessionHeader(live) ?? {}, { readEvents: live.readEvents.bind(live) }, live.seq);
   }
   return null;
 }

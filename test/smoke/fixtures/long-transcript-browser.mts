@@ -204,10 +204,111 @@ async function checkFlush(page: Page, index: number, selector: string, marker: s
   assert.ok(flushed,`Missing last chunk at ${selector}`)
 }
 
+async function checkCodeSizes(page: Page, tail: number) {
+  const input = page.locator('textarea[data-composer-input]')
+  const transcript = page.locator('.dchat-transcript')
+  const codeSelector = `.dchat-transcript article[data-message-index="${tail+2}"] .dchat-response pre`
+  const block = page.locator(`${codeSelector}.shiki`)
+  const unit = `const sample = "${'0123456789abcde '.repeat(8)}";\n\n`
+  const sizes = [16,32,64,128]
+  const width = page.viewportSize()?.width
+  assert.ok(await page.evaluate(() => PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')))
+  async function pressKey() {
+    const start = performance.now()
+    await page.keyboard.press('x')
+    return Math.round(performance.now() - start)
+  }
+  async function measure(kib: number, intervalMs: number) {
+    // Exact ASCII body size. Keep a single fence, including across chunk boundaries.
+    const bytes = kib * 1024
+    const body = unit.repeat(Math.floor(bytes / unit.length)) + '//'.padEnd(bytes % unit.length,'x')
+    assert.equal(Buffer.byteLength(body), bytes)
+    await input.fill('')
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-start',{detail:'```ts\n'})))
+    await page.locator('.dchat-send[type=button]').waitFor({timeout:5000})
+    await page.waitForFunction(selector => !document.querySelector(selector)?.textContent?.includes('const sample'), codeSelector, {timeout:5000})
+    await input.focus()
+    const frames = await page.evaluateHandle(() => {
+      const durations: number[] = []
+      const observer = new PerformanceObserver(list => durations.push(...list.getEntries().map(e => e.duration)))
+      observer.observe({type:'long-animation-frame'})
+      return {observer,durations}
+    })
+    const keys: number[] = []
+    const stream = async (text: string) => {
+      let streaming = true
+      const sending = page.evaluate(async ({text, intervalMs}) => {
+        for (let i = 0; i < text.length; i += 2048) {
+          const update = {sessionUpdate:'agent_message_chunk',content:{type:'text',text:text.slice(i,i+2048)}}
+          window.dispatchEvent(new CustomEvent('fixture-stream',{detail:{type:'update',data:{update}}}))
+          await new Promise(resolve => setTimeout(resolve,intervalMs))
+        }
+      }, {text, intervalMs}).finally(() => { streaming = false })
+      // Drive keys from outside the renderer so a blocked page cannot delay the probe timer.
+      const typing = async () => {
+        while (streaming) {
+          await new Promise(resolve => setTimeout(resolve, 53))
+          if (!streaming) break
+          keys.push(await pressKey())
+        }
+      }
+      await Promise.all([sending, typing()])
+    }
+    await stream(body.slice(0,bytes/2))
+    await page.waitForFunction(({codeSelector,bytes}) => (document.querySelector(codeSelector)?.textContent?.length ?? 0) >= bytes/2-1,
+      {codeSelector,bytes},{timeout:5000})
+    const top = await transcript.evaluate(node => { node.scrollTop -= 1200; return node.scrollTop })
+    await page.locator('.dchat-to-bottom').waitFor({timeout:5000})
+    await stream(body.slice(bytes/2))
+    await page.evaluate(() => {
+      const update = {sessionUpdate:'agent_message_chunk',content:{type:'text',text:'\n```\n'}}
+      for (const detail of [{type:'update',data:{update}}, {type:'done',data:{stopReason:'end_turn'}}]) {
+        window.dispatchEvent(new CustomEvent('fixture-stream',{detail}))
+      }
+    })
+    await page.locator('.dchat-send[type=submit]').waitFor({timeout:5000})
+    await block.waitFor({timeout:5000})
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const durations = await frames.evaluate(({observer,durations}) => {
+      durations.push(...observer.takeRecords().map(e => e.duration))
+      observer.disconnect()
+      return durations.map(Math.round)
+    })
+    await frames.dispose()
+    assert.ok(await block.evaluate((node,text) => node.textContent?.trimEnd() === text,body),'Code body changed')
+    assert.ok(keys.length > 0)
+    assert.equal(await input.inputValue(),'x'.repeat(keys.length))
+    const drift = (await transcript.evaluate(node => node.scrollTop)) - top
+    assert.ok(Math.abs(drift)<2,`Code streaming moved history by ${drift}px`)
+    await page.locator('.dchat-to-bottom').click()
+    await page.locator('.dchat-to-bottom').waitFor({state:'hidden'})
+    return {longFrames:durations.length, worstLongFrameMs:Math.max(0,...durations), keys, drift}
+  }
+  await measure(16,20) // Warm the native TypeScript highlighter once per viewport.
+  await input.fill('')
+  const idleKeys: number[] = []
+  for (let i = 0; i < 24; i++) {
+    await new Promise(resolve => setTimeout(resolve,53))
+    idleKeys.push(await pressKey())
+  }
+  assert.equal(await input.inputValue(),'x'.repeat(idleKeys.length))
+  console.log('Idle sample', JSON.stringify({width,keys:idleKeys}))
+  for (const order of [sizes, sizes.toReversed(), [32,128,16,64]]) {
+    for (const kib of order) {
+      for (const intervalMs of kib <= 32 ? [20,200] : [20]) {
+        console.log('Code sample', JSON.stringify({width,kib,intervalMs,...await measure(kib,intervalMs)}))
+      }
+    }
+  }
+}
+
 async function checkStreaming(page: Page, tail: number) {
   const transcript = page.locator('.dchat-transcript')
   const reply = transcript.locator(`article[data-message-index="${tail+2}"] .dchat-response`)
   const paragraphs = process.argv.includes('--stream-paragraphs')
+  const rich = process.argv.includes('--stream-markdown')
+  const code = process.argv.includes('--stream-code')
+  const plain = !paragraphs && !rich && !code
   const profiler = process.argv.includes('--profile-stream') ? await page.context().newCDPSession(page) : null
   if (profiler) {
     await profiler.send('Profiler.enable')
@@ -232,10 +333,13 @@ async function checkStreaming(page: Page, tail: number) {
     return node && node.scrollHeight - node.scrollTop - node.clientHeight <= 2
   },undefined,{timeout:5000})
   const stream = async (part:number) => {
-    const maxTickMs = await page.evaluate(async ({part,paragraphs}) => {
+    const maxTickMs = await page.evaluate(async ({part,paragraphs,rich,code}) => {
       const send = (frame:object) => window.dispatchEvent(new CustomEvent('fixture-stream',{detail:frame}))
       const token = '0123456789abcde'
-      const text = (token+' ').repeat(126) + (paragraphs ? token+token+'\n\n' : (token+' ').repeat(2))
+      const unit = code ? `const sample = "${(token+' ').repeat(8)}";\n\n`
+        : rich ? `**Details** [file](https://example.org)\n\n\`\`\`ts\nconst n = 123\n\`\`\`\n\n${(token+' ').repeat(128)}\n\n`
+        : (token+' ').repeat(126) + (paragraphs ? token+token+'\n\n' : (token+' ').repeat(2))
+      const text = code ? unit.repeat(16) : unit
       let maxTick = 0
       for (let i=0;i<64;i++) {
         const start = performance.now()
@@ -243,15 +347,16 @@ async function checkStreaming(page: Page, tail: number) {
         await new Promise(resolve => setTimeout(resolve,20))
         maxTick = Math.max(maxTick,performance.now()-start)
       }
-      send({type:'update',data:{update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:`PART${part} `}}}})
+      const marker = code ? `// PART${part}\n${part === 2 ? '\n```\n' : ''}` : `PART${part} `
+      send({type:'update',data:{update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:marker}}}})
       return Math.round(maxTick)
-    },{part,paragraphs})
+    },{part,paragraphs,rich,code})
     await page.waitForFunction(({index,part}) => document.querySelector(`article[data-message-index="${index}"] .dchat-response`)?.textContent?.includes(`PART${part}`),
       {index:tail+2,part},{timeout:10000})
     return maxTickMs
   }
   await page.locator('textarea[data-composer-input]').fill('')
-  await page.evaluate(()=>window.dispatchEvent(new Event('fixture-start')))
+  await page.evaluate(code=>window.dispatchEvent(new CustomEvent('fixture-start',{detail:code ? '```ts\n' : 'Start '})),code)
   await page.locator('.dchat-send[type=button]').waitFor({timeout:5000})
   const changes = await reply.evaluateHandle(node => {
     const state = { start:performance.now(), updates:0 }
@@ -260,10 +365,21 @@ async function checkStreaming(page: Page, tail: number) {
     return {state,observer}
   })
   const first = await stream(1)
+  assert.equal(await reply.locator('.dchat-plain-paragraph').count(),plain ? 1 : 0)
   await atBottom()
   const top = await transcript.evaluate(node => { node.scrollTop -= 1200; return node.scrollTop })
   await page.locator('.dchat-to-bottom').waitFor({timeout:5000})
+  if (plain) await reply.locator('p').evaluate(node => {
+    const text = node.firstChild!
+    getSelection()!.setBaseAndExtent(text,6,text,21)
+  })
   const second = await stream(2)
+  if (plain) assert.equal(await page.evaluate(() => {
+    const selection = getSelection()!
+    const selected = selection.toString()
+    selection.removeAllRanges()
+    return selected
+  }),'0123456789abcde')
   const progress = await changes.evaluate(({state,observer}) => {
     observer.disconnect()
     return {updates:state.updates,elapsedMs:Math.round(performance.now()-state.start)}
@@ -302,13 +418,28 @@ async function checkStreaming(page: Page, tail: number) {
     return {longFrames:samples.length,worstMs:samples.sort((a,b)=>b.duration-a.duration)[0]}
   })
   await frames.dispose()
-  console.log('256 KiB streamed reply',{width:page.viewportSize()?.width,paragraphs,...progress,maxTickMs:Math.max(first,second),drift,...timing})
-  assert.ok(progress.updates > 18 && (paragraphs ? progress.updates > 80 : progress.updates < 80),
+  console.log('Streamed reply',{width:page.viewportSize()?.width,paragraphs,rich,code,...progress,maxTickMs:Math.max(first,second),drift,...timing})
+  if (rich) {
+    assert.equal(await reply.locator('strong').count(),128)
+    assert.equal(await reply.locator('a').count(),128)
+  }
+  if (code) assert.equal(await reply.locator('pre.shiki').count(),1)
+  assert.ok(progress.updates > 18 && progress.updates < 80,
     `Unexpected number of streaming DOM updates: ${progress.updates}`)
   // Reopen the same row with a different snapshot; a queued paint must not undo an error.
-  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('fixture-start',{detail:'replacement '.repeat(3000)})))
+  const replace = (text: string) => page.evaluate(detail => window.dispatchEvent(new CustomEvent('fixture-start',{detail})),text)
+  const replacement = 'replacement '.repeat(3000)
+  await replace(replacement)
   await page.locator('.dchat-send[type=button]').waitFor({timeout:5000})
-  assert.ok((await reply.textContent())?.startsWith('replacement '))
+  assert.equal(await reply.textContent(),replacement)
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('fixture-stream',{detail:{type:'update',
+    data:{update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'**rich** [url](https://example.org)'}}}}})))
+  await reply.locator('strong').waitFor({timeout:3000})
+  assert.equal(await reply.locator('a').textContent(),'url')
+  await replace(`1. ${replacement}www.example.org`)
+  await reply.locator('ol li a').waitFor({timeout:3000})
+  await replace(replacement)
+  await reply.locator('.dchat-plain-paragraph').waitFor({timeout:3000})
   await checkFlush(page,tail+2,'.dchat-error','LAST',{type:'error',data:{message:'fixture-error'}})
   await page.getByText('fixture-error',{exact:true}).waitFor({timeout:5000})
 }
@@ -337,7 +468,7 @@ async function checkImageUpload(page: Page, id: string, engine: Fixtures[number]
   await composer.getByText(name,{exact:true}).waitFor({state:'hidden',timeout:5000})
 }
 
-async function checkSendFeedback(page: Page, id: string, width: number) {
+async function checkSendFeedback(page: Page, id: string, width: number, engine: string) {
   const release = Promise.withResolvers<void>()
   const path = `/api/direct-chat/sessions/${id}/prompt`
   await page.route(url => url.pathname === path, async route => {
@@ -358,7 +489,7 @@ async function checkSendFeedback(page: Page, id: string, width: number) {
     await send.click()
     await page.locator('.dchat-send[aria-busy="true"]:disabled').waitFor({ timeout: 5000 })
     const feedbackMs = await page.evaluate(() => Math.round(performance.measure('feedback', 'fixture-send', 'fixture-sending').duration))
-    console.log('Codex click to sending state', { width, feedbackMs })
+    console.log(engine, 'click to sending state', { width, feedbackMs })
   } finally { release.resolve() }
   await page.locator('.dchat-send:enabled').waitFor({ timeout: 5000 })
   assert.equal(await page.locator('textarea[data-composer-input]').inputValue(), 'fixture draft')
@@ -430,12 +561,11 @@ async function checkViewport(page: Page, address: string, width: number,
   await page.goto(address)
   const rows = page.locator('article.dchat-message')
   await rows.last().getByText(`Answer ${turns - 1}`, { exact: true }).waitFor()
+  if (process.argv.includes('--code-sizes')) return checkCodeSizes(page, tail)
   const initialRows = await rows.count()
-  if (engine === 'codex') {
-    assert.ok(initialRows > 0 && initialRows < turns * 2, `unexpected initial row count: ${initialRows}`)
-    await page.locator('textarea[data-composer-input]').fill('fixture draft')
-    await page.locator('.dchat-send:enabled').waitFor()
-  }
+  assert.ok(initialRows > 0 && initialRows < turns * 2, `unexpected initial row count: ${initialRows}`)
+  await page.locator('textarea[data-composer-input]').fill('fixture draft')
+  await page.locator('.dchat-send:enabled').waitFor()
   await page.waitForFunction(() => performance.getEntriesByName('fixture-frame').length > 0)
   const metrics = await page.evaluate(() => {
     const [open] = performance.getEntriesByName('fixture-open')
@@ -466,7 +596,7 @@ async function checkViewport(page: Page, address: string, width: number,
     }
     if (engine === 'claude' && width === 1280) await page.getByText('<1%', {exact:true}).first().waitFor({timeout:5000})
     await checkScrollOwners(page, reportFailure)
-    if (engine === 'codex') await checkSendFeedback(page, id, width)
+    await checkSendFeedback(page, id, width, engine)
     assert.equal(preparations,0)
     const prepare = page.getByRole('button',{name:'加载模型和权限选项'})
     await prepare.click({timeout:5000})
@@ -509,10 +639,81 @@ async function checkViewport(page: Page, address: string, width: number,
   }
 }
 
+async function checkSwitches(page: Page, address: string, fixtures: Fixtures) {
+  const ids = fixtures.filter(f => f.large).map(f => f.id)
+  await page.addInitScript(id => {
+    localStorage.setItem('dsh-direct-chat.active-session', id)
+    localStorage.setItem('dsh-direct-chat.active-panel', '1')
+    const NativeSource = window.EventSource
+    window.EventSource = class extends NativeSource {
+      readonly session = new URL(this.url).pathname.match(/^\/api\/direct-chat\/sessions\/([^/]+)\/events$/)?.[1]
+      closed = false
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init)
+        if (this.session) performance.mark('session-open', { detail: this.session })
+      }
+      close() {
+        if (this.session && !this.closed) performance.mark('session-close', { detail: this.session })
+        this.closed = true
+        super.close()
+      }
+    }
+  }, ids[0])
+  const intro = page.getByRole('dialog').getByRole('button', { name: '继续', exact: true })
+  await page.addLocatorHandler(intro, () => intro.click())
+  const cdp = await page.context().newCDPSession(page)
+  const sample = async () => {
+    await cdp.send('HeapProfiler.collectGarbage')
+    const { usedSize } = await cdp.send('Runtime.getHeapUsage')
+    const { nodes, jsEventListeners } = await cdp.send('Memory.getDOMCounters')
+    return { heapMiB: +(usedSize / 1048576).toFixed(2), nodes, jsEventListeners }
+  }
+  const row = (id: string) => page.locator(`[data-row-key="session:direct-chat:session:${id}"]`)
+  const verify = async (id: string) => {
+    const transcript = page.locator('.dchat-transcript')
+    await transcript.getByText(`Latest ${id}`, { exact: true }).waitFor({timeout:8000})
+    assert.equal(await transcript.count(), 1)
+    assert.equal(await transcript.locator('article.dchat-message').count(), 24)
+    const active = await page.evaluate(() => {
+      const counts = new Map<string, number>()
+      for (const {name, detail} of performance.getEntriesByType('mark') as PerformanceMark[]) {
+        if (name === 'session-open' || name === 'session-close') {
+          counts.set(detail, (counts.get(detail) ?? 0) + (name === 'session-open' ? 1 : -1))
+        }
+      }
+      return [...counts].filter(([, count]) => count !== 0)
+    })
+    assert.deepEqual(active, [[id, 1]])
+  }
+  await page.goto(address)
+  await verify(ids[0])
+  const folder = page.locator('[data-row-key="workspace:"]')
+  if (await folder.getAttribute('aria-expanded', {timeout:5000}) === 'false') await folder.click({position:{x:14,y:14}})
+  const samples = []
+  for (let i = 0; i < 5; i++) {
+    for (const id of [...ids.slice(1), ids[0]]) {
+      await row(id).click({timeout:5000})
+      await verify(id)
+    }
+    samples.push(await sample())
+  }
+  await row(ids[1]).click()
+  await row(ids[2]).click()
+  await verify(ids[2])
+  await cdp.detach()
+  console.log('Three-engine switches, post-GC samples', samples)
+}
+
 export async function checkLongTranscript(context: BrowserContext, address: string, fixtures: Fixtures) {
+  if (process.argv.includes('--switch-sessions')) {
+    const page = await context.newPage()
+    try { await checkSwitches(page, address, fixtures) } finally { await page.close() }
+    return
+  }
   const failures: string[] = []
   for (const width of [1280, 390]) {
     for (const fixture of fixtures) {
+      if (fixture.large && process.argv.includes('--code-sizes')) continue
       const label = `${fixture.engine} ${fixture.large ? 'large' : 'control'} at ${width}px`
       const reportFailure = (message: string) => failures.push(`${label}: ${message}`)
       const page = await context.newPage()

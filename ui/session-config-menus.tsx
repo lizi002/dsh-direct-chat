@@ -71,17 +71,6 @@ export function SessionAccount({ engine, account, disabled, change, manage, t }:
     </Button>} />
 }
 
-// Claude Style mounts interactive host controls into native composer slots.
-export function hasClaudeStyle() {
-  return document.body.hasAttribute('data-dsh-claude-style')
-}
-
-export function subscribeClaudeStyle(listener: () => void) {
-  const observer = new MutationObserver(listener)
-  observer.observe(document.body, { attributes: true, attributeFilter: ['data-dsh-claude-style'] })
-  return () => observer.disconnect()
-}
-
 type ConfigMenuProps = {
   nativeComposerHooks: boolean; option: NonNullable<SessionState['options']>[number]; disabled: boolean
   change(id: string, value: string): void; open?: boolean; onOpenChange?(open: boolean): void; t: Translate

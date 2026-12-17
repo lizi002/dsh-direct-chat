@@ -1,12 +1,59 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { attachmentKind } from './attachments.mts'
-import { applyEvent, projectActivity, type SessionState } from './session-events.mts'
+import { applyEvent, createReplyStream, projectActivity, type SessionEvent, type SessionState } from './session-events.mts'
 
 type Update = Parameters<typeof projectActivity>[0][number]['update']
 const update = (sessionUpdate: string, fields: Omit<Update, 'sessionUpdate'>) => ({ update: { sessionUpdate, ...fields } })
 const chunk = (text: string) => ({ type: 'update' as const, data: update('agent_message_chunk', { content: { type: 'text', text } }) })
 const snapshot = <T extends SessionState>(data: T) => ({ type: 'snapshot' as const, data })
+
+test('long replies batch only consecutive text and flush in order before control events', t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const events: SessionEvent[] = []
+  const stream = createReplyStream(event => events.push(event))
+  const long = chunk('a'.repeat(32768))
+  stream.push(long)
+  stream.push(chunk('one'))
+  t.mock.timers.tick(100)
+  stream.push(chunk('two'))
+  assert.deepEqual(events,[long])
+  t.mock.timers.tick(60)
+  assert.deepEqual(events,[long,chunk('onetwo')])
+  stream.push(chunk('three'))
+  const tool = {type:'update' as const,data:update('tool_call',{toolCallId:'tool'})}
+  stream.push(tool)
+  assert.deepEqual(events.slice(-2),[chunk('three'),tool])
+  stream.push(chunk('last'))
+  stream.flush()
+  assert.deepEqual(events.at(-1),chunk('last'))
+  stream.push(chunk('old'))
+  stream.push(snapshot({messages:[]}))
+  stream.push(chunk('first'))
+  assert.deepEqual(events.at(-1),chunk('first'))
+  stream.push(long)
+  stream.push(chunk('unmounted'))
+  stream.cancel()
+  t.mock.timers.tick(500)
+  assert.deepEqual(events.at(-1),long)
+})
+
+test('a reconnected reply is bounded even if timers are throttled and never crosses turns', t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const events: SessionEvent[] = []
+  const stream = createReplyStream(event => events.push(event))
+  const text = 'b'.repeat(32768)
+  stream.push(snapshot({busy:true, messages:[{role:'assistant', text}]}))
+  stream.push(chunk(text))
+  assert.equal(events.length,1)
+  stream.push(chunk(text))
+  assert.deepEqual(events.at(-1),chunk(text+text))
+  stream.push(chunk('tail'))
+  stream.push({type:'done',data:{}})
+  stream.push(chunk('next'))
+  t.mock.timers.tick(500)
+  assert.deepEqual(events.slice(2),[chunk('tail'),{type:'done',data:{}},chunk('next')])
+})
 
 test('side question binding updates do not roll back the main turn, queue or messages', () => {
   const main = { busy:true, messages:[{role:'user',text:'main'}],queue:[{id:'q'}] }
