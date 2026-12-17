@@ -1,13 +1,23 @@
 import { GUIDE_KIND } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/contract/seed.ts'
 import { createSidebarRightStore } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/stores.ts'
-import { createWorkspaceTabDetails, workspaceTerminalIds } from './workspace-sidebar-storage.mts'
+import { createWorkspaceTabDetails, workspaceTerminalIds, type FileRequest, type PlanRequest, type TreeLocation } from './workspace-sidebar-storage.mts'
+import type { WorkspaceController } from './workspace-diff-view.mts'
 import { createTerminalClosures, createTerminalRetention } from './terminal-session.mts'
+
+type VisiblePreview = {
+  sessionKey?: string
+  view?: string
+  requestedFile?: FileRequest | null
+  requestedPlan?: PlanRequest | null
+  requestedDirectory?: ReturnType<WorkspaceController['getDirectoryRequest']>
+}
 
 type SidebarSession = {
   key: string
   sessionId?: string
   dock: ReturnType<ReturnType<typeof createSidebarRightStore>['create']>
   details: ReturnType<typeof createWorkspaceTabDetails>
+  lastFileLocation?: TreeLocation | null
   closing: ReturnType<typeof createTerminalClosures>
   creating: Map<string, string>
   unsubscribe?: () => void
@@ -17,7 +27,14 @@ export function createWorkspaceSidebar() {
   const dockStore = createSidebarRightStore(() => ({ kind: GUIDE_KIND, title: '' }))
   const retention = createTerminalRetention()
   const sessions = new Map<string, SidebarSession>()
+  // Split and overlay panes must not replay each other's last open request.
+  let lastView: VisiblePreview = {}
   return {
+    rememberView(view: VisiblePreview) {
+      const previous = lastView
+      lastView = view
+      return previous
+    },
     get(key: string, sessionId?: string) {
       let session = sessions.get(key)
       if (!session) {

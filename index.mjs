@@ -11,8 +11,7 @@ import { createAdapterShutdown } from "./server/adapter-shutdown.mjs";
 import { createSessionAgents } from "./server/session-agents.mjs";
 import { createAccountUsageCache } from "./server/account-usage-cache.mjs";
 import { normalizeContext } from "./server/session-context.mjs";
-import { excludesSubscriptionQuota } from "./server/subscription-quota.mjs";
-import { deepSeekBalanceCacheKey, queryDeepSeekBalance } from "./server/deepseek-balance.mjs";
+import { createAccountUsage } from "./server/account-usage.mjs";
 import { agyDataDirectory } from "./server/agy-session-history.mjs";
 import { createAgyReviewArtifacts } from "./server/agy-review-artifacts.mjs";
 import { createProfileStore, dshDefaults, savedTitleModel } from "./server/profile-store.mjs";
@@ -175,7 +174,9 @@ function apply(ctx, config = {}) {
   const deleting = /* @__PURE__ */ new Map();
   const shutdown = createAdapterShutdown();
   const deleted = /* @__PURE__ */ new Map();
-  let accountUsage = createAccountUsageCache();
+  const consumingCredits = /* @__PURE__ */ new Set();
+  const newUsageCache = () => createAccountUsageCache(Date.now, consumingCredits);
+  let accountUsage = newUsageCache();
   const configuringDshOnly = (s) => s.configuring === "dsh" && !s.turn;
   const activeSession = (s, includeDshConfiguration = true) => Boolean((includeDshConfiguration || !configuringDshOnly(s)) && (s.busy || s.opening) || s.forking || s.cancelling || s.bindingChange || activeTask(s.record.taskStatus));
   function requirePresent(id, record = sessions.get(id)?.record) {
@@ -591,7 +592,7 @@ function apply(ctx, config = {}) {
     for (const client of statusClients.keys()) client.write(frame);
   }
   const { readProfiles, writeProfiles, engineProfiles, rememberDshOption } = createProfileStore(store, () => {
-    accountUsage = createAccountUsageCache();
+    accountUsage = newUsageCache();
   });
   const { allEngineProfileLists, prepareProfileHome, prepareProfileLinks, resolveProfileEnv } = createProfileDirectories(store, engineProfiles);
   let profilesReadable = true;
@@ -629,7 +630,8 @@ function apply(ctx, config = {}) {
     agyHistoryProfileId,
     profileModelProvider,
     sharesSessionHistory,
-    accountLaunch
+    accountLaunch,
+    profileLaunch
   } = createSessionProfiles({
     store,
     engineProfiles,
@@ -799,7 +801,7 @@ function apply(ctx, config = {}) {
     agyAccountChanging: (id) => agySigningOut.has(id) || [...sessions.values()].some((s) => s.record.engine === "agy" && s.bindingChange && (s.bindingChange.profileId ?? sessionProfileId(s.record)) === id),
     async signedIn(provider, profileId, defaultAuth) {
       closeIdleAdapters(provider.id, profileId);
-      accountUsage = createAccountUsageCache();
+      accountUsage = newUsageCache();
       await inspectEngineAdmin(provider, { remote: false });
       if (defaultAuth) replaceDefaultAgyAuth(defaultAuth);
       broadcastEngineAccountSnapshots(provider.id);
@@ -2276,7 +2278,18 @@ function apply(ctx, config = {}) {
     pendingDrafts,
     nativeHost: () => nativeHandoffHost(ctx)
   });
+  const usage = createAccountUsage({
+    signal: controller.signal,
+    engineProfiles,
+    sessionProfiles,
+    profileLaunch,
+    profileModelProvider,
+    cache: () => accountUsage,
+    canConsume: (engine, id) => engines.get(engine.id) === engine && activeLogin(engine.id)?.profileId !== id && !(engine.id === "agy" && agySigningOut.has(id)),
+    balanceKey: () => resolveOfficialDeepSeekBalanceKey(ctx, "deepseek-official")
+  });
   const handleEngineHttp = createEngineHttp({
+    usage,
     store,
     signal: controller.signal,
     engines,
@@ -2313,7 +2326,7 @@ function apply(ctx, config = {}) {
     requireClosed: shutdown.requireClosed,
     broadcastEngineAccountSnapshots,
     invalidateAccountUsage() {
-      accountUsage = createAccountUsageCache();
+      accountUsage = newUsageCache();
     },
     saveSnapshot(s) {
       save(s);
@@ -2622,7 +2635,8 @@ function apply(ctx, config = {}) {
       requirePresent(id, s2?.record);
       return sendQueuedImage(res, s2, url.searchParams.get("item"), url.searchParams.get("index"));
     }
-    if (action === "usage" && req.method === "GET") {
+    if (action === "usage" && req.method === "GET" || action === "usage-reset" && req.method === "POST") {
+      const reset = action === "usage-reset" ? await body(req, 4096) : void 0;
       const session = sessions.get(id);
       const indexed = session ? void 0 : (await catalog.list()).get(id);
       const record = session?.record ?? (indexed && { ...indexed, imported: true });
@@ -2631,55 +2645,16 @@ function apply(ctx, config = {}) {
       const engine = engines.get(record.engine);
       if (!engine) throw reject(404, "Engine not configured");
       const profileId = sessionProfileId(record);
-      const requested = url.searchParams.get("profileId");
-      if (session?.bindingChange || requested !== null && requested !== profileId) throw reject(409, "The session account changed");
-      const launch = accountLaunch(record, engine, profileId);
-      const options = { cwd: record.cwd, signal: controller.signal, ...launch };
-      const cache = accountUsage;
-      const cachedOnly = url.searchParams.get("cached") === "1";
-      const force = url.searchParams.get("refresh") === "1";
-      const requireSameAccount = () => {
-        requirePresent(id, record);
-        if (session?.bindingChange || sessionProfileId(record) !== profileId || accountUsage !== cache) throw reject(409, "The session account changed");
-      };
-      if (launch.dshProfile === "dsh:deepseek-official") {
-        const readKey = () => resolveOfficialDeepSeekBalanceKey(ctx, "deepseek-official");
-        const apiKey = await readKey();
-        requireSameAccount();
-        if (apiKey) {
-          const key = deepSeekBalanceCacheKey(apiKey);
-          const report2 = await cache(key, {
-            kind: "balance",
-            cachedOnly,
-            force,
-            query: () => queryDeepSeekBalance(apiKey, controller.signal)
-          });
-          const current = await readKey();
-          requireSameAccount();
-          if (!current || deepSeekBalanceCacheKey(current) !== key) throw reject(409, "The session account changed");
-          return json(res, 200, report2);
+      return json(res, 200, await usage.request(engine, url, reset, {
+        cwd: record.cwd,
+        profileId,
+        session,
+        launch: () => accountLaunch(record, engine, profileId),
+        check(mutating) {
+          requirePresent(id, record);
+          if (session?.bindingChange || sessionProfileId(record) !== profileId || record.engine !== engine.id || mutating && sessions.get(id) !== session) throw reject(409, "The session account changed");
         }
-      }
-      if (launch.dshProfile || excludesSubscriptionQuota(engine, launch.modelProvider, launch.env)) {
-        return json(res, 200, { status: "unavailable", reason: "noSubscriptionQuota", limits: [], observedAt: null, stale: false, refreshing: false, refreshFailed: false });
-      }
-      const report = await cache(JSON.stringify([record.engine, profileId]), {
-        cachedOnly,
-        force,
-        readLocal: engine.cachedAccountUsage?.bind(engine, options),
-        query: async () => {
-          const adapter = session?.adapter?.accountUsage && isDeepStrictEqual(session.adapterLaunch?.env, launch.env) && isDeepStrictEqual(session.adapterLaunch?.extraArgs, launch.extraArgs) ? session.adapter : void 0;
-          if (adapter?.accountUsage) {
-            try {
-              return await adapter.accountUsage(options);
-            } catch {
-            }
-          }
-          return engine.accountUsage?.(options);
-        }
-      });
-      requireSameAccount();
-      return json(res, 200, report);
+      }));
     }
     if (action === "context" && req.method === "GET") {
       const session = sessions.get(id) ?? sessionForNativeAlias(id);

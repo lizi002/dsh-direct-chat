@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { inspectCodexModels, inspectCodexThread, readCodexAccountUsage, renameCodexThread, setCodexArchived } from '../server/codex-catalog.mjs'
+import { consumeCodexResetCredit, inspectCodexModels, inspectCodexThread, readCodexAccountUsage, renameCodexThread, setCodexArchived } from '../server/codex-catalog.mjs'
 import { startCodex } from '../server/codex-driver.mjs'
 import { parseCodexCommand } from '../server/codex-commands.mjs'
 import { nativeUuid } from '../server/native-history.mjs'
@@ -50,6 +50,7 @@ export const engine = {
     await renameCodexThread({ remoteId, title: title.trim(), cwd: homedir(), signal, env })
   },
   accountUsage: ({ signal, env, extraArgs }: Omit<Parameters<typeof readCodexAccountUsage>[0], 'cwd'>) => readCodexAccountUsage({ cwd: homedir(), signal, env, extraArgs }),
+  consumeResetCredit: (request: Omit<Parameters<typeof consumeCodexResetCredit>[0], 'cwd'>) => consumeCodexResetCredit({ ...request, cwd: homedir() }),
   inspectModels({ remoteId, cwd, ...launch }: Parameters<typeof inspectCodexModels>[0]) {
     if (!nativeUuid.test(remoteId)) throw new Error('A native Codex session ID is required')
     return inspectCodexModels({ remoteId, cwd: workspaceExists(cwd) ? cwd : homedir(), ...launch })

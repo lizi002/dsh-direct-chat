@@ -100,6 +100,14 @@ engineModules:
 
 引擎可实现 `rename({ remoteId, cwd, title, signal })` 写入自身会话标题。成功后网页清除该会话以前的显示名覆盖。账户额度通过 `accountUsage({ cwd, signal })` 提供，返回 `{ status, limits: [{ label, poolId?, poolLabel?, windowLabel?, usedPercent?, resetsAt? }] }`。同一额度池的窗口使用相同的 `poolId` 和 `poolLabel`，各自通过 `windowLabel` 标明周期。重置时间使用 Unix 毫秒。适配器可实现只读 `context()` 返回当前窗口的 `{ used?, size?, categories: [{ name, tokens }] }`，用于上下文详情。
 
+## 额度重置卡（可选）
+
+额度自然恢复时间 `limits[].resetsAt` 与主动消耗重置卡是两种能力。引擎可独立实现以下入口，无需修改公共界面：
+
+- **展示**：`accountUsage` 可附带 `resetCredits: { availableCount, accountKey?, accountLabel?, credits? }`。`accountKey` 是稳定的原生账号标识，只用于服务端校验，不能使用凭据；`accountLabel` 是可公开的账号提示。`credits` 仅列出可用卡，格式为 `{ id, title?, description?, expiresAt? }[]`，到期时间为 Unix 毫秒。明细可以少于总数。仅当允许引擎自动选卡时省略 `credits`，空数组不允许自动选择。
+- **直接使用**：实现 `consumeResetCredit({ cwd, env, signal, accountKey, availableCount, creditId?, idempotencyKey, assertCurrent })`。在同一原生连接复查账号和可用卡，提交前调用 `assertCurrent()`，发现变更时拒绝（409）。传递幂等键，返回 `reset`、`nothingToReset`、`noCredit` 或 `alreadyRedeemed`。不确认结果时抛错，不重试、不换卡。缺少原生账号标识时只展示。
+- **官方页面**：声明静态 HTTPS `resetUrl`，不带用户信息、查询参数或片段。浏览器账号可能与 CLI 不同，由用户在官方页面核对、操作，返回插件后刷新额度。
+
 ## 一次性登录终端（可选）
 
 引擎可声明 `loginSpec: { mode: 'terminal', bin: 'example', args: ['auth', 'login'] }`，并实现 `authStatus({ signal, env })` 验证登录。命令和参数来自引擎，网页不能指定程序。登录终端不走浏览器授权链接或 `needsCode` 表单，不支持重连。默认登录方式仍为 `browser`。支持登录不自动授予隔离账号能力，后者还需要引擎的凭据目录支持。

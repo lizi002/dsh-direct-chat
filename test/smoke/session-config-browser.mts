@@ -14,12 +14,14 @@ import type { Browser, BrowserContext, Locator, Page, Request } from 'playwright
 import { claudeProvider, type ClaudeFixtureRequest } from './fixtures/claude-provider.mts'
 import { checkMessageHandoff } from './fixtures/message-handoff-browser.mts'
 import { checkTurnFooter } from './fixtures/turn-footer-browser.mts'
+import { checkProfileUsage } from './fixtures/usage-reset-browser.mts'
 import { checkTerminalLoad } from './fixtures/terminal-load-browser.mts'
 import { checkLongTranscript } from './fixtures/long-transcript-browser.mts'
 import { seedLongTranscripts } from './fixtures/long-transcripts.mts'
 import { stageRelease } from './fixtures/release-candidate.mts'
 import { checkSubagentViews, seedSubagentViews } from './fixtures/subagent-browser.mts'
 import { checkNativeSessionGroup } from './fixtures/native-session-group-browser.mts'
+import { checkSessionDelete } from './fixtures/session-delete-browser.mts'
 import { isObject, isPlaywrightModule, jsonObject, jsonRows, jsonString, listeningPort } from './fixtures/browser-types.mts'
 
 const nativeHandoff=process.argv.includes('--native-message-handoff')
@@ -303,7 +305,8 @@ esac\n`,{mode:0o700})
     sessionStorage.setItem('cp2077-boot-seen','1')
   })
   await context.route('**/*',route=>new URL(route.request().url()).origin===new URL(address).origin ? route.fallback() : route.abort())
-  if (loginTerminal) await checkLoginTerminal(await context.newPage(),address)
+  if (process.argv.includes('--session-delete')) await checkSessionDelete(await context.newPage(),address,home,openSettings)
+  else if (loginTerminal) await checkLoginTerminal(await context.newPage(),address)
   else if (modelRefresh) await checkModelRefresh(context,address)
   else if (agentMenu) await checkTurnFooter({context,address,home,agentTheme:theme ? basename(theme) : 'default'})
   else if (transcripts) await checkLongTranscript(context,address,transcripts)
@@ -475,7 +478,12 @@ esac\n`,{mode:0o700})
   }
   else if (process.argv.includes('--message-handoff')) await checkMessageHandoff({context,address,home,requests})
   else if (process.argv.includes('--session-groups')) await checkNativeSessionGroup({context,address,home})
-  else if (process.argv.includes('--turn-footer')) await checkTurnFooter({context,address,home})
+  else if (process.argv.includes('--turn-footer')) {
+    const settings = await context.newPage()
+    await checkProfileUsage(settings,address,openSettings)
+    await settings.close()
+    await checkTurnFooter({context,address,home})
+  }
   else if (process.argv.includes('--dsh-origin')) await checkDshOrigin(await context.newPage(),address)
   else await checkConfigurations(context,address)
 } finally {

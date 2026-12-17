@@ -17,6 +17,49 @@ test('Codex remembers native agent ids independently of visible changes', () => 
   ])
 })
 
+test('Codex close receipts describe the previous state, not a new child turn', () => {
+  const events: string[] = []
+  const { onItem, onChildTurn } = codexAgentEvents((_, e) => events.push(`${e.id}:${e.status}`), () => {})
+  const close = (id: string, previous: string, status = 'completed') => onItem({
+    type: 'collabAgentToolCall', tool: 'closeAgent', status, agentsStates: { [id]: { status: previous } },
+  })
+  onChildTurn('worker', 'turn/started', { id: 'first' })
+  onChildTurn('worker', 'turn/completed', { id: 'first', status: 'interrupted' })
+  close('worker', 'running')
+  assert.deepEqual(events, ['worker:running', 'worker:interrupted'])
+
+  onChildTurn('worker', 'turn/started', { id: 'next' })
+  close('worker', 'completed', 'failed')
+  close('worker', 'running', 'interrupted')
+  assert.deepEqual(events.slice(2), ['worker:running'])
+  onChildTurn('worker', 'turn/completed', { id: 'next', status: 'completed' })
+  close('worker', 'running')
+  close('worker', 'completed')
+  close('other', 'errored')
+  assert.deepEqual(events.slice(3), ['worker:completed', 'other:failed'])
+})
+
+test('Codex successful close settles active and queued agents without a child turn notification', () => {
+  const events: string[] = []
+  const { onItem } = codexAgentEvents((_, e) => events.push(`${e.id}:${e.status}`), () => {})
+  for (const status of ['running', 'pendingInit']) {
+    const agentsStates = { [status]: { status } }
+    onItem({ type: 'collabAgentToolCall', tool: 'spawnAgent', status: 'completed', agentsStates })
+    onItem({ type: 'collabAgentToolCall', tool: 'closeAgent', status: 'completed', agentsStates })
+  }
+  assert.deepEqual(events, ['running:running', 'running:interrupted', 'pendingInit:queued', 'pendingInit:interrupted'])
+})
+
+test('Codex close can supply the result of an already completed child', () => {
+  const events: EngineEvents['agent'][] = []
+  const { onItem, onChildTurn } = codexAgentEvents((_, e) => events.push(e), () => {})
+  onChildTurn('worker', 'turn/started', { id: 'turn' })
+  onChildTurn('worker', 'turn/completed', { id: 'turn', status: 'completed' })
+  onItem({ type: 'collabAgentToolCall', tool: 'closeAgent', status: 'completed',
+    agentsStates: { worker: { status: 'completed', message: 'Result' } } })
+  assert.deepEqual(events.at(-1), { id: 'worker', name: 'Codex agent', status: 'completed', detail: 'Result' })
+})
+
 test('Claude ignores an old run notification and a late launch result cannot undo completion', () => {
   const events: EngineEvents['agent'][] = []
   const { onTask, onToolResult } = claudeAgentEvents((_, event) => events.push(event))

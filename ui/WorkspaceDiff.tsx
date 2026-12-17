@@ -12,7 +12,7 @@ import type { SidebarRightGuideBox } from '@deepseek-ai/dsh-client-ui-sidebar-ri
 import type { SidebarRightTabActions } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/contract/slots.ts'
 import type { createWorkspaceSidebar } from './workspace-sidebar.ts'
 import type { WorkspaceController } from './workspace-diff-view.mts'
-import type { FileRequest, PlanRequest, TabDetails } from './workspace-sidebar-storage.mts'
+import type { PlanRequest, TabDetails } from './workspace-sidebar-storage.mts'
 import { normalizeMarkdownFileUrls } from './file-references.mts'
 import { useWorkspaceMarkdown } from './workspace-markdown.mts'
 import { GUIDE_KIND, pageAddress } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/contract/seed.ts'
@@ -56,13 +56,6 @@ export type WorkspacePaneProps = Controls & {
 }
 type TabOptions = Pick<OpenContentIntent, 'paneId' | 'replaceTab' | 'destination'> & Pick<TabDetails, 'requested'>
 type ContentOptions = TabOptions & { termId?: string; title?: string }
-type VisiblePreview = {
-  sessionKey?: string
-  view?: string
-  requestedFile?: FileRequest | null
-  requestedPlan?: PlanRequest | null
-  requestedDirectory?: ReturnType<WorkspaceController['getDirectoryRequest']>
-}
 const empty: never[] = []
 const guideFallback = (_seat: string, _props: unknown, options?: { fallback?: ReactNode }) => options?.fallback
 const selectEmpty = <T,>(select: (values: never[]) => T) => select(empty)
@@ -127,7 +120,6 @@ export function WorkspaceDiffPane({
   const tabDetails = useSyncExternalStore(details.subscribe, details.getSnapshot)
   const [terminalError, setTerminalError] = useState<{ sessionKey: string; message: string } | null>(null)
   const [expanded, setExpanded] = useState(false)
-  const previousView = useRef<VisiblePreview>({})
   const titleId = useId()
   const fallback = layout === undefined
   const activeSeat = activePanelId === panelId && (fallback ? !layoutSeat : layoutSeat)
@@ -146,6 +138,20 @@ export function WorkspaceDiffPane({
   const updateTabDetails = useCallback((tabId: TabId, patch: TabDetails) => {
     if (readSurface()?.layout.tabs[tabId]) details.update(tabId, patch)
   }, [details, readSurface])
+
+  // Dock tab switches do not issue a new controller request. Keep the tree's
+  // selection and scroll target together even after the preview is closed.
+  const activeTabId = surface && getPane(surface.layout, surface.layout.activePaneId).activeTabId
+  const activePreview = activeTabId && tabDetails[activeTabId]?.requested
+  const cwd = target?.cwd
+  useLayoutEffect(() => {
+    if (!shown || !cwd || !activePreview || !('path' in activePreview)) return
+    const location = activePreview.attachmentId ? null : workspaceFileLocation(cwd, activePreview.path)
+    sidebar.lastFileLocation = location
+    for (const tab of Object.values<TabRecord>(readSurface().layout.tabs)) {
+      if (tab.kind === 'files') updateTabDetails(tab.id, { location })
+    }
+  }, [shown, cwd, activePreview, sidebar, readSurface, updateTabDetails])
 
   const openContent = useCallback((kind: string, { paneId, replaceTab, requested, destination, termId, title }: ContentOptions = {}) => {
     const current = readSurface()?.layout
@@ -176,6 +182,9 @@ export function WorkspaceDiffPane({
     if (requested && openedTab && (!destination || !current.tabs[openedTab])) {
       updateTabDetails(openedTab, { requested })
     }
+    if (kind === 'files' && openedTab && !current.tabs[openedTab] && sidebar.lastFileLocation) {
+      updateTabDetails(openedTab, { location: sidebar.lastFileLocation })
+    }
     if (destination === 'float' && openedTab) {
       const floated = findTabPane(readSurface().layout, openedTab)
       if (current.floats.includes(floated.id)) return openedTab
@@ -190,7 +199,7 @@ export function WorkspaceDiffPane({
       }
     }
     return openedTab
-  }, [actions, sessionKey, readSurface, t, updateTabDetails])
+  }, [actions, sessionKey, sidebar, readSurface, t, updateTabDetails])
 
   const retireTerminal = closing.close
   const closingIds = useSyncExternalStore(closing.subscribe, closing.getSnapshot)
@@ -242,8 +251,7 @@ export function WorkspaceDiffPane({
 
   useLayoutEffect(() => {
     if (!shown) return
-    const previous = previousView.current
-    previousView.current = { sessionKey, view, requestedFile, requestedPlan, requestedDirectory }
+    const previous = workspaceSidebar.rememberView({ sessionKey, view, requestedFile, requestedPlan, requestedDirectory })
     const tabs = readSurface()?.layout.tabs
     const hadTabs = tabs !== undefined && Object.keys(tabs).length > 0
     actions.setExpanded(sessionKey, true)
@@ -260,7 +268,7 @@ export function WorkspaceDiffPane({
       (previous.sessionKey === sessionKey && (previous.view !== view || previous.requestedFile || previous.requestedPlan)))) {
       openTab(view)
     }
-  }, [shown, view, requestedFile, requestedPlan, requestedDirectory, sessionKey, readSurface, actions, openTab, updateTabDetails])
+  }, [shown, view, requestedFile, requestedPlan, requestedDirectory, sessionKey, workspaceSidebar, readSurface, actions, openTab, updateTabDetails])
 
   useLayoutEffect(() => {
     if (shown && layout) layout.openRightbar(Boolean(canShow) && !autoFullscreen, fullscreen)
@@ -419,7 +427,6 @@ export function WorkspaceDiffPane({
           renderSlot={guideFallback} renderSlotChain={guideFallback} t={t} />
       case 'files':
         return <WorkspaceFiles location={details.location} getTriggerProps={getTriggerProps} target={target} selected={null} controller={controller} t={t}
-          selectedPath={requestedFile?.path}
           openIn={(path, destination) => {
             const current = controller.getSnapshot()
             if (current.open && workspaceSessionKey(current.target) === sessionKey) {
@@ -427,7 +434,7 @@ export function WorkspaceDiffPane({
             }
           }} />
       case 'file':
-        return preview && 'path' in preview && <WorkspaceFiles target={target} selected={preview} selectedPath={preview.path}
+        return preview && 'path' in preview && <WorkspaceFiles target={target} selected={preview}
           onDirectory={resolvedPath => {
             const location = workspaceFileLocation(target.cwd, resolvedPath, { expandSelf: true })
             if (!location) return false

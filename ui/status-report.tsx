@@ -1,30 +1,88 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
-import { Button, IconRefreshOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import { accountReportKey, accountObservedAt, createAccountReportStore, hasAccountBalance, hasAccountLimits, observeAccountUsage } from './account-report.mts'
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { Button, IconLinkOutlineRegular, IconRefreshOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { accountReportKey, accountObservedAt, accountResetCredits, accountResetUrl, accountUsageStale, createAccountReportStore,
+  hasAccountBalance, hasAccountLimits, isResetCreditUsable, observeAccountUsage, observeUsagePageReturn, usageEndpoint, type ResetResult } from './account-report.mts'
+import type { EngineManagementProfile } from './engine-catalog.mts'
 import { accountLimitGroups, accountRemainingPercent, type AccountLimit } from './session-status.mts'
 import type { ContextReport } from '../server/session-context.mjs'
 import type { sanitizeBalance } from '../server/deepseek-balance.mjs'
 
 const accountReports = createAccountReportStore()
+export const invalidateUsage = accountReports.invalidate
 
 type Translate = (key: string, params?: Record<string, string | number>) => string
 type Mode = Parameters<typeof accountReports.request>[2]
-export function useAccountReport(sessionId: string | undefined, engine: string, profileId: string | undefined, mode: Parameters<typeof observeAccountUsage>[1]) {
-  const key = accountReportKey(engine, profileId)
+function useReportSnapshot(key: string | undefined) {
   const subscribe = useCallback((listener: () => void) => accountReports.subscribe(key, listener), [key])
   const getSnapshot = useCallback(() => accountReports.getSnapshot(key), [key])
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  const request = useCallback((mode: Mode) => sessionId && key ? accountReports.request(key, sessionId, mode, profileId)
-    : Promise.resolve(), [key, sessionId, profileId])
+  return { snapshot, getSnapshot }
+}
+
+export function useAccountReport(endpoint: string | undefined, engine: string, profileId: string | undefined, mode: Parameters<typeof observeAccountUsage>[1]) {
+  const key = accountReportKey(engine, profileId)
+  const { snapshot, getSnapshot } = useReportSnapshot(key)
+  const request = useCallback((mode: Mode) => endpoint && key ? accountReports.request(key, endpoint, mode, profileId)
+    : Promise.resolve(), [key, endpoint, profileId])
   const observedAt = accountObservedAt(snapshot.report)
+  const usagePage = useRef<{ key: string; endpoint: string; opened: () => void }>(null)
 
   useEffect(() => {
-    if (!key || !sessionId) return
-    return observeAccountUsage(document, mode, request, () => getSnapshot().report)
-  }, [key, getSnapshot, mode, request, sessionId])
+    if (!key || !endpoint || !profileId) return
+    const { opened, stop } = observeUsagePageReturn(document, window, () => {
+      void accountReports.refreshAfterUsagePage(key, endpoint, profileId)
+    })
+    usagePage.current = { key, endpoint, opened }
+    return () => { stop(); usagePage.current = null }
+  }, [key, endpoint, profileId])
 
-  return { ...snapshot, observedAt, canRefresh: Boolean(key && sessionId),
-    refresh: () => { if (key && sessionId && !document.hidden) void request('refresh') } }
+  useEffect(() => {
+    if (!key || !endpoint) return
+    return observeAccountUsage(document, mode, request, () => getSnapshot().report)
+  }, [key, getSnapshot, mode, request, endpoint])
+
+  return { ...snapshot, observedAt, canRefresh: Boolean(key && endpoint), scope: JSON.stringify([key, endpoint]),
+    resetCredits: accountResetCredits(snapshot.report), resetUrl: accountResetUrl(snapshot.report),
+    refresh: () => { if (key && endpoint && !document.hidden) void request('refresh') },
+    usagePageOpened: () => {
+      const page = usagePage.current
+      if (page && page.key === key && page.endpoint === endpoint) page.opened()
+    },
+    reset: (report: NonNullable<typeof snapshot.report>, actionId: string) => endpoint && profileId
+      ? accountReports.reset(engine, endpoint, profileId, report, actionId) : Promise.resolve(undefined),
+  }
+}
+
+type ProfileProps = { engine: string; profile: EngineManagementProfile; t: Translate }
+
+export function ProfileUsageSummary({ engine, profile, t }: ProfileProps) {
+  const { snapshot } = useReportSnapshot(accountReportKey(engine, profile.id))
+  const { report, failed, resetting } = snapshot
+  const cached = profile.usage
+  if (failed || resetting || !cached || (!report && snapshot.refreshing)) return null
+  const latest = report && (accountObservedAt(report) ?? 0) >= (cached.observedAt ?? 0) ? report : null
+  const readings = (latest?.limits ?? cached.limits).flatMap(limit => {
+    const value = accountRemainingPercent(limit.usedPercent)
+    return value === undefined ? [] : [[limit.label ?? limit.poolLabel, t('status.accountRemaining', { value })].join(' ')]
+  }).slice(0, 2)
+  const count = latest ? latest.resetCredits?.availableCount : cached.availableCount
+  if (count) readings.push(t('status.resetAvailable', { count }))
+  if (latest?.balance) readings.push(...latest.balance.currencies.map(item => `${item.total} ${item.currency}`))
+  const time = latest?.observedAt ?? cached.observedAt
+  if (!readings.length || !time) return null
+  const checked = t('status.accountObserved', { time: new Date(time).toLocaleString() })
+  const stale = latest ? accountUsageStale(latest) : accountUsageStale({ ...cached, status:'available' })
+  if (stale) readings.push(checked)
+  return <span className="dchat-quota-meta dchat-profile-readings" title={checked}>
+    {readings.map((reading, index) => <span key={index}>{reading}</span>)}
+  </span>
+}
+
+export function ProfileUsagePanel({ engine, profile, t }: ProfileProps) {
+  const account = useAccountReport(usageEndpoint({engineId: engine}), engine, profile.id, 'open')
+  return <div className="dchat-profile-usage" role="region" aria-label={t(profile.usage?.kind === 'balance' ? 'status.accountBalance' : 'status.account')}>
+    <AccountReport account={account} t={t} />
+  </div>
 }
 
 export function useContextReport(sessionId: string | undefined, open: boolean) {
@@ -76,12 +134,12 @@ function formatResetTime(resetsAt: number | undefined, t: Translate) {
 }
 
 export function AccountReport({ account, t }: { account: ReturnType<typeof useAccountReport>; t: Translate }) {
-  const { report, refreshing, failed, observedAt, canRefresh, refresh } = account
+  const { report, refreshing, resetting, failed, observedAt, canRefresh, refresh, resetCredits, resetUrl, usagePageOpened } = account
   const date = observedAt === undefined ? undefined : new Date(observedAt)
   const hasLimits = hasAccountLimits(report)
   const hasBalance = hasAccountBalance(report)
   const isBalance = report?.kind === 'balance'
-  const hasReading = hasLimits || hasBalance
+  const hasReading = hasLimits || hasBalance || Boolean(resetCredits)
   let status
   if (refreshing) status = 'status.accountRefreshing'
   else if (failed) status = hasReading ? 'status.accountShowingOld' : isBalance ? 'status.balanceFailed' : 'status.accountFailed'
@@ -94,7 +152,7 @@ export function AccountReport({ account, t }: { account: ReturnType<typeof useAc
       </time>}
       <Tooltip label={t(refreshing ? 'status.accountRefreshing' : 'status.accountRefresh')} side="bottom">
         <Button size="sm" className="dchat-quota-refresh" aria-label={t('status.accountRefresh')}
-          aria-disabled={!canRefresh || refreshing} onClick={() => { if (canRefresh && !refreshing) refresh() }}>
+          aria-disabled={!canRefresh || refreshing || Boolean(resetting)} onClick={() => { if (canRefresh && !refreshing && !resetting) refresh() }}>
           <IconRefreshOutlineRegular size={15} aria-hidden="true" />
         </Button>
       </Tooltip>
@@ -102,7 +160,87 @@ export function AccountReport({ account, t }: { account: ReturnType<typeof useAc
     {status && <p className="dchat-quota-status" role="status">{t(status)}</p>}
     {hasBalance && <AccountBalance balance={report.balance} t={t} />}
     {hasLimits && <AccountLimits limits={report.limits} t={t} />}
+    <ResetCreditControls key={account.scope} account={account} t={t} />
+    {resetUrl && <a className="dchat-quota-usage-link" href={resetUrl} target="_blank" rel="noopener noreferrer"
+      onClick={usagePageOpened} onAuxClick={event => { if (event.button === 1) usagePageOpened() }}>
+      <IconLinkOutlineRegular size={15} aria-hidden="true" />{t('status.accountOfficialUsage')}
+    </a>}
   </>
+}
+
+function ResetCreditControls({ account, t }: { account: ReturnType<typeof useAccountReport>; t: Translate }) {
+  const { report, resetCredits: summary, resetting, refreshing, failed, canRefresh, reset } = account
+  const entry = useRef<HTMLButtonElement>(null)
+  const id = useId()
+  const [draft, setDraft] = useState<{ report: NonNullable<typeof report>; actionId?: string } | null>(null)
+  const [result, setResult] = useState<ResetResult>()
+  useEffect(() => {
+    setDraft(current => current?.report === report ? current : null)
+  }, [report])
+  const current = draft?.report === report ? draft : null
+  const stale = accountUsageStale(report)
+  const blocked = !canRefresh || resetting || refreshing || failed || stale
+  const options = summary?.availableCount ? summary.credits.filter(credit => isResetCreditUsable(credit)) : []
+  const selected = current?.actionId && options.some(credit => credit.actionId === current.actionId)
+  const cancel = () => {
+    setDraft(null)
+    entry.current?.focus({ preventScroll: true })
+  }
+  if (!summary && !resetting && !result) return null
+
+  return <div className="dchat-quota-reset">
+    {summary && <>
+      <div className="dchat-quota-reset-heading">
+        <div className="dchat-quota-reset-account">
+          <strong className="dchat-quota-name">{t('status.resetAccount', { account: summary.accountLabel })}</strong>
+          <span className="dchat-quota-meta">{t('status.resetAvailable', { count: summary.availableCount })}</span>
+        </div>
+        {options.length > 0 && <Button ref={entry} variant="outline" size="sm" type="button"
+          aria-expanded={Boolean(current)} aria-controls={current ? id : undefined} disabled={Boolean(blocked)}
+          onClick={() => {
+            if (current) return cancel()
+            if (!report) return
+            setResult(undefined)
+            setDraft({ report, actionId: options.length === 1 ? options[0]?.actionId : undefined })
+          }}>{t('status.resetUse')}</Button>}
+      </div>
+      {(current || options.length === 0) && summary.credits.length > 0 && <div id={id} className="dchat-quota-reset-detail">
+        <fieldset disabled={Boolean(blocked)}>
+          {summary.credits.length > 1 && <legend className="dchat-quota-meta">{t('status.resetCards')}</legend>}
+          {summary.credits.map((credit, index) => {
+            const expiresAt = credit.expiresAt === undefined ? undefined : new Date(credit.expiresAt)
+            const Row = current ? 'label' : 'div'
+            return <Row key={index} className="dchat-quota-reset-option">
+              {current && summary.credits.length > 1 && <input type="radio" name={id} disabled={!summary.availableCount || !isResetCreditUsable(credit)}
+                checked={Boolean(current.actionId && current.actionId === credit.actionId)}
+                onChange={() => setDraft({ ...current, actionId: credit.actionId })} />}
+              <span>
+                <strong className="dchat-quota-name">{credit.title ?? (summary.automatic ? t('status.resetAutomatic') : t('status.resetCard', { number: index + 1 }))}</strong>
+                {credit.description && <span>{credit.description}</span>}
+                {expiresAt && <time className="dchat-quota-meta" dateTime={expiresAt.toISOString()}>
+                  {t('status.resetExpires', { time: expiresAt.toLocaleString() })}
+                </time>}
+              </span>
+            </Row>
+          })}
+        </fieldset>
+        {current && <>
+          <p className="dchat-quota-meta">{t('status.resetConfirmHint')}</p>
+          <div className="dchat-quota-reset-actions">
+            <Button type="button" size="sm" variant="outline" onClick={cancel}>{t('cancel')}</Button>
+            <Button type="button" size="sm" variant="primary" disabled={Boolean(blocked) || !selected} onClick={() => {
+              if (blocked || !selected || !current.actionId) return
+              setDraft(null)
+              void reset(current.report, current.actionId).then(setResult)
+            }}>{t('status.resetConfirm')}</Button>
+          </div>
+        </>}
+      </div>}
+    </>}
+    {(resetting || result) && <p className="dchat-quota-status" role="status">
+      {t(resetting ? 'status.resetSubmitting' : `status.resetResult.${result}`)}
+    </p>}
+  </div>
 }
 
 function AccountBalance({ balance, t }: { balance: NonNullable<ReturnType<typeof sanitizeBalance>>; t: Translate }) {

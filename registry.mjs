@@ -25,6 +25,7 @@ function validate(input) {
     "deleteSession",
     "rename",
     "accountUsage",
+    "consumeResetCredit",
     "excludesSubscriptionQuota",
     "readableRoots",
     "resolvePrompt",
@@ -49,6 +50,13 @@ function validate(input) {
     if (value === void 0) continue;
     if (typeof value !== "boolean") throw new Error(`Direct-chat engine ${key} must be a boolean`);
     entry[key] = value;
+  }
+  if (definition.resetUrl !== void 0) {
+    const url = typeof definition.resetUrl === "string" ? URL.parse(definition.resetUrl) : null;
+    if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+      throw new Error("Direct-chat engine resetUrl must be a static HTTPS page");
+    }
+    entry.resetUrl = url.href;
   }
   if (definition.forkCapability !== void 0) {
     if (definition.forkCapability !== "negotiated") throw new Error("Direct-chat engine forkCapability must be negotiated");

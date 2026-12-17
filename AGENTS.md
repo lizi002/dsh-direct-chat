@@ -72,6 +72,7 @@ node test/smoke/claude-background.mts
 node test/smoke/background-commands.mts agy
 node test/smoke/background-commands.mts codex
 node test/smoke/background-commands.mts codex --agent
+node test/smoke/background-commands.mts codex --close-agent
 # In the isolated loopback environment, upgrade a disposable session from the trusted pre-SQLite revision
 node test/smoke/release-upgrade.mts 611f8af
 node test/smoke/session-config-browser.mts --release --sidebar-terminal

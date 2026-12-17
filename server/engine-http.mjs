@@ -82,6 +82,7 @@ function createEngineHttp({
   sessionProfileIdentity,
   sessionProfileName,
   listEngineProfilesWithStatus,
+  usage,
   namedConfigs,
   supportsNamedSource,
   profileConfigChoices,
@@ -92,6 +93,11 @@ function createEngineHttp({
   saveSnapshot,
   broadcastEngineAccountSnapshots
 }) {
+  async function managedProfiles(provider) {
+    const profiles = await listEngineProfilesWithStatus(provider);
+    const summary = usage.summaries(provider);
+    return profiles.map((profile) => ({ ...profile, usage: profile.disabled || "authenticated" in profile && profile.authenticated === false ? void 0 : summary(profile.id) }));
+  }
   async function listEngines(res) {
     const checks = engines.list().filter((provider) => provider.cliInfo && !engineAdmin.get(provider.id)?.checkedAt).map((provider) => inspectEngineAdmin(provider));
     if (engines.list().some((provider) => supportsDsh(provider.id))) checks.push(dshGateway.refresh().catch(() => {
@@ -330,7 +336,7 @@ function createEngineHttp({
           throw Object.assign(reject(400, directOriginError), { code: "dsh_direct_origin" });
         }
         if (isDeepStrictEqual(previous, next)) {
-          return json(res, 200, { profiles: await listEngineProfilesWithStatus(provider) });
+          return json(res, 200, { profiles: await managedProfiles(provider) });
         }
         setOverride(cur.overrides, profileId, next);
         persist();
@@ -408,14 +414,19 @@ function createEngineHttp({
       throw reject(400, "Unknown profile action");
     }
     broadcastEngineAccountSnapshots(engineId);
-    return json(res, 200, { profiles: await listEngineProfilesWithStatus(provider) });
+    return json(res, 200, { profiles: await managedProfiles(provider) });
   }
-  async function dispatch(req, res, path) {
-    const [engineId, op, arg1, arg2] = path.slice(enginesPath.length + 1).split("/");
+  async function dispatch(req, res, url) {
+    const [engineId, op, arg1, arg2] = url.pathname.slice(enginesPath.length + 1).split("/");
     if (!engineId || !op) throw reject(404, "Unknown endpoint");
     const provider = engineId === "all" ? void 0 : engines.get(engineId);
     if (op === "login") return handleLogin(req, res, provider, engineId, arg1, arg2);
     if (arg1 !== void 0) throw reject(404, "Unknown endpoint");
+    if (op === "usage" && req.method === "GET" || op === "usage-reset" && req.method === "POST") {
+      if (!provider) throw reject(404, "Unknown engine");
+      const reset = op === "usage-reset" ? await body(req, 4096) : void 0;
+      return json(res, 200, await usage.request(provider, url, reset));
+    }
     if (op === "check" && req.method === "POST") {
       if (engineId === "all") {
         await Promise.allSettled(engines.list().map((p) => inspectEngineAdmin(p, { remote: true })));
@@ -435,13 +446,13 @@ function createEngineHttp({
     if (op === "profiles" && (req.method === "GET" || req.method === "POST")) {
       if (!provider) throw reject(404, "Unknown engine");
       if (req.method === "POST") return changeProfile(req, res, provider);
-      return json(res, 200, { profiles: await listEngineProfilesWithStatus(provider) });
+      return json(res, 200, { profiles: await managedProfiles(provider) });
     }
     throw reject(404, "Unknown endpoint");
   }
   return function handleEngineHttp(req, res, url) {
     if (url.pathname === enginesPath && req.method === "GET") return listEngines(res);
-    if (url.pathname.startsWith(enginesPath + "/")) return dispatch(req, res, url.pathname);
+    if (url.pathname.startsWith(enginesPath + "/")) return dispatch(req, res, url);
   };
 }
 export {

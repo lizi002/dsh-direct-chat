@@ -17,6 +17,7 @@ const engine = {
   dshLaunchOptions: (binding) => ({ claudeModel: binding.model, claudeDsh: binding }),
   id: "claude",
   label: "Claude Code",
+  resetUrl: "https://claude.ai/settings/usage",
   terminalResumeArgs({ remoteId, profileId, historyProfileId }) {
     if (profileId === "default" && historyProfileId === "default" && nativeUuid.test(remoteId)) return ["claude", "--resume", remoteId];
   },

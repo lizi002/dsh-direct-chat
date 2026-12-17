@@ -1,10 +1,11 @@
 import { isAbsolute } from 'node:path'
-import type { EngineOption, EngineUpdate } from '../engines/types.d.mts'
+import type { EngineOption, EngineUpdate, ResetCreditRequest, ResetCreditOutcome } from '../engines/types.d.mts'
 import { withCodexServer } from './cli-control.mjs'
 import { EFFORT, MODE, MODELS, cliDefaultMode, effortChoice, select } from './cli-options.mjs'
 import type { connect } from './cli-wire.mjs'
 import { codexCommands } from './codex-commands.mjs'
 import { codexRateLimits } from './codex-usage.mjs'
+import { reject } from './http.mjs'
 
 type LaunchOptions = Pick<Parameters<typeof withCodexServer>[0], 'cwd' | 'signal' | 'env' | 'extraArgs'>
 type ThreadOptions = Omit<LaunchOptions, 'extraArgs'> & { remoteId: string }
@@ -78,6 +79,21 @@ export async function readCodexAccountUsage({ cwd, signal, env, extraArgs }: Lau
     signal?.throwIfAborted()
     return codexRateLimits()
   }
+}
+
+export function consumeCodexResetCredit({ cwd, signal, env, extraArgs, accountKey, availableCount, creditId, idempotencyKey, assertCurrent }: LaunchOptions & ResetCreditRequest) {
+  return withCodexServer<ResetCreditOutcome>({ cwd, signal, env, extraArgs, waitForExit: false }, async wire => {
+    const { resetCredits } = codexRateLimits(await wire.request('account/rateLimits/read', undefined, 5_000))
+    if (!resetCredits || !accountKey || resetCredits.accountKey !== accountKey || resetCredits.availableCount !== availableCount ||
+      !availableCount || (creditId === undefined ? resetCredits.credits !== undefined : !resetCredits.credits?.some(row => row.id === creditId))) {
+      throw reject(409, 'Account or reset credits changed')
+    }
+    assertCurrent()
+    const reply: unknown = await wire.request('account/rateLimitResetCredit/consume', { idempotencyKey, creditId }, 15_000)
+    const outcome = reply && typeof reply === 'object' && 'outcome' in reply ? reply.outcome : undefined
+    if (outcome === 'reset' || outcome === 'noCredit' || outcome === 'nothingToReset' || outcome === 'alreadyRedeemed') return outcome
+    throw new Error('Unrecognized reset outcome')
+  })
 }
 
 type Skill = {

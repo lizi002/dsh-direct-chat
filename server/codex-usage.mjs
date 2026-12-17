@@ -12,6 +12,33 @@ function datasetReset(seconds) {
   const time = seconds * 1e3;
   return Number.isSafeInteger(time) && time > 0 ? time : void 0;
 }
+function codexResetCredits(data) {
+  const summary = fields(data?.rateLimitResetCredits);
+  const count = summary?.availableCount;
+  if (!summary || typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return;
+  const result = { availableCount: count };
+  const account = data?.accountId;
+  if (typeof account === "string" && account.trim()) {
+    result.accountKey = account;
+    if (account.length > 8) result.accountLabel = "..." + account.slice(-6);
+  }
+  if (summary.credits !== null) {
+    const rows = Array.isArray(summary.credits) ? summary.credits : [];
+    result.credits = rows.flatMap((value) => {
+      const row = fields(value);
+      if (row?.status !== "available" || row.resetType !== "codexRateLimits" || typeof row.id !== "string" || !row.id.trim()) return [];
+      const expiresAt = datasetReset(row.expiresAt);
+      if (row.expiresAt != null && (!expiresAt || expiresAt <= Date.now())) return [];
+      return [{
+        id: row.id,
+        expiresAt,
+        title: typeof row.title === "string" ? row.title : void 0,
+        description: typeof row.description === "string" ? row.description : void 0
+      }];
+    });
+  }
+  return result;
+}
 function codexRateLimits(reply) {
   const data = fields(reply);
   const buckets = Object.entries(data?.rateLimitsByLimitId ?? {});
@@ -33,8 +60,9 @@ function codexRateLimits(reply) {
       return [{ label: `${poolLabel} ${windowLabel}`, poolId, poolLabel, windowLabel, usedPercent, resetsAt }];
     });
   });
-  const status = limits.length ? "available" : "unavailable";
-  return { limits, status };
+  const resetCredits = codexResetCredits(data);
+  const status = limits.length || resetCredits ? "available" : "unavailable";
+  return { limits, status, ...resetCredits && { resetCredits } };
 }
 function codexRequestContext(info, model) {
   const data = fields(info);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { agyCliAdmin } from '../engines/agy-cli-admin.mjs'
-import type { DshConnection } from '../engines/types.mjs'
+import type { DshConnection, ResetCreditRequest } from '../engines/types.mjs'
 import { builtInDshClient, nativeDshProtocols } from '../server/dsh-native-protocols.mjs'
 
 // Each fixture gets its own ESM instance, shared by the test and the real registry.
@@ -27,6 +27,11 @@ export function delayPromptValidation() {
 }
 export const prompts:{text:string;attachments:unknown[]}[]=[]
 export const promptOptions:string[][]=[], usage:Env[]=[], closes:string[]=[], imports:RecordEntry[]=[]
+export const resets: string[] = []
+const resetUsage = () => name === 'credit-test' ? { resetCredits: {
+  accountKey:'private-account', availableCount:1-resets.length,
+  credits:resets.length ? [] : [{id:'private-id',title:'One credit',extra:'private-data'}],
+} } : {}
 export const metadata:{action:string;file?:string;remoteId?:string;env?:Env;title?:string;archived?:boolean}[]=[]
 export const forks:(Pick<Launch,'env'|'historyDirectory'|'runtimeDirectory'> & {sourceId:string})[]=[]
 let failNextStart=false
@@ -102,7 +107,7 @@ function start({env={},resumeId,emit,modelProvider,dsh:connection,historyDirecto
       if (account==='two') model='common'
       emit('update',{update:{sessionUpdate:'config_option_update',configOptions:options()}})
     },
-    accountUsage(){return {limits:[{label:account,usedPercent:10}]}},
+    accountUsage(){return {limits:[{label:account,usedPercent:10}],...resetUsage()}},
     prompt(text:string,attachments:unknown[]){
       promptOptions.push([dsh?.model ?? model,mode])
       prompts.push({text,attachments})
@@ -150,8 +155,16 @@ export const engine={
   configProfiles:name==='codex' ? ()=>[{id:'provider:other',name:'Other provider',kind:'config',modelProvider:'other'}] : undefined,
   defaultModelProvider:name==='codex' ? ()=>'openai' : undefined,
   start:initialStart,
+  ...(name === 'credit-test' && { consumeResetCredit(request: ResetCreditRequest & {env?:Env}) {
+    request.assertCurrent()
+    assert.equal(request.env?.ACCOUNT,'one')
+    assert.equal(request.accountKey,'private-account')
+    assert.equal(request.creditId,'private-id')
+    resets.push(request.idempotencyKey)
+    return 'reset'
+  }}),
   accountUsage({env={}}:{env?:Env}){
     usage.push(env)
-    return {limits:[{label:env.ACCOUNT || 'default',usedPercent:10}]}
+    return {limits:[{label:env.ACCOUNT || 'default',usedPercent:10}],...resetUsage()}
   },
 }

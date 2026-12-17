@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { BrowserContext, Page } from 'playwright'
 import { jsonObject, jsonRows, jsonString } from './browser-types.mts'
 import { checkAgentSwitch, checkAgentThemes } from './agent-switch-browser.mts'
+import { checkUsageReset } from './usage-reset-browser.mts'
 
 async function checkQueueLayout(page: Page, id: string) {
   const input = page.locator('.dchat-composer textarea')
@@ -162,6 +164,39 @@ async function checkQueueLayout(page: Page, id: string) {
   assert.equal(await input.inputValue(),'Unconfirmed follow-up')
 }
 
+async function checkWorkspaceSelection(page: Page, home: string, messages: ReturnType<typeof jsonRows>) {
+  const first = 'from-chat.txt', second = 'from-tree.txt'
+  await Promise.all([first, second].map(name => writeFile(join(home, name), name)))
+  await page.evaluate(detail => window.dispatchEvent(new CustomEvent('queue-fixture', { detail })), {
+    busy: false, messages: [...messages.slice(0, -1), { ...messages.at(-1), text: '`from-chat.txt`' }],
+  })
+  const panel = page.locator('#dchat-workspace-diff:visible')
+  const browse = panel.locator('.dchat-preview-toolbar button[aria-label="工作区文件"]')
+  const tab = (name: string) => panel.locator('[data-dockkit-tab]').filter({ hasText: name })
+  const selected = async (name: string) => {
+    await panel.locator(`.dchat-files-row[title="${name}"]:visible`).waitFor({timeout:5000})
+    assert.deepEqual(await panel.locator('.dchat-files-row[aria-current]:visible').evaluateAll(rows => rows.map(row => row.getAttribute('title'))), [name])
+  }
+  await page.locator('article.dchat-message').getByText(first, {exact:true}).click({timeout:5000})
+  await browse.waitFor({timeout:5000})
+  await panel.locator('[data-dockkit-add-tab]').click({timeout:5000})
+  await panel.getByText('浏览当前工作区目录与文件',{exact:true}).click({timeout:5000})
+  await selected(first)
+  await tab(first).click({timeout:5000})
+  await browse.click({timeout:5000})
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({width, height:800})
+    await selected(first)
+    await panel.locator(`.dchat-files-row[title="${second}"]:visible`).click({timeout:5000})
+    await browse.waitFor({timeout:5000})
+    await tab('工作区文件').click({timeout:5000})
+    await selected(second)
+    await tab(first).click({timeout:5000})
+    await browse.click({timeout:5000})
+    await selected(first)
+  }
+}
+
 export async function checkTurnFooter({ context, address, home, agentTheme }: { context: BrowserContext; address: string; home: string; agentTheme?: string }) {
   const bootstrap = await context.newPage()
   await bootstrap.goto(address)
@@ -172,7 +207,8 @@ export async function checkTurnFooter({ context, address, home, agentTheme }: { 
     assert.equal(response.ok(), true, `${path}: ${response.status()}`)
     return jsonObject(await response.json())
   }
-  const id = jsonString((await api('/sessions', { engine: 'claude', profileId: 'api', cwd: home })).id)
+  const profileId = 'api'
+  const id = jsonString((await api('/sessions', { engine: 'claude', profileId, cwd: home })).id)
   const path = `/sessions/${id}`
   for (let i = 1; i <= 2; i++) {
     await api(`${path}/prompt`, { text: `Footer fixture ${i}` })
@@ -190,6 +226,8 @@ export async function checkTurnFooter({ context, address, home, agentTheme }: { 
   const messages = jsonRows((await api(path)).messages)
   const { completedAt, timestamp } = messages[1]
   assert.ok(typeof completedAt === 'number' && typeof timestamp === 'number' && completedAt >= timestamp)
+  // Playwright's fixed clock below applies to every page in this context.
+  if (!agentTheme) await checkUsageReset(context,address,id,profileId)
   const page = await context.newPage()
   await page.clock.setFixedTime(completedAt + 2 * 86400000)
   await page.addInitScript(sessionId => {
@@ -353,6 +391,7 @@ export async function checkTurnFooter({ context, address, home, agentTheme }: { 
   await tipBranch.click()
   assert.deepEqual(forks, [{ tail: { index: 3, text: messages[3].text } }])
   await checkQueueLayout(page,id)
+  await checkWorkspaceSelection(page,home,messages)
   await page.close()
-  console.log('CLI footer: live usage, dated clock, safe historical branch, responsive layout and queue dock passed.')
+  console.log('CLI footer: live usage, dated clock, safe historical branch, responsive layout, queue dock and workspace selection passed.')
 }

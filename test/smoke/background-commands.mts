@@ -13,7 +13,8 @@ import type { PluginHost } from '../../server/plugin-host.mjs'
 import { sendFixtureResponse } from './fixtures/responses-event.mts'
 
 const engine = process.argv[2]
-const agent = engine === 'codex' && process.argv.includes('--agent')
+const closeAgent = engine === 'codex' && process.argv.includes('--close-agent')
+const agent = closeAgent || (engine === 'codex' && process.argv.includes('--agent'))
 assert.ok(engine === 'agy' || engine === 'codex')
 if (!process.argv.includes('--inside')) {
   const repo = fileURLToPath(new URL('../..', import.meta.url))
@@ -28,7 +29,7 @@ if (!process.argv.includes('--inside')) {
     '--ro-bind',join(homedir(),'.local/bin',engine),`/tmp/${engine}`,
     ...sources.flatMap(path=>['--ro-bind',join(repo,path),`/fixture/${path}`]),
     '--clearenv','--setenv','HOME','/home/fixture','--setenv','PATH','/tmp:/usr/bin',
-    '--chdir','/home/fixture','/usr/bin/node',`/fixture/${fixture}`,engine,'--inside',...(agent?['--agent']:[]),
+    '--chdir','/home/fixture','/usr/bin/node',`/fixture/${fixture}`,engine,'--inside',...(agent?[closeAgent?'--close-agent':'--agent']:[]),
   ], { env:{PATH:'/usr/bin'}, stdio:['ignore','inherit','inherit'],timeout:60000 })
   if (child.error) throw child.error
   process.exit(child.status ?? 1)
@@ -54,7 +55,7 @@ const provider = createServer(async (req, res) => {
   if (!/responses$|:generateContent|:streamGenerateContent/.test(req.url ?? '')) return res.writeHead(404).end()
   let body = ''
   for await (const chunk of req) body += chunk
-  const { tools, input } = JSON.parse(body) as { input?:unknown[]; tools?: {name?: string; functionDeclarations?: {name:string}[]}[] }
+  const { tools, input } = JSON.parse(body) as { input?:{type:string;output?:string}[]; tools?: {name?: string; functionDeclarations?: {name:string}[]}[] }
   if (agent && JSON.stringify(input?.at(-1) ?? null).includes('fixture-child')) {
     await delay(4000)
     return sendFixtureResponse(res,'child-complete')
@@ -70,11 +71,15 @@ const provider = createServer(async (req, res) => {
     if (req.url?.includes(':streamGenerateContent')) return res.writeHead(200, {'content-type':'text/event-stream'}).end(`data: ${json}\n\n`)
     return res.writeHead(200, {'content-type':'application/json'}).end(json)
   }
-  if (!launch) return sendFixtureResponse(res, text)
-  const item = {type:'function_call', id:'fc_001', call_id:'call_fixture', status:'completed',
-    ...(agent ? {namespace:'multi_agent_v1',name:'spawn_agent',arguments:JSON.stringify({message:'fixture-child'})}
+  const closing = closeAgent && primary && calls === 2
+  if (!launch && !closing) return sendFixtureResponse(res, text)
+  const target: unknown = closing && JSON.parse(input?.findLast(i=>i.type==='function_call_output')?.output ?? '{}').agent_id
+  if (closing) assert.equal(typeof target, 'string')
+  const item = {type:'function_call', id:`fc_${calls}`, call_id:`call_fixture_${calls}`, status:'completed',
+    ...(closing ? {namespace:'multi_agent_v1',name:'close_agent',arguments:JSON.stringify({target})}
+      : agent ? {namespace:'multi_agent_v1',name:'spawn_agent',arguments:JSON.stringify({message:'fixture-child'})}
       : {name:'exec_command',arguments:JSON.stringify({cmd:command, yield_time_ms:100, login:false})})}
-  const id = 'resp_background'
+  const id = `resp_background_${calls}`
   res.writeHead(200, {'content-type':'text/event-stream'})
   for (const event of [
     {type:'response.created', response:{id,status:'in_progress'}},
@@ -138,7 +143,7 @@ stream_max_retries=0
   const session = '/'+(await call('',{engine,cwd})).id
   await call(session+'/prompt',{text:marker})
   const deadline = Date.now()+15000
-  while (calls < 2) {
+  while (calls < (closeAgent ? 3 : 2)) {
     assert.ok(Date.now()<deadline, 'No command receipt')
     await delay(100)
     const state = await call(session)
@@ -153,7 +158,10 @@ stream_max_retries=0
   const mid = await call(session)
   const tools = mid.messages.flatMap(m=>m.tools??[]).concat(mid.updates.map(u=>u.update).filter(u=>u.toolCallId))
   assert.equal(mid.busy,engine==='agy')
-  if (agent) {
+  if (closeAgent) {
+    assert.deepEqual(mid.agents.map(a=>a.status),['interrupted'])
+    assert.ok(!('startedAt' in mid.agents[0]))
+  } else if (agent) {
     assert.deepEqual(mid.agents.map(a=>a.status),['running'])
     assert.ok('startedAt' in mid.agents[0] && typeof mid.agents[0].startedAt === 'number')
   }
@@ -163,7 +171,7 @@ stream_max_retries=0
     if (engine==='codex') assert.equal(tools[0].execution?.background,true)
   }
   console.log(engine,agent?mid.agents.map(a=>a.status):'command in progress','busy:',mid.busy)
-  await delay(agent?4500:12500)
+  if (!closeAgent) await delay(agent?4500:12500)
   for (const phase of ['live','remounted']) {
     if (phase==='remounted') { await dispose?.(); mount() }
     const resumed = !agent && phase==='remounted'
@@ -172,14 +180,14 @@ stream_max_retries=0
     assert.equal(state.busy,false)
     assert.deepEqual(state.messages.filter(m=>m.role==='user').map(m=>m.text),resumed?[marker,'follow up']:[marker])
     const output = state.messages.filter(m=>m.role==='assistant').map(m=>m.text).join(' ').trim().split(/\s+/)
-    const expected: string[] = engine==='agy'?['fixture-reply-2','fixture-reply-3']:['fixture-reply-2']
+    const expected: string[] = engine==='agy'?['fixture-reply-2','fixture-reply-3']:[closeAgent?'fixture-reply-3':'fixture-reply-2']
     if (resumed) expected.push(`fixture-reply-${expected.length+2}`)
     assert.deepEqual(output,expected)
     if (agent) {
-      assert.deepEqual(state.agents.map(a=>a.status),['completed'])
+      assert.deepEqual(state.agents.map(a=>a.status),[closeAgent?'interrupted':'completed'])
       assert.ok(!('startedAt' in state.agents[0]))
       assert.equal(state.agents[0].id,mid.agents[0].id)
-      console.log(engine,phase,'child completed after parent')
+      console.log(engine,phase,closeAgent?'child closed while running':'child completed after parent')
       continue
     }
     const finished = state.messages.flatMap(m=>m.tools??[])

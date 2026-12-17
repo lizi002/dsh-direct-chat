@@ -1,22 +1,18 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, Modal, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
+import { SessionDelete } from './ActionConfirmModal.tsx'
 import { archivedSessions } from './archive-settings.mts'
-import { deleteSession, sessionAction } from './chat-api.mts'
+import { sessionAction, type SessionSummary } from './chat-api.mts'
 import { engineLabel } from './engine-catalog.mts'
+import type { createNavigation } from './navigation.mts'
+import type { createSidebarHistory } from './sidebar-history.mts'
 
-type ArchiveRow = {
-  id: string; engine: string; title?: string; cwd?: string; archived?: boolean
-  updatedAt?: string | number; createdAt?: string | number; archiveMode?: string
-  canNativeArchive?: boolean; actions?: { delete?: boolean }
-}
 type Store<Snapshot> = { subscribe(listener: () => void): () => void; getSnapshot(): Snapshot }
 type Props = {
   embedded?: boolean
-  history: Store<{ byCwd: ReadonlyMap<string, readonly ArchiveRow[]>; pending: boolean; error: boolean }> & {
-    refresh(): unknown; remove?(ids: ReadonlySet<string>): void
-  }
+  history: ReturnType<typeof createSidebarHistory>['archive']
   engineSource: Store<{ engines: readonly { id: string; label?: string }[] }>
-  navigation?: { forget?(ids: ReadonlySet<string>, row: ArchiveRow): void } | null
+  navigation?: Pick<ReturnType<typeof createNavigation>, 'forget'>
   t(key: string, values?: Record<string, string>): string
 }
 type ArchiveNotice = { name: string; success: boolean; key: keyof typeof archiveSettingsCopy.en }
@@ -39,12 +35,7 @@ export const archiveSettingsCopy = {
     'archiveSettings.restoreFailed': 'Could not restore {name}.',
     'archiveSettings.delete': 'Delete',
     'archiveSettings.deleteNamed': 'Delete {name}',
-    'archiveSettings.deleteTitle': 'Delete conversation?',
-    'archiveSettings.deleteDescription': 'Permanently delete "{name}" and its local CLI session data? This cannot be undone.',
-    'archiveSettings.confirmDelete': 'Delete',
-    'archiveSettings.deleting': 'Deleting…',
     'archiveSettings.deleted': 'Deleted {name}.',
-    'archiveSettings.deleteFailed': 'Could not delete {name}.',
     'archiveSettings.local': 'DSH local only',
     'archiveSettings.legacy': 'Old DSH archive',
     'archiveSettings.unavailable': 'Restore unavailable',
@@ -66,12 +57,7 @@ export const archiveSettingsCopy = {
     'archiveSettings.restoreFailed': '无法恢复 {name}。',
     'archiveSettings.delete': '删除',
     'archiveSettings.deleteNamed': '删除 {name}',
-    'archiveSettings.deleteTitle': '删除会话？',
-    'archiveSettings.deleteDescription': '确定永久删除“{name}”及其本机 CLI 会话数据吗？此操作无法撤销。',
-    'archiveSettings.confirmDelete': '确认删除',
-    'archiveSettings.deleting': '正在删除…',
     'archiveSettings.deleted': '已删除 {name}。',
-    'archiveSettings.deleteFailed': '无法删除 {name}。',
     'archiveSettings.local': '仅 DSH 本地',
     'archiveSettings.legacy': '旧版 DSH 归档',
     'archiveSettings.unavailable': '无法恢复',
@@ -85,20 +71,17 @@ export function ArchiveSettings({ embedded = false, history, engineSource, navig
   const heading = useRef<HTMLHeadingElement>(null)
   const headingId = useId()
   const restoringId = useRef<string | null>(null)
-  const deletingRef = useRef(false)
   const [restoring, setRestoring] = useState<{ id: string; archived: boolean } | null>(null)
-  const [pendingDelete, setPendingDelete] = useState<{ row: ArchiveRow; name: string } | null>(null)
-  const [deleting, setDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState('')
+  const [pendingDelete, setPendingDelete] = useState<{ row: SessionSummary; name: string } | null>(null)
   const [notice, setNotice] = useState<ArchiveNotice | null>(null)
-  const busy = restoring !== null || deleting
+  const busy = restoring !== null || pendingDelete !== null
 
   useEffect(() => {
     if (!history.getSnapshot().pending) void history.refresh()
   }, [history])
 
-  async function changeArchive(row: ArchiveRow, name: string, button: HTMLButtonElement, archived: boolean) {
-    if (restoringId.current !== null || deletingRef.current) return
+  async function changeArchive(row: SessionSummary, name: string, button: HTMLButtonElement, archived: boolean) {
+    if (restoringId.current !== null || pendingDelete) return
     restoringId.current = row.id
     setRestoring({ id: row.id, archived })
     setNotice(null)
@@ -115,36 +98,6 @@ export function ArchiveSettings({ embedded = false, history, engineSource, navig
     } finally {
       restoringId.current = null
       setRestoring(null)
-    }
-  }
-
-  function dismissDelete() {
-    if (deletingRef.current) return
-    setPendingDelete(null)
-    setDeleteError('')
-  }
-
-  async function confirmDelete() {
-    if (!pendingDelete || deletingRef.current || restoringId.current !== null) return
-    const target = pendingDelete
-    deletingRef.current = true
-    setDeleting(true)
-    setDeleteError('')
-    setNotice(null)
-    try {
-      const { deletedIds }: { deletedIds: readonly string[] } = await deleteSession(target.row.id)
-      const removed = new Set(deletedIds)
-      history.remove?.(removed)
-      navigation?.forget?.(removed, target.row)
-      setPendingDelete(null)
-      setNotice({ name: target.name, success: true, key: 'archiveSettings.deleted' })
-      void history.refresh()
-    } catch (reason) {
-      const message = typeof reason === 'object' && reason !== null && 'message' in reason && typeof reason.message === 'string' ? reason.message : undefined
-      setDeleteError(message || t('archiveSettings.deleteFailed', { name: target.name }))
-    } finally {
-      deletingRef.current = false
-      setDeleting(false)
     }
   }
 
@@ -186,27 +139,15 @@ export function ArchiveSettings({ embedded = false, history, engineSource, navig
             </Button> : <span className="dchat-archive-unavailable">{t('archiveSettings.unavailable')}</span>}
             {canDelete && <Button variant="outline" size="sm" className="dchat-profile-danger"
               aria-label={t('archiveSettings.deleteNamed', { name })} disabled={busy}
-              onClick={() => { setDeleteError(''); setPendingDelete({ row, name }) }}>
+              onClick={() => { setNotice(null); setPendingDelete({ row, name }) }}>
               {t('archiveSettings.delete')}
             </Button>}
           </div>
         </li>
       })}
     </ul> : !error && <p role="status">{t(pending ? 'archiveSettings.loading' : 'archiveSettings.empty')}</p>}
-    {pendingDelete && <Modal open
-      title={t('archiveSettings.deleteTitle')}
-      description={t('archiveSettings.deleteDescription', { name: pendingDelete.name })}
-      className="dchat-sidebar-delete-dialog"
-      contentClassName="dchat-sidebar-delete-content"
-      closeLabel={t('close')}
-      onClose={dismissDelete}
-      footer={<div className="dchat-sidebar-delete-actions">
-        <Button variant="outline" data-modal-autofocus disabled={deleting} onClick={dismissDelete}>{t('cancel')}</Button>
-        <Button variant="outline" className="dchat-sidebar-delete-action" disabled={deleting}
-          onClick={() => void confirmDelete()}>{t('archiveSettings.confirmDelete')}</Button>
-      </div>}>
-      {deleting && <div className="dchat-sidebar-delete-status" role="status">{t('archiveSettings.deleting')}</div>}
-      {deleteError && <div className="dchat-sidebar-dialog-error" role="alert">{deleteError}</div>}
-    </Modal>}
+    {pendingDelete && <SessionDelete key={pendingDelete.row.id} row={pendingDelete.row} name={pendingDelete.name}
+      history={history} navigation={navigation} close={() => setPendingDelete(null)} t={t}
+      onDeleted={() => setNotice({ name: pendingDelete.name, success: true, key: 'archiveSettings.deleted' })} />}
   </section>
 }

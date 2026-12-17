@@ -1,5 +1,6 @@
 import { isMcpEngine, mcpName as validMcpName } from '../shared/session-config-mcp.mjs'
 import type { Session } from './session-events.mts'
+import type { AccountLimit } from './session-status.mts'
 import type { DshProtocol } from '../engines/types.mjs'
 
 type Model = { id: string; name: string; routeMode?: string }
@@ -11,6 +12,7 @@ export type EngineProfile = {
 }
 // The per-engine management endpoint adds these fields; the catalog only supplies the summary.
 export type EngineManagementProfile = EngineProfile & {
+  usage?: { kind?: 'balance'; limits: readonly AccountLimit[]; observedAt?: number | null; availableCount?: number }
   isDefault?: boolean; authenticated?: boolean; authLabel?: string; envKey?: string; defaultBaseUrl?: string
   hasEnvKeyOverride?: boolean; envKeys?: readonly string[]; loginCommand?: string
 }

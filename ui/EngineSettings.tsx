@@ -8,6 +8,7 @@ import { EngineLogo } from './EngineHero.tsx'
 import { connectionGroup } from './connection-menu.mts'
 import type { CatalogEngine, createEngineCatalog, EngineManagementProfile, EngineProfileChange } from './engine-catalog.mts'
 import { LoginTerminal } from './LoginTerminal.tsx'
+import { invalidateUsage, ProfileUsagePanel, ProfileUsageSummary } from './status-report.tsx'
 import { createLoginPopupController } from './login-popup.mts'
 import { createLoginTerminalAttempt, type LoginTerminalModel } from './login-terminal.mts'
 
@@ -75,6 +76,7 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
   const [editRoutePolicy, setEditRoutePolicy] = useState('auto')
   const [editAuthStyle, setEditAuthStyle] = useState('default')
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null)
+  const [usageProfile, setUsageProfile] = useState<EngineManagementProfile | null>(null)
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null)
   const [deletingProfileKey, setDeletingProfileKey] = useState<string | null>(null)
   const [loginJob, setLoginJob] = useState<Login | null>(null)
@@ -158,7 +160,11 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
     const requests = getProfileRequests(engineId)
     // A read issued before a mutation may return an older copy of the saved profiles.
     requests.latestRead = undefined
-    const write = async () => publishProfiles(engineId, await mutateEngineProfile(engineId, payload))
+    const write = async () => {
+      const list = await mutateEngineProfile(engineId, payload)
+      if (payload.action === 'update' || payload.action === 'delete') invalidateUsage(engineId, payload.profileId)
+      publishProfiles(engineId, list)
+    }
     const result = requests.pendingWrite ? requests.pendingWrite.then(write) : write()
     const settled = result.then(() => {}, () => {})
     requests.pendingWrite = settled
@@ -212,6 +218,8 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
           setLoginJob(prev => prev?.loginId === loginId ? null : prev)
           setLoginCode('')
           if (res.status === 'done') {
+            invalidateUsage(loginEngineId, res.profileId)
+            setUsageProfile(null)
             setNotice(null)
             void Promise.allSettled([engineSource.refreshAfterChange(), refreshProfiles(loginEngineId)])
           } else if (res.status === 'error') {
@@ -239,6 +247,7 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
   }, [loginEngineId, loginId, isTerminalLogin, engineSource, t])
 
   const toggleProfiles = async (engineId: string) => {
+    setUsageProfile(null)
     if (expandedId === engineId) {
       setExpandedId(null)
       return
@@ -354,6 +363,8 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
     setNotice(null)
     try {
       await logoutEngineCli(engineId, profileId)
+      invalidateUsage(engineId, profileId)
+      setUsageProfile(null)
     } catch (err) {
       const code = requestCode(err)
       const message = code === 'agy_native_logout_manual' || code === 'agy_logout_storage' ? agyLogoutMessages[code] : undefined
@@ -596,6 +607,9 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                 prof.account !== 'Google OAuth' ? prof.account : undefined
               const canEdit = managedProfiles !== undefined
               const isEditingThis = canEdit && editingProfile?.engineId === eng.id && editingProfile.prof.id === prof.id
+              const showUsage = prof.usage && !prof.disabled && prof.authenticated !== false && !isEditingThis &&
+                confirmDeleteKey !== pKey && !loginBusy && loggingOutKey !== pKey
+              const usageOpen = showUsage && usageProfile === prof
               return <div key={prof.id} className="dchat-profile-row" data-disabled={prof.disabled || undefined}>
                 <div className="dchat-profile-main">
                   <div className="dchat-profile-info">
@@ -616,8 +630,13 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                         {isAgy && prof.kind === 'isolated' && <span>{t('engineSettings.agyIsolated')}</span>}
                       </div>
                     )}
+                    {showUsage && !usageOpen && <ProfileUsageSummary engine={eng.id} profile={prof} t={t} />}
                   </div>
                   <div className="dchat-profile-actions">
+                    {showUsage && <Button type="button" size="sm" variant="outline" aria-expanded={usageOpen}
+                      onClick={() => setUsageProfile(usageOpen ? null : prof)}>
+                      {t(prof.usage?.kind === 'balance' ? 'status.accountBalance' : 'engineSettings.usage')}
+                    </Button>}
                     {isOAuthProfile(prof) && eng.canLogin && prof.authenticated !== true ? (
                       <Button variant="primary" size="sm" disabled={loginBusy || loggingOutKey === pKey || s.installed === false}
                         onClick={() => void handleStartLogin(eng, { profileId: prof.id })}>
@@ -683,6 +702,7 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                     })()}
                   </div>
                 </div>
+                {usageOpen && <ProfileUsagePanel engine={eng.id} profile={prof} t={t} />}
                 {confirmDeleteKey === pKey && <div className="dchat-profile-form dchat-profile-form--danger" role="alertdialog" aria-label={t('engineSettings.confirmDeleteTitle', { name: displayName })}>
                   <div className="dchat-profile-field">
                     <span className="dchat-profile-field-label">{t('engineSettings.confirmDeleteTitle', { name: displayName })}</span>

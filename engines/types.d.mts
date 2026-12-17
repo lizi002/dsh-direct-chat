@@ -160,6 +160,21 @@ export interface EngineHistoryEntry {
 
 type NativeSessionContext = LaunchContext & { readonly remoteId: string }
 
+export type ResetCredits = {
+  availableCount: number
+  /** Stable native account identity. Without it the report is read-only. */
+  accountKey?: string
+  accountLabel?: string
+  /** Omit for provider selection. An empty list never permits automatic selection. */
+  credits?: readonly { id: string; title?: string; description?: string; expiresAt?: number }[]
+}
+export type ResetCreditRequest = {
+  accountKey: string; availableCount: number; creditId?: string; idempotencyKey: string
+  /** Recheck the binding immediately before the native mutation. */
+  assertCurrent(): void
+}
+export type ResetCreditOutcome = 'reset' | 'nothingToReset' | 'noCredit' | 'alreadyRedeemed'
+
 /** Public CLI extension points. DSH native chat is not a CLI engine. */
 interface Definition<Entry extends EngineHistoryEntry, Names extends keyof EngineEvents, Session extends EngineSession> {
   readonly id: string
@@ -189,7 +204,10 @@ interface Definition<Entry extends EngineHistoryEntry, Names extends keyof Engin
   forkCapability?: 'negotiated'
   accountUsage?(context: LaunchContext): Result<{ status: 'available' | 'unavailable'; limits: readonly {
     label: string; poolId?: string; poolLabel?: string; windowLabel?: string; usedPercent?: number; resetsAt?: number
-  }[] } | undefined>
+  }[]; resetCredits?: ResetCredits } | undefined>
+  /** Static official usage page. Independent of native credit redemption. */
+  readonly resetUrl?: string
+  consumeResetCredit?(context: LaunchContext & ResetCreditRequest): Result<ResetCreditOutcome>
 }
 
 export type EngineDefinition<Entry extends EngineHistoryEntry = EngineHistoryEntry> = Definition<Entry, ChatEvents, EngineSession>

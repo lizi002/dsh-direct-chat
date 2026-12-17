@@ -3,8 +3,7 @@ import type { EngineEmit, EngineEvents } from '../engines/types.mjs'
 type Emit = EngineEmit<'agent'>
 type Agent = EngineEvents['agent']
 
-function agentUpdates(emit: Emit, defaultName: string) {
-  const agents = new Map<string, Agent>()
+function agentUpdates(emit: Emit, defaultName: string, agents = new Map<string, Agent>()) {
   return (id: unknown, status?: string, name?: string, detail?: unknown) => {
     if (typeof id !== 'string' || !id || !status) return
     const previous = agents.get(id)
@@ -17,6 +16,7 @@ function agentUpdates(emit: Emit, defaultName: string) {
   }
 }
 
+const settled = new Set(['completed', 'failed', 'interrupted'])
 const codexStatuses = new Map(Object.entries({
   pendingInit: 'queued', running: 'running', interrupted: 'interrupted', completed: 'completed',
   errored: 'failed', shutdown: 'interrupted', notFound: 'failed',
@@ -24,11 +24,13 @@ const codexStatuses = new Map(Object.entries({
 const activities = new Map(Object.entries({ started: 'running', completed: 'completed', interrupted: 'interrupted' }))
 type CodexItem = {
   type?: string; agentThreadId?: string; kind?: string; agentPath?: string
+  tool?: string; status?: string
   agentsStates?: Record<string, { status?: string; message?: unknown } | null>
 }
 
 export function codexAgentEvents(emit: Emit, remember: (id: string | undefined) => void) {
-  const report = agentUpdates(emit, 'Codex agent')
+  const agents = new Map<string, Agent>()
+  const report = agentUpdates(emit, 'Codex agent', agents)
   const active = new Map<string, string>()
   function onItem(item?: CodexItem) {
     if (item?.type === 'subAgentActivity') {
@@ -37,9 +39,22 @@ export function codexAgentEvents(emit: Emit, remember: (id: string | undefined) 
       return true
     }
     if (item?.type !== 'collabAgentToolCall') return false
+    const closing = item.tool === 'closeAgent'
+    if (closing && item.status !== 'completed') return true
     for (const [id, state] of Object.entries(item.agentsStates ?? {})) {
       remember(id)
-      report(id, codexStatuses.get(state?.status ?? ''), undefined, state?.message)
+      const status = codexStatuses.get(state?.status ?? '')
+      // closeAgent reports the pre-close state, sometimes after the child's final turn event.
+      if (closing && status) {
+        active.delete(id)
+        const previous = agents.get(id)?.status
+        if (previous && settled.has(previous) && previous !== status) continue
+        if (status === 'running' || status === 'queued') {
+          report(id, 'interrupted')
+          continue
+        }
+      }
+      report(id, status, undefined, state?.message)
     }
     return true
   }
@@ -64,7 +79,6 @@ const claudeStatuses = new Map(Object.entries({
   failed: 'failed', killed: 'interrupted', stopped: 'interrupted',
 }))
 const agentTools = new Set(['Agent', 'Task'])
-const settled = new Set(['completed', 'failed', 'interrupted'])
 interface Task { id: string; runId?: string; name?: string; status?: string; detail?: string }
 type Report = { warning?: string; text?: string }
 interface TaskEvent {

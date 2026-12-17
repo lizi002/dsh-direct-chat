@@ -7,7 +7,7 @@ import type { EngineOption } from '../engines/types.d.mts'
 import {
   codexCapabilities, codexCommandList, codexImageTypes, codexModes, codexOptions, codexPermissionMode,
   defaultCodexModel, inspectCodexModels, inspectCodexThread, readCodexAccountUsage, readCodexGoals, readCodexModels, readCodexSkills,
-  renameCodexThread, setCodexArchived,
+  consumeCodexResetCredit, renameCodexThread, setCodexArchived,
 } from '../server/codex-catalog.mts'
 
 test('paginates models and publishes native or DSH options with a selected effort', async () => {
@@ -98,7 +98,19 @@ lines.on('line', line => {
   if (method === 'skills/list') return fail()
   if (method === 'account/rateLimits/read') {
     if (variant === 'unavailable') return fail()
+    if (variant === 'credits' || variant === 'summary') return send({accountId:'fixture-account',
+      rateLimitResetCredits:{availableCount:2,credits:variant === 'summary' ? null : [
+        {id:'fixture-card',status:'available',resetType:'codexRateLimits',expiresAt:4000000000,title:'Fixture'},
+        {id:'old',status:'available',resetType:'codexRateLimits',expiresAt:100},
+        {id:'used',status:'redeemed',resetType:'codexRateLimits'},
+        {id:'other',status:'available',resetType:'unknown'},
+      ]}})
     return send({ rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300 } } })
+  }
+  if (method === 'account/rateLimitResetCredit/consume') {
+    assert.equal(params.idempotencyKey,'attempt')
+    assert.equal(params.creditId,variant === 'summary' ? undefined : 'fixture-card')
+    return send({outcome:variant === 'summary' ? 'nothingToReset' : 'reset'})
   }
   if (method === 'thread/name/set') { assert.deepEqual(params, { threadId: 'fixture-thread', name: 'Fixture title' }); return send({}) }
   if (method === 'thread/archive' || method === 'thread/unarchive') {
@@ -128,6 +140,18 @@ lines.on('line', line => {
   assert.deepEqual(await setCodexArchived({ ...launch, archived: false }), { method: 'thread/unarchive' })
   assert.equal((await readCodexAccountUsage(launch)).limits[0].usedPercent, 12)
   assert.deepEqual(await readCodexAccountUsage({ ...launch, extraArgs: ['unavailable'] }), { status: 'unavailable', limits: [] })
+  const reset = {...launch, extraArgs:['credits'], accountKey:'fixture-account', availableCount:2, creditId:'fixture-card',
+    idempotencyKey:'attempt', assertCurrent:()=>{}}
+  const {resetCredits} = await readCodexAccountUsage(reset)
+  assert.equal(resetCredits?.availableCount,2)
+  assert.deepEqual(resetCredits?.credits?.map(row=>[row.id,row.expiresAt]),[['fixture-card',4000000000000]])
+  assert.equal(await consumeCodexResetCredit(reset),'reset')
+  const summary = {...reset,extraArgs:['summary'],creditId:undefined}
+  assert.equal(await consumeCodexResetCredit(summary),'nothingToReset')
+  for (const patch of [{accountKey:'someone-else'},{availableCount:1},{creditId:'used'},{creditId:undefined},{extraArgs:['summary']}]) {
+    await assert.rejects(consumeCodexResetCredit({...reset,...patch}),{status:409})
+  }
+  await assert.rejects(consumeCodexResetCredit({...reset,assertCurrent(){throw Error('switched')}}),/switched/)
   const reason = new Error('fixture abort')
   await assert.rejects(readCodexAccountUsage({ ...launch, signal: AbortSignal.abort(reason) }), reason)
 })

@@ -60,6 +60,7 @@ function mount(profiles: readonly EngineProfile[], engine: Partial<CatalogEngine
     ['react', react], ['react/jsx-runtime', { jsx, jsxs: jsx, Fragment: 'Fragment' }],
     ['@deepseek-ai/dsh-client-ui-primitives', new Proxy({}, { get: (_, tag) => tag })],
     ['./EngineHero.tsx', { EngineLogo: 'EngineLogo' }], ['./chat-api.mts', api],
+    ['./status-report.tsx', { ProfileUsagePanel: 'ProfileUsagePanel', ProfileUsageSummary: 'ProfileUsageSummary', invalidateUsage() {} }],
     ['./connection-menu.mts', connectionMenu], ['./login-popup.mts', loginPopup],
     ['./login-terminal.mts', loginTerminal], ['./LoginTerminal.tsx', { LoginTerminal: 'LoginTerminal' }],
   ])

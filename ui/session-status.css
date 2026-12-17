@@ -298,6 +298,68 @@ button.dchat-stat-pill:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.dchat-quota-reset {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  overflow-wrap: anywhere;
+}
+
+.dchat-quota-reset-heading,
+.dchat-quota-reset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.dchat-quota-reset-account {
+  display: grid;
+  flex: 1 1 10ch;
+  min-width: 0;
+}
+
+.dchat-quota-reset-detail fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.dchat-quota-reset-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 32px;
+  padding-block: 6px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dchat-quota-reset-option + .dchat-quota-reset-option { border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.dchat-quota-reset-option > input { flex: none; margin: 3px 0 0; accent-color: var(--dsw-alias-state-business-primary); }
+.dchat-quota-reset-option > span { display: grid; min-width: 0; }
+.dchat-quota-reset-detail p { margin: 6px 0; }
+.dchat-quota-reset-actions { justify-content: flex-end; }
+.dchat-quota-reset .dchat-quota-status { margin: 0; }
+
+.dchat-quota-usage-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  max-width: 100%;
+  margin-top: 6px;
+  color: var(--dsw-alias-state-business-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.dchat-quota-usage-link svg { flex: none; }
+
 .dchat-session-footer {
   display: flex;
   flex-wrap: nowrap;

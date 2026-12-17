@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
 import { IconRefreshOutlineRegular, IconUsersOutlineRegular, Toast, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
-import { ExternalSessionRow, SessionDelete, SessionRename, WorkspaceArchive } from './SidebarActions.tsx'
-import { archiveWorkspace, deleteSession, sessionAction } from './chat-api.mts'
+import { ExternalSessionRow, SessionRename, WorkspaceArchive } from './SidebarActions.tsx'
+import { SessionDelete } from './ActionConfirmModal.tsx'
+import { archiveWorkspace, sessionAction } from './chat-api.mts'
 import { engineLabel } from './engine-catalog.mts'
 import { EngineLogo } from './EngineHero.tsx'
 import { hideNativeDraft, mergeSidebarRows, normalizeCwdKey, preserveSessionGroupOrder, projectSidebarGroups, sidebarAgentRows, sidebarRowsForCwd, paintSidebarGroup, paintNativeRows, directWorkspaceStates, sessionGroupCandidates, sessionGroupsByCwd, sidebarRowVisible, type createSidebarHistory, type DirectNode } from './sidebar-history.mts'
@@ -84,14 +85,6 @@ export function useSidebarProjection({ history, statusStore, nativeFailures, nat
   const updateSession: SessionMutation = async (row, action, data) => {
     await sessionAction(row.id, action, data)
     await history.refresh()
-  }
-  const removeSession = async (row: SessionSummary) => {
-    const { deletedIds } = await deleteSession(row.id)
-    const removed = new Set(deletedIds)
-    history.remove(removed)
-    navigation.forget(removed, row)
-    void history.refresh()
-    report(t('sidebar.deleted'), true)
   }
   const directDraft = active && !target.id && target.engine && target.cwd
     && (agent === 'all' || agent === 'engine:' + target.engine)
@@ -224,9 +217,9 @@ export function useSidebarProjection({ history, statusStore, nativeFailures, nat
       }} />}
     {renameTarget && <SessionRename key={renameTarget.id} row={renameTarget}
       save={title => updateSession(renameTarget, 'rename', renameTarget.renameMode === 'local' ? { title, mode:'local' } : { title })} close={() => setRenameTarget(null)} t={t} />}
-    {deleteTarget && <SessionDelete key={deleteTarget.id}
+    {deleteTarget && <SessionDelete key={deleteTarget.id} row={deleteTarget} history={history} navigation={navigation}
       name={deleteTarget.title || engineLabel(engines, deleteTarget.engine)}
-      remove={() => removeSession(deleteTarget)} close={() => setDeleteTarget(null)} t={t} />}
+      onDeleted={() => report(t('sidebar.deleted'), true)} close={() => setDeleteTarget(null)} t={t} />}
     {archiveTarget && <WorkspaceArchive key={archiveTarget.cwd}
       name={archiveTarget.name} count={archiveTarget.count}
       hasLocalArchive={sidebarRowsForCwd(byCwd, archiveTarget.cwd).some(row => !row.archived && row.archiveMode === 'local')}

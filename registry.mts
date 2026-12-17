@@ -18,7 +18,7 @@ import { builtInDshClient, protocolWire, type DshClient } from './server/dsh-nat
 
 // Internal CLI launches can explicitly unset inherited variables. Do not remove
 // undefined entries: the spawned process would inherit those credentials again.
-type Operation = 'start' | 'fork' | 'deleteSession' | 'rename' | 'setArchived' | 'accountUsage'
+type Operation = 'start' | 'fork' | 'deleteSession' | 'rename' | 'setArchived' | 'accountUsage' | 'consumeResetCredit'
 type OperationInput<K extends Operation> = Omit<Parameters<NonNullable<EngineDefinition[K]>>[0], 'env' | 'emit'> &
   { env?: NodeJS.ProcessEnv } & (K extends 'start' | 'fork' ? { emit: EngineEmit; historyDirectory?: string } : object) &
   (K extends 'fork' ? { sourceRecipe?: unknown } : object)
@@ -66,7 +66,7 @@ function validate(input: unknown): RuntimeEngine {
     throw new Error('A direct-chat engine requires an id, label and start function')
   }
   const entry: Record<string, unknown> = { ...definition, id, label: label.trim() }
-  for (const key of ['start', 'fork', 'setArchived', 'supportsDelete', 'deleteSession', 'rename', 'accountUsage',
+  for (const key of ['start', 'fork', 'setArchived', 'supportsDelete', 'deleteSession', 'rename', 'accountUsage', 'consumeResetCredit',
     'excludesSubscriptionQuota', 'readableRoots', 'resolvePrompt', 'inspectModels', 'terminalResumeArgs', 'dshLaunchOptions', 'cliInfo',
     'checkUpdate', 'updateCli', 'authStatus', 'logoutCli', 'configProfiles']) {
     const method = key === 'start' ? start : definition[key]
@@ -81,6 +81,13 @@ function validate(input: unknown): RuntimeEngine {
     if (value === undefined) continue
     if (typeof value !== 'boolean') throw new Error(`Direct-chat engine ${key} must be a boolean`)
     entry[key] = value
+  }
+  if (definition.resetUrl !== undefined) {
+    const url = typeof definition.resetUrl === 'string' ? URL.parse(definition.resetUrl) : null
+    if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+      throw new Error('Direct-chat engine resetUrl must be a static HTTPS page')
+    }
+    entry.resetUrl = url.href
   }
   if (definition.forkCapability !== undefined) {
     if (definition.forkCapability !== 'negotiated') throw new Error('Direct-chat engine forkCapability must be negotiated')

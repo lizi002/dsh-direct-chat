@@ -211,7 +211,7 @@ export function SessionConfigSettings({ active = true, engineSource, t }: Props)
         <Button variant="outline" data-modal-autofocus disabled={busy} onClick={dismissDelete}>{t('cancel')}</Button>
         <Button variant="outline" className="dchat-sidebar-delete-action" disabled={busy}
           onClick={() => void mutate({ action: 'delete', id: pendingDelete.id })}>
-          {t(busy ? 'archiveSettings.deleting' : 'archiveSettings.confirmDelete')}
+          {t(busy ? 'sessionConfigs.deleting' : 'sessionConfigs.confirmDelete')}
         </Button>
       </div>}>
       {feedback}

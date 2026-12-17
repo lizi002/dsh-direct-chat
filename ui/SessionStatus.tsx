@@ -9,6 +9,7 @@ import { formatCacheHitPercent, formatExactTokens, formatTokens } from '@deepsee
 import pillStyles from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/StatsPills.module.css'
 import dialogStyles from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/stat-dialog.module.css'
 import { AccountReport, useAccountReport, useContextReport } from './status-report.tsx'
+import { usageEndpoint } from './account-report.mts'
 import { contextPercent, modelAccountWindows, sessionStatus, transcriptCounts, turnTokenUsage } from './session-status.mts'
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
 
@@ -70,7 +71,8 @@ export function SessionStatus({ sessionId, engine, profileId, engineReady, engin
   const isCompact = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   const [open, setOpen] = useState<Stat | null>(null)
   const contextReport = useContextReport(sessionId, open === 'context' || open === 'summary')
-  const account = useAccountReport(sessionId, engine, profileId, open === 'account' || open === 'summary' ? 'open' : engineReady ? 'live' : 'cached')
+  const account = useAccountReport(sessionId && usageEndpoint({sessionId}), engine, profileId,
+    open === 'account' || open === 'summary' ? 'open' : engineReady ? 'live' : 'cached')
   const accountWindows = modelAccountWindows(engine, model, modelName, account.report?.limits)
   const accountRemaining = accountWindows.reduce<number | undefined>((min, row) => (min === undefined || row.remaining < min ? row.remaining : min), undefined)
   const isBalance = account.report?.kind === 'balance'
@@ -386,6 +388,18 @@ export const sessionStatusCopy = {
     'status.accountSummary':'{value}%',
     'status.accountObserved':'Checked {time}', 'status.accountRefresh':'Refresh', 'status.accountRefreshing':'Refreshing…',
     'status.accountShowingOld':'Refresh failed. Showing the last reading.',
+    'status.accountOfficialUsage': 'Open official usage page',
+    'status.resetAccount': 'Account: {account}', 'status.resetAvailable': '{count} reset credits available',
+    'status.resetUse': 'Use reset credit', 'status.resetCards': 'Reset credits', 'status.resetCard': 'Reset credit {number}',
+    'status.resetAutomatic': 'One credit selected by the server', 'status.resetExpires': 'Expires {time}',
+    'status.resetConfirmHint': 'One reset credit will be used for this account.',
+    'status.resetConfirm': 'Confirm use', 'status.resetSubmitting': 'Using reset credit…',
+    'status.resetResult.reset': 'Account usage was reset.',
+    'status.resetResult.nothingToReset': 'There is no usage to reset.',
+    'status.resetResult.noCredit': 'No reset credit is available for this account.',
+    'status.resetResult.alreadyRedeemed': 'This reset credit has already been used.',
+    'status.resetResult.changed': 'Usage or reset credit information changed. Check the latest reading and confirm again.',
+    'status.resetResult.uncertain': 'Could not confirm whether the credit was used. Check the latest usage and credits before trying again.',
     'status.accountReset':'Resets {time}','status.contextUnavailable':'No context reading yet.',
     'status.accountResetInMinutes': 'Resets in {minutes}m ({time})',
     'status.accountResetInHours': 'Resets in {hours}h {minutes}m ({time})',
@@ -440,6 +454,18 @@ export const sessionStatusCopy = {
     'status.accountSummary':'{value}%',
     'status.accountObserved':'采集于 {time}', 'status.accountRefresh':'刷新', 'status.accountRefreshing':'刷新中…',
     'status.accountShowingOld':'刷新失败，显示上次采集的数据。',
+    'status.accountOfficialUsage': '前往官方用量页',
+    'status.resetAccount': '账号：{account}', 'status.resetAvailable': '{count} 张可用重置卡',
+    'status.resetUse': '使用重置卡', 'status.resetCards': '重置卡', 'status.resetCard': '重置卡 {number}',
+    'status.resetAutomatic': '由服务端选择一张可用重置卡', 'status.resetExpires': '到期时间：{time}',
+    'status.resetConfirmHint': '将为此账号消耗 1 张重置卡。',
+    'status.resetConfirm': '确认使用', 'status.resetSubmitting': '正在使用重置卡…',
+    'status.resetResult.reset': '已重置账号用量。',
+    'status.resetResult.nothingToReset': '没有需要重置的用量。',
+    'status.resetResult.noCredit': '此账号没有可用的重置卡。',
+    'status.resetResult.alreadyRedeemed': '这张重置卡已被使用。',
+    'status.resetResult.changed': '用量或重置卡信息已变化，请核对最新信息后重新确认。',
+    'status.resetResult.uncertain': '无法确认重置卡是否已使用。请先核对最新用量和重置卡，再决定是否重试。',
     'status.accountResetInMinutes': '{minutes} 分钟后重置 ({time})',
     'status.accountResetInHours': '{hours} 小时 {minutes} 分后重置 ({time})',
     'status.accountResetInDays': '{days} 天 {hours} 小时后重置 ({time})',

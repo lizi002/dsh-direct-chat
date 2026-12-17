@@ -1,4 +1,5 @@
 import { metricCount } from './persisted-metrics.mjs'
+import type { ResetCredits } from '../engines/types.mjs'
 
 const fields = (value: unknown) =>
   value !== null && (typeof value === 'object' || typeof value === 'function')
@@ -16,6 +17,32 @@ function datasetReset(seconds: unknown): number | undefined {
   if (typeof seconds !== 'number') return
   const time = seconds * 1000
   return Number.isSafeInteger(time) && time > 0 ? time : undefined
+}
+
+function codexResetCredits(data: ReturnType<typeof fields>): ResetCredits | undefined {
+  const summary = fields(data?.rateLimitResetCredits)
+  const count = summary?.availableCount
+  if (!summary || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return
+  const result: ResetCredits = { availableCount: count }
+  const account = data?.accountId
+  if (typeof account === 'string' && account.trim()) {
+    result.accountKey = account
+    if (account.length > 8) result.accountLabel = '...' + account.slice(-6)
+  }
+  // Only an explicit null allows provider selection. Empty or unrecognized
+  // details must never silently redeem a different credit.
+  if (summary.credits !== null) {
+    const rows: unknown[] = Array.isArray(summary.credits) ? summary.credits : []
+    result.credits = rows.flatMap(value => {
+      const row = fields(value)
+      if (row?.status !== 'available' || row.resetType !== 'codexRateLimits' || typeof row.id !== 'string' || !row.id.trim()) return []
+      const expiresAt = datasetReset(row.expiresAt)
+      if (row.expiresAt != null && (!expiresAt || expiresAt <= Date.now())) return []
+      return [{ id: row.id, expiresAt, title: typeof row.title === 'string' ? row.title : undefined,
+        description: typeof row.description === 'string' ? row.description : undefined }]
+    })
+  }
+  return result
 }
 
 export function codexRateLimits(reply?: unknown) {
@@ -39,8 +66,9 @@ export function codexRateLimits(reply?: unknown) {
       return [{ label: `${poolLabel} ${windowLabel}`, poolId, poolLabel, windowLabel, usedPercent, resetsAt }]
     })
   })
-  const status = limits.length ? 'available' : 'unavailable'
-  return { limits, status }
+  const resetCredits = codexResetCredits(data)
+  const status = limits.length || resetCredits ? 'available' : 'unavailable'
+  return { limits, status, ...(resetCredits && { resetCredits }) } as const
 }
 
 export function codexRequestContext<Model = string>(info?: unknown, model?: Model) {

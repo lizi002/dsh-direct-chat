@@ -4,6 +4,7 @@ import { withCodexServer } from "./cli-control.mjs";
 import { EFFORT, MODE, MODELS, cliDefaultMode, effortChoice, select } from "./cli-options.mjs";
 import { codexCommands } from "./codex-commands.mjs";
 import { codexRateLimits } from "./codex-usage.mjs";
+import { reject } from "./http.mjs";
 const planMode = { value: "plan", name: "Plan mode", description: "Plan changes without executing edits.", collaborationMode: "plan" };
 const codexModes = [
   {
@@ -70,6 +71,19 @@ async function readCodexAccountUsage({ cwd, signal, env, extraArgs }) {
     signal?.throwIfAborted();
     return codexRateLimits();
   }
+}
+function consumeCodexResetCredit({ cwd, signal, env, extraArgs, accountKey, availableCount, creditId, idempotencyKey, assertCurrent }) {
+  return withCodexServer({ cwd, signal, env, extraArgs, waitForExit: false }, async (wire) => {
+    const { resetCredits } = codexRateLimits(await wire.request("account/rateLimits/read", void 0, 5e3));
+    if (!resetCredits || !accountKey || resetCredits.accountKey !== accountKey || resetCredits.availableCount !== availableCount || !availableCount || (creditId === void 0 ? resetCredits.credits !== void 0 : !resetCredits.credits?.some((row) => row.id === creditId))) {
+      throw reject(409, "Account or reset credits changed");
+    }
+    assertCurrent();
+    const reply = await wire.request("account/rateLimitResetCredit/consume", { idempotencyKey, creditId }, 15e3);
+    const outcome = reply && typeof reply === "object" && "outcome" in reply ? reply.outcome : void 0;
+    if (outcome === "reset" || outcome === "noCredit" || outcome === "nothingToReset" || outcome === "alreadyRedeemed") return outcome;
+    throw new Error("Unrecognized reset outcome");
+  });
 }
 function arrayOrEmpty(value) {
   return Array.isArray(value) ? value : [];
@@ -219,6 +233,7 @@ export {
   codexModes,
   codexOptions,
   codexPermissionMode,
+  consumeCodexResetCredit,
   defaultCodexModel,
   inspectCodexModels,
   inspectCodexThread,

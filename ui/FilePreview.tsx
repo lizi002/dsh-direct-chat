@@ -8,7 +8,8 @@ import { PdfPreview, TextDocumentPreview } from './DocumentPreview.tsx'
 import { SpreadsheetPreview } from './SpreadsheetPreview.tsx'
 import { resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
 import { workspaceEntryTarget, type workspaceEntryMenu } from './workspace-entry-menu.mts'
-import { workspaceFileLocation, type createWorkspaceDiffController } from './workspace-diff-view.mts'
+import type { createWorkspaceDiffController } from './workspace-diff-view.mts'
+import type { TreeLocation } from './workspace-sidebar-storage.mts'
 import { listWorkspaceFiles, previewAttachment, previewFile } from './chat-api.mts'
 import { useDeveloperToolsEnabled, openExternalLink } from './host-integration.mts'
 import { fileTreeKey, readFileTreeLevel, readFileTreeState, saveFileTreeExpanded, saveFileTreeLevel, saveFileTreeScroll } from './file-tree-state.mts'
@@ -26,7 +27,6 @@ export type FilePreviewTarget = {
 }
 type Controller = Pick<ReturnType<typeof createWorkspaceDiffController>, 'openFile' | 'browseFiles'> & { closeIfOverlay?(): void }
 type FileRequest = Parameters<Controller['openFile']>[1]
-type Location = ReturnType<typeof workspaceFileLocation>
 type DirectoryLevel = NonNullable<ReturnType<typeof readFileTreeLevel>>
 type DirectoryResult = (DirectoryLevel & { error?: never }) | { error: 'files.denied' | 'files.missing' | 'files.failed' }
 type Entry = DirectoryLevel['entries'][number]
@@ -36,15 +36,15 @@ type EntryTarget = {
   value: Parameters<ReturnType<typeof workspaceEntryMenu>['resolve']>[0]
 }
 type WorkspaceFilesProps = {
-  target: FilePreviewTarget | null; selected: FileRequest | null; selectedPath?: string; location?: Location
+  target: FilePreviewTarget | null; selected: FileRequest | null; location?: TreeLocation | null
   controller: Controller; t: Translate
   getTriggerProps?(target: EntryTarget): React.DOMAttributes<HTMLElement> | undefined
   openIn?: OpenIn
   onDirectory?(path: string): boolean
 }
 type FileTree = {
-  id: string; revision: number; expanded: ReadonlySet<string>; location?: Location
-  visible: boolean; t: Translate; stateKey: string; current?: string
+  id: string; revision: number; expanded: ReadonlySet<string>; location?: TreeLocation | null
+  visible: boolean; t: Translate; stateKey: string
   trigger(entry: Entry): React.DOMAttributes<HTMLElement> | undefined
   open(path: string): void
   toggle(path: string): void
@@ -70,7 +70,7 @@ class PreviewErrorBoundary extends React.Component<BoundaryProps, { error: unkno
   }
 }
 
-export function WorkspaceFiles({ target, selected, selectedPath, location, controller, getTriggerProps, openIn, onDirectory, t }: WorkspaceFilesProps) {
+export function WorkspaceFiles({ target, selected, location, controller, getTriggerProps, openIn, onDirectory, t }: WorkspaceFilesProps) {
   const stateKey = fileTreeKey(target)
   const [revision, refresh] = useState(0)
   const [expanded, setExpanded] = useState(() => new Set(readFileTreeState(stateKey).expanded))
@@ -100,7 +100,6 @@ export function WorkspaceFiles({ target, selected, selectedPath, location, contr
   if (!id || !target.cwd) return <p className="dchat-preview-status" role="status">{t('files.noWorkspace')}</p>
   const files: FileTree = {
     id, revision, expanded, location, visible: !selected, t, stateKey,
-    current: selectedPath ? workspaceFileLocation(target.cwd, selectedPath)?.path : undefined,
     trigger(entry) {
       if (!openIn) return
       return getTriggerProps?.({ kind: workspaceEntryTarget, value: {
@@ -180,7 +179,7 @@ function WorkspaceDirectory({ files, path }: { files: FileTree; path: string }) 
         const normalized = entry.path.replaceAll('\\', '/')
         const open = entry.directory && expanded.has(normalized)
         const atLocation = normalized === files.location?.path
-        const current = !entry.directory && files.current && normalized === String(files.current).replaceAll('\\', '/')
+        const current = atLocation && !entry.directory
         const activate = () => entry.directory ? files.toggle(normalized) : files.open(entry.path)
         return <li key={entry.path} className="dchat-files-entry">
           <button type="button" className={current ? 'dchat-files-row dchat-files-row-current' : 'dchat-files-row'} title={entry.path}

@@ -22,8 +22,7 @@ import { createAdapterShutdown } from './server/adapter-shutdown.mjs'
 import { createSessionAgents } from './server/session-agents.mjs'
 import { createAccountUsageCache } from './server/account-usage-cache.mjs'
 import { normalizeContext } from './server/session-context.mjs'
-import { excludesSubscriptionQuota } from './server/subscription-quota.mjs'
-import { deepSeekBalanceCacheKey, queryDeepSeekBalance } from './server/deepseek-balance.mjs'
+import { createAccountUsage } from './server/account-usage.mjs'
 import { agyDataDirectory } from './server/agy-session-history.mjs'
 import { createAgyReviewArtifacts } from './server/agy-review-artifacts.mjs'
 import { createProfileStore, dshDefaults, savedTitleModel, type ProfileSettings } from './server/profile-store.mjs'
@@ -173,7 +172,9 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
   const deleting = new Map<string, string>()
   const shutdown = createAdapterShutdown()
   const deleted = new Map<string, string[]>()
-  let accountUsage = createAccountUsageCache()
+  const consumingCredits = new Set<string>()
+  const newUsageCache = () => createAccountUsageCache(Date.now, consumingCredits)
+  let accountUsage = newUsageCache()
   const configuringDshOnly = (s: LiveSession) => s.configuring === 'dsh' && !s.turn
   const activeSession = (s: LiveSession, includeDshConfiguration = true) =>
     Boolean(((includeDshConfiguration || !configuringDshOnly(s)) && (s.busy || s.opening)) ||
@@ -616,7 +617,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
     for (const client of statusClients.keys()) client.write(frame)
   }
   const { readProfiles, writeProfiles, engineProfiles, rememberDshOption } = createProfileStore(store, () => {
-    accountUsage = createAccountUsageCache()
+    accountUsage = newUsageCache()
   })
   const { allEngineProfileLists, prepareProfileHome, prepareProfileLinks, resolveProfileEnv } = createProfileDirectories(store, engineProfiles)
   let profilesReadable = true
@@ -635,7 +636,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
   })
   const isDshProfile = (engine: string, id: unknown) => dshProfileId(id) && supportsDsh(engine)
   const { sessionProfiles, customCliProfiles, remainingAccounts, nativeDefaultProfileId, sessionProfileId, agyHistoryProfileId,
-    profileModelProvider, sharesSessionHistory, accountLaunch } = createSessionProfiles({
+    profileModelProvider, sharesSessionHistory, accountLaunch, profileLaunch } = createSessionProfiles({
     store, engineProfiles, resolveProfileEnv, supportsDsh, dshProfiles: engine => dshGateway.profiles(engine),
     sharedHistoryEnv: engine => engines.get(engine)?.sharedHistoryEnv,
   })
@@ -779,7 +780,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       s.bindingChange && (s.bindingChange.profileId ?? sessionProfileId(s.record)) === id),
     async signedIn(provider, profileId, defaultAuth) {
       closeIdleAdapters(provider.id, profileId)
-      accountUsage = createAccountUsageCache()
+      accountUsage = newUsageCache()
       await inspectEngineAdmin(provider, { remote: false })
       if (defaultAuth) replaceDefaultAgyAuth(defaultAuth)
       broadcastEngineAccountSnapshots(provider.id)
@@ -2063,7 +2064,15 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
     requireWritable, activeSession, pendingDrafts,
     nativeHost: () => nativeHandoffHost(ctx),
   })
+  const usage = createAccountUsage({
+    signal: controller.signal, engineProfiles, sessionProfiles, profileLaunch, profileModelProvider,
+    cache: () => accountUsage,
+    canConsume: (engine, id) => engines.get(engine.id) === engine && activeLogin(engine.id)?.profileId !== id &&
+      !(engine.id === 'agy' && agySigningOut.has(id)),
+    balanceKey: () => resolveOfficialDeepSeekBalanceKey(ctx, 'deepseek-official'),
+  })
   const handleEngineHttp = createEngineHttp({
+    usage,
     store, signal: controller.signal, engines, sessions, agySigningOut, supportsDsh, dshGateway,
     engineAdmin, inspectEngineAdmin, updateEngineAdmin, activeLogin, handleLogin,
     readProfiles, writeProfiles, engineProfiles, resolveProfileEnv,
@@ -2072,7 +2081,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
     sessionProfileIdentity, sessionProfileName, listEngineProfilesWithStatus,
     namedConfigs, supportsNamedSource, profileConfigChoices, adapterInUse, closeIdleAdapters, requireClosed: shutdown.requireClosed,
     broadcastEngineAccountSnapshots,
-    invalidateAccountUsage() { accountUsage = createAccountUsageCache() },
+    invalidateAccountUsage() { accountUsage = newUsageCache() },
     saveSnapshot(s) { save(s); if (s.clients.size) broadcast(s, 'snapshot', snapshot(s)) },
   })
   function requireHistoryIdle(engineIds: readonly string[], afterClose: boolean) {
@@ -2341,7 +2350,8 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       requirePresent(id,s?.record)
       return sendQueuedImage(res,s,url.searchParams.get('item'),url.searchParams.get('index'))
     }
-    if(action==='usage' && req.method==='GET') {
+    if ((action==='usage' && req.method==='GET') || (action==='usage-reset' && req.method==='POST')) {
+      const reset = action === 'usage-reset' ? await body(req, 4096) : undefined
       const session = sessions.get(id)
       const indexed = session ? undefined : (await catalog.list()).get(id)
       const record = session?.record ?? (indexed && {...indexed,imported:true})
@@ -2350,50 +2360,15 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       const engine = engines.get(record.engine)
       if (!engine) throw reject(404,'Engine not configured')
       const profileId=sessionProfileId(record)
-      const requested=url.searchParams.get('profileId')
-      if (session?.bindingChange || (requested!==null && requested!==profileId)) throw reject(409,'The session account changed')
-      const launch=accountLaunch(record,engine,profileId)
-      const options = { cwd: record.cwd, signal: controller.signal, ...launch }
-      const cache=accountUsage
-      const cachedOnly = url.searchParams.get('cached') === '1'
-      const force = url.searchParams.get('refresh') === '1'
-      const requireSameAccount = () => {
-        requirePresent(id,record)
-        if (session?.bindingChange || sessionProfileId(record)!==profileId || accountUsage!==cache) throw reject(409,'The session account changed')
-      }
-      if (launch.dshProfile === 'dsh:deepseek-official') {
-        const readKey = () => resolveOfficialDeepSeekBalanceKey(ctx, 'deepseek-official')
-        const apiKey = await readKey()
-        requireSameAccount()
-        if (apiKey) {
-          const key = deepSeekBalanceCacheKey(apiKey)
-          const report = await cache(key, { kind: 'balance', cachedOnly, force,
-            query: () => queryDeepSeekBalance(apiKey, controller.signal) })
-          const current = await readKey()
-          requireSameAccount()
-          if (!current || deepSeekBalanceCacheKey(current) !== key) throw reject(409,'The session account changed')
-          return json(res,200,report)
-        }
-      }
-      if (launch.dshProfile || excludesSubscriptionQuota(engine, launch.modelProvider, launch.env)) {
-        return json(res,200,{status:'unavailable',reason:'noSubscriptionQuota',limits:[],observedAt:null,stale:false,refreshing:false,refreshFailed:false})
-      }
-      const report = await cache(JSON.stringify([record.engine,profileId]), {
-        cachedOnly,
-        force,
-        readLocal: engine.cachedAccountUsage?.bind(engine, options),
-        query: async () => {
-          const adapter=session?.adapter?.accountUsage && isDeepStrictEqual(session.adapterLaunch?.env,launch.env) &&
-            isDeepStrictEqual(session.adapterLaunch?.extraArgs,launch.extraArgs) ? session.adapter : undefined
-          if (adapter?.accountUsage) {
-            try { return await adapter.accountUsage(options) }
-            catch { /* A closed wire can be retried through the engine. */ }
-          }
-          return engine.accountUsage?.(options)
+      return json(res, 200, await usage.request(engine, url, reset, {
+        cwd: record.cwd, profileId, session,
+        launch: () => accountLaunch(record, engine, profileId),
+        check(mutating) {
+          requirePresent(id, record)
+          if (session?.bindingChange || sessionProfileId(record) !== profileId || record.engine !== engine.id ||
+              (mutating && sessions.get(id) !== session)) throw reject(409, 'The session account changed')
         },
-      })
-      requireSameAccount()
-      return json(res,200,report)
+      }))
     }
     if (action==='context' && req.method==='GET') {
       const session=sessions.get(id) ?? sessionForNativeAlias(id)

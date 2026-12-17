@@ -317,6 +317,20 @@ summary.dchat-profile-group-label:hover {
   min-width: 0;
 }
 
+.dchat-profile-usage {
+  padding: 6px 0;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.dchat-profile-readings {
+  display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 0 10px;
+}
+
 .dchat-profile-form {
   display: flex;
   flex-direction: column;

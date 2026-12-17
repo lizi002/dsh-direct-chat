@@ -8,6 +8,10 @@
   user-select: none;
 }
 
+body:has(#dchat-workspace-diff[data-sidebar-right-open]) .dchat-pet-root:not([data-positioned]) {
+  --dchat-pet-y: 96px;
+}
+
 .dchat-pet-root[data-size='md'] {
   --dchat-pet-fab-size: 48px;
 }

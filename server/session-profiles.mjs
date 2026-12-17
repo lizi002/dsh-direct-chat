@@ -100,16 +100,20 @@ function createSessionProfiles({ store, engineProfiles, resolveProfileEnv, suppo
     const profiles = engineProfiles(record.engine);
     const profile = sessionProfiles(provider, profiles).find((item) => item.id === profileId);
     if (!profile || isDshSource(profile)) throw reject(409, "The account bound to this session is unavailable");
-    const { env: overrides, baseUrl } = profileSettings(profile, profiles.overrides);
-    const baseEnv = profile.kind === "isolated" ? resolveProfileEnv(record.engine, profileId, profile) : void 0;
-    const env = { ...overrides, ...baseEnv };
     const modelProvider = profile.modelProvider || (switching ? hasSessionHistory(record) ? profileModelProvider(provider, profile, profiles.overrides) : void 0 : record.modelProvider);
-    const extraArgs = record.engine === "codex" ? [
+    return profileLaunch(provider.id, profile, profiles.overrides, modelProvider);
+  }
+  function profileLaunch(engine, profile, settings, modelProvider) {
+    const profileId = profile.id;
+    const { env: overrides, baseUrl } = profileSettings(profile, settings);
+    const baseEnv = profile.kind === "isolated" ? resolveProfileEnv(engine, profileId, profile) : void 0;
+    const env = { ...overrides, ...baseEnv };
+    const extraArgs = engine === "codex" ? [
       ...profileId.startsWith("config:") ? ["-c", `profile=${profileId.slice("config:".length)}`] : profileId.startsWith("provider:") ? ["-c", `model_provider=${modelProvider}`] : [],
       ...baseUrl && modelProvider ? ["-c", `model_providers.${modelProvider}.base_url=${JSON.stringify(baseUrl)}`] : []
     ] : [];
-    const geminiDirectory = record.engine === "agy" && profile.kind === "isolated" ? join(store, "profiles", "agy", profileId, ".gemini") : void 0;
-    const isolatedProfile = profile.kind === "isolated" && ["agy", "codex", "claude"].includes(record.engine) ? { engine: record.engine, profileId } : void 0;
+    const geminiDirectory = engine === "agy" && profile.kind === "isolated" ? join(store, "profiles", "agy", profileId, ".gemini") : void 0;
+    const isolatedProfile = profile.kind === "isolated" && ["agy", "codex", "claude"].includes(engine) ? { engine, profileId } : void 0;
     return {
       ...Object.keys(env).length ? { env } : {},
       ...geminiDirectory ? { geminiDirectory } : {},
@@ -127,7 +131,8 @@ function createSessionProfiles({ store, engineProfiles, resolveProfileEnv, suppo
     agyHistoryProfileId,
     profileModelProvider,
     sharesSessionHistory,
-    accountLaunch
+    accountLaunch,
+    profileLaunch
   };
 }
 export {
