@@ -4,10 +4,13 @@
 
 | Direct Chat | 适配 DSH（精确版本） | 发布状态 | 验证范围 |
 | --- | --- | --- | --- |
+| `0.2.0-pre.4` | `0.3.0-rc.3` | 本地预览包，未发布 | [Windows 试装](windows-preview.zh-CN.md)待验，其他平台待验 |
 | `0.2.0-pre.3` | `0.3.0-rc.3` | 本地预览包，未发布 | Linux Web；[Windows Web 隔离试装](windows-preview.zh-CN.md)（模拟 CLI）；Windows 真实 CLI、macOS、桌面版待验 |
 | `0.2.0-pre.2` | `0.2.2-rc.5` | 本地预览包 | Linux Web 试装；Windows、macOS 待验 |
 | `0.2.0-pre.1` | `0.2.2-rc.5` | 本地预览包 | Linux Web 试装；Windows、macOS 待验 |
 | `0.1.0` | 未记录 | 历史开发版本 | 不追认兼容范围 |
+
+`pre.4` 修复 Windows 手动合并历史时长备份路径导致的 SQLite 快照失败，以及 AGY 子代理快速完成后正文未推送到已打开页面的问题。
 
 `pre.3` 更新宿主鉴权、原生会话读取与发送、侧栏、后台任务、只读差异和终端/文档预览。仍使用 DSH `0.2.2-rc.5` 时请保留 `pre.2`，不要豁免版本检查。
 

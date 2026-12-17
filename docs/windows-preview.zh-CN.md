@@ -1,8 +1,8 @@
 # Windows 试装 Direct Chat
 
-本次只测 **Direct Chat `0.2.0-pre.3` + DSH `0.3.0-rc.3`** 的 Web 配置。见[逐版兼容表](compatibility.zh-CN.md)。不要用 WSL 代替 Windows 原生测试，也不要把 Web 试装当成桌面版安装。
+本次只测 **Direct Chat `0.2.0-pre.4` + DSH `0.3.0-rc.3`** 的 Web 配置。见[逐版兼容表](compatibility.zh-CN.md)。不要用 WSL 代替 Windows 原生测试，也不要把 Web 试装当成桌面版安装。
 
-2026-12-17 已在 Windows 原生环境使用模拟 CLI 和合成历史完成隔离 Web 试装。真实 CLI 和桌面端仍待验。原 `pre.3` 预览包手动合并历史时，过长的备份路径可能导致 SQLite 无法创建快照。源码已修复，原安装包仍受影响。遇到此类错误请保留源库和备份，先检查哪些条目已经合并，再决定如何重试。
+`pre.4` 修复了手动合并历史时 Windows 长备份路径导致的 SQLite 快照失败，以及 AGY 子代理快速结束时的正文刷新问题。若 `pre.3` 曾提示合并失败，请保留源库和备份，先检查哪些条目已经合并，再决定如何重试。
 
 ## 先隔离数据
 
@@ -21,7 +21,7 @@
 在 `.tgz` 所在目录打开**新的 PowerShell 窗口**，先核对哈希与分发方提供的 SHA-256。需要可执行的 `dsh`、`pnpm` 和至少一个引擎。找不到命令时先用 `Get-Command dsh,pnpm,codex,claude,agy -All` 检查实际路径，只需安装要测的引擎。
 
 ```powershell
-$pkg = (Resolve-Path -LiteralPath '.\dsh-direct-chat-0.2.0-pre.3.tgz' -ErrorAction Stop).Path
+$pkg = (Resolve-Path -LiteralPath '.\dsh-direct-chat-0.2.0-pre.4.tgz' -ErrorAction Stop).Path
 Get-FileHash -Algorithm SHA256 -LiteralPath $pkg
 ```
 
@@ -35,7 +35,7 @@ dsh plugin --profile web add $pkg
 if ($LASTEXITCODE -ne 0) { throw 'Plugin installation failed' }
 $file = Join-Path $env:DSH_HOME 'profiles\web\node_modules\dsh-direct-chat\package.json'
 $plugin = Get-Content -Raw -LiteralPath $file -ErrorAction Stop | ConvertFrom-Json
-if ($plugin.version -ne '0.2.0-pre.3' -or $plugin.engines.dsh -ne '0.3.0-rc.3') { throw 'Unexpected package' }
+if ($plugin.version -ne '0.2.0-pre.4' -or $plugin.engines.dsh -ne '0.3.0-rc.3') { throw 'Unexpected package' }
 dsh web --host 127.0.0.1 --port 0
 ```
 
