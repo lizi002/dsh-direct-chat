@@ -52,10 +52,16 @@ export function openNativeDatabase(file: string) {
   return existsSync(file) ? new DatabaseSync(file, { readOnly: true }) : undefined
 }
 
-export async function* transcriptLines(path: string, start = 0, observe?: (chunk: Buffer) => void): AsyncGenerator<Row> {
-  const source = createReadStream(path, { start, highWaterMark: 128 * 1024 })
+export async function* transcriptLines(path: string, start = 0, observe?: (chunk: Buffer) => void, end?: number): AsyncGenerator<Row> {
+  const compressed = path.endsWith('.zst')
+  if (!compressed && end !== undefined && end <= start) return
+  const source = createReadStream(path, {
+    start,
+    ...(!compressed && end !== undefined ? { end: end - 1 } : {}),
+    highWaterMark: 128 * 1024,
+  })
   if (observe) source.on('data', chunk => observe(typeof chunk === 'string' ? Buffer.from(chunk) : chunk))
-  const input = path.endsWith('.zst') ? source.pipe(createZstdDecompress()) : source
+  const input = compressed ? source.pipe(createZstdDecompress()) : source
   if (input !== source) source.on('error', error => input.destroy(error))
   try {
     for await (const line of jsonLines(input)) {

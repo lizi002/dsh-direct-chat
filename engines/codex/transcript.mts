@@ -1,6 +1,8 @@
+import { lstatSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import type { EngineEvents } from '../types.mjs'
 import { codexUsageSnapshot, recordCodexTurnUsage, zeroCodexUsage, turnUsage, type CodexTurnCounter } from '../common/turn-usage.mjs'
-import { messageClock, messageText, transcriptLines } from '../../server/native-history.mjs'
+import { messageClock, messageText, nativeUuid, openNativeDatabase, transcriptFiles, transcriptLines } from '../../server/native-history.mjs'
 import { codexCommandActivity, codexCommandResult, codexExecution, codexFileActivity, codexPatchActivity,
   codexWebSearchLabel, codexWebSearchTitle } from '../../server/codex-tool-activity.mjs'
 import { appendExecutionText, completeExecution } from '../../server/command-execution.mjs'
@@ -116,8 +118,93 @@ function isCompactionSummary(last: SourcedMessage, payload: Row) {
     })
 }
 
+const MAX_PAGINATED_DEPTH = 32
+
+function codexRootForFile(file: string): string | undefined {
+  let dir = dirname(file)
+  for (let i = 0; i < 6; i++) {
+    const name = basename(dir)
+    const parent = dirname(dir)
+    if (name === 'sessions' || name === 'archived_sessions') return parent
+    if (parent === dir) break
+    dir = parent
+  }
+}
+
+function safeCodexRolloutPath(root: string, threadId: string, candidate: unknown): string | undefined {
+  if (typeof candidate !== 'string' || !isAbsolute(candidate) || candidate.includes('\0')) return
+  const [bucket, ...parts] = relative(root, candidate).split(sep)
+  const archived = bucket === 'archived_sessions'
+  if (archived ? parts.length !== 1 : bucket !== 'sessions' || parts.length > 4) return
+  const name = parts.pop()
+  if (!name?.endsWith(`-${threadId}.jsonl`) && !name?.endsWith(`-${threadId}.jsonl.zst`)) return
+  if (parts.some(part => !part || part === '.' || part === '..')) return
+  try {
+    if (!lstatSync(candidate).isFile()) return
+  } catch { return }
+  return candidate
+}
+
+function resolveCodexBaseFile(root: string, threadId: string): string | undefined {
+  let db: ReturnType<typeof openNativeDatabase>
+  try {
+    db = openNativeDatabase(join(root, 'state_5.sqlite'))
+    const row = db?.prepare('SELECT rollout_path FROM threads WHERE id=?').get(threadId) as { rollout_path?: unknown } | undefined
+    const indexed = safeCodexRolloutPath(root, threadId, row?.rollout_path)
+    if (indexed) return indexed
+  } catch {} finally { db?.close() }
+  const suffixes = [`-${threadId}.jsonl`, `-${threadId}.jsonl.zst`]
+  for (const [sub, depth] of [['sessions', 3], ['archived_sessions', 0]] as const) {
+    for (const candidate of transcriptFiles(join(root, sub), depth)) {
+      if (suffixes.some(suffix => candidate.endsWith(suffix))) return candidate
+    }
+  }
+}
+
+async function readFirstEntry(file: string): Promise<Row | undefined> {
+  for await (const row of transcriptLines(file)) return row
+}
+
+type PaginatedSegment = { file: string; endByteOffset?: number; endOrdinalExclusive?: number }
+
+async function codexPaginatedSegments(leafFile: string): Promise<PaginatedSegment[]> {
+  const root = codexRootForFile(leafFile)
+  const chain: PaginatedSegment[] = [{ file: leafFile }]
+  if (!root) return chain
+  const visited = new Set<string>([leafFile])
+  let currentFile = leafFile
+  for (let depth = 0; depth < MAX_PAGINATED_DEPTH; depth++) {
+    const first = await readFirstEntry(currentFile).catch(() => undefined)
+    const payload = first?.type === 'session_meta' ? record(first.payload) : undefined
+    if (payload?.history_mode !== 'paginated') break
+    const base = record(payload.history_base)
+    const threadId = typeof base?.thread_id === 'string' && nativeUuid.test(base.thread_id) ? base.thread_id : undefined
+    if (!threadId) break
+    const parentFile = resolveCodexBaseFile(root, threadId)
+    if (!parentFile || visited.has(parentFile)) break
+    visited.add(parentFile)
+    const endByteOffset = typeof base?.end_byte_offset === 'number' && Number.isSafeInteger(base.end_byte_offset) && base.end_byte_offset >= 0
+      ? base.end_byte_offset : undefined
+    const endOrdinalExclusive = typeof base?.end_ordinal_exclusive === 'number' && Number.isSafeInteger(base.end_ordinal_exclusive) && base.end_ordinal_exclusive >= 0
+      ? base.end_ordinal_exclusive : undefined
+    chain.push({ file: parentFile, endByteOffset, endOrdinalExclusive })
+    currentFile = parentFile
+  }
+  return chain.reverse()
+}
+
+async function* codexRolloutLines(file: string): AsyncGenerator<Row> {
+  const segments = await codexPaginatedSegments(file)
+  for (const segment of segments) {
+    for await (const row of transcriptLines(segment.file, 0, undefined, segment.endByteOffset)) {
+      if (segment.endOrdinalExclusive !== undefined && typeof row.ordinal === 'number' && row.ordinal >= segment.endOrdinalExclusive) break
+      yield row
+    }
+  }
+}
+
 export function messages({ file }: { file: string }): Promise<Message[]> {
-  return parseCodexTranscript(transcriptLines(file))
+  return parseCodexTranscript(codexRolloutLines(file))
 }
 
 export type CodexTotals = ReturnType<typeof codexUsageSnapshot>

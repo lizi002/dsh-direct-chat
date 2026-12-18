@@ -352,13 +352,27 @@ async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, appDataDi
       if (!options.currentModelAvailable(dshModel)) {
         throw Object.assign(new Error("Select an AGY model available to this account before sending a message"), { status: 409 });
       }
+      const emitSegmentUsage = (raw) => {
+        const {
+          inputTokens: uncachedInput,
+          outputTokens,
+          cachedReadTokens: cacheReadTokens,
+          cachedWriteTokens: cacheWriteTokens,
+          thoughtTokens: reasoningTokens
+        } = raw ?? {};
+        const inputTokens = totalInput(uncachedInput, cacheReadTokens ?? 0, cacheWriteTokens ?? 0);
+        const counts = Object.entries({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens }).filter(([, count]) => metricCount(count));
+        if (counts.length) emit("usage", Object.fromEntries(counts));
+        return turnUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens });
+      };
       turn.sent = true;
       let activeRpc = request("session/prompt", { sessionId, prompt: content }, 0);
       let result;
       for (; ; ) {
         result = await activeRpc;
         const next = activeSteering();
-        if (supportsTurnUsage && next && !turn.cancelled && result?.stopReason === "end_turn" && !result.usage) {
+        if (supportsTurnUsage && next && !turn.cancelled && result?.stopReason === "end_turn") {
+          if (result.usage) emitSegmentUsage(result.usage);
           steering = void 0;
           next.handedOff = true;
           clearTimeout(next.timer);
@@ -377,17 +391,7 @@ async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, appDataDi
         }
         break;
       }
-      const {
-        inputTokens: uncachedInput,
-        outputTokens,
-        cachedReadTokens: cacheReadTokens,
-        cachedWriteTokens: cacheWriteTokens,
-        thoughtTokens: reasoningTokens
-      } = result?.usage ?? {};
-      const inputTokens = totalInput(uncachedInput, cacheReadTokens ?? 0, cacheWriteTokens ?? 0);
-      const counts = Object.entries({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens }).filter(([, count]) => metricCount(count));
-      if (counts.length) emit("usage", Object.fromEntries(counts));
-      const footerUsage = turnUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens });
+      const footerUsage = emitSegmentUsage(result?.usage);
       if (result?.stopReason === "end_turn" && !turn.cancelled && footerUsage) emit("turn_usage", footerUsage);
       return result;
     } finally {

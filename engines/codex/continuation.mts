@@ -13,6 +13,13 @@ export async function readCodexContinuation(entry: { file: string; remoteId: str
   let started = false, fallback = false, complete = false
   async function* lines() {
     for await (const row of transcriptLines(file, resume?.bytes, source?.observe)) {
+      if (!resume && row.type === 'session_meta') {
+        const payload = row.payload as { history_mode?: unknown; history_base?: { thread_id?: unknown } } | undefined
+        if (payload?.history_mode === 'paginated' && typeof payload.history_base?.thread_id === 'string') {
+          fallback = true
+          return
+        }
+      }
       const event = row.type === 'event_msg' ? (row.payload as {type?: unknown} | undefined)?.type : undefined
       if (event === 'task_started' || event === 'turn_started') started = true
       if (resume && (event === 'thread_rolled_back' || row.type === 'session_meta' || row.type === 'message' ||

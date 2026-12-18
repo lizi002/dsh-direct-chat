@@ -140,3 +140,70 @@ test('preserves replay errors for malformed falsy IDs and null write_stdin argum
     name: 'TypeError', message: /reading 'chars'/,
   })
 })
+
+test('follows Codex paginated history_base rollout chains up to end_byte_offset', async t => {
+  const { mkdir } = await import('node:fs/promises')
+  const { dirname } = await import('node:path')
+  const root = await mkdtemp(join(tmpdir(), 'dchat-codex-paginated-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const sessionsDir = join(root, 'sessions', '2026', '12', '18')
+  await mkdir(sessionsDir, { recursive: true })
+  const idA = '01a25854-6196-71c1-9d3e-14e91a9f0030'
+  const idB = '01a2873e-b0c6-7440-8702-8e806ba1ce37'
+  const idC = '01a2873f-804d-7220-8b0d-bd6ccdbe905e'
+  const fileA = join(sessionsDir, `rollout-2026-12-18T10-00-00-${idA}.jsonl`)
+  const fileB = join(sessionsDir, `rollout-2026-12-18T11-00-00-${idB}.jsonl`)
+  const fileC = join(sessionsDir, `rollout-2026-12-18T12-00-00-${idC}.jsonl`)
+
+  const linesAIncluded = [
+    { ordinal: 0, type: 'session_meta', payload: { id: idA } },
+    { ordinal: 1, ...response('message', { role: 'user', content: [{ type: 'input_text', text: 'root q1' }] }) },
+    { ordinal: 2, ...response('message', { role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: 'root a1' }] }) },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n'
+  const linesAExcluded = [
+    { ordinal: 3, ...response('message', { role: 'user', content: [{ type: 'input_text', text: 'after fork on parent' }] }) },
+    { ordinal: 4, ...response('message', { role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: 'parent branch reply' }] }) },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n'
+  await writeFile(fileA, linesAIncluded + linesAExcluded)
+
+  const linesB = [
+    {
+      ordinal: 3,
+      type: 'session_meta',
+      payload: {
+        id: idB,
+        forked_from_id: idA,
+        history_mode: 'paginated',
+        history_base: { thread_id: idA, end_ordinal_exclusive: 3, end_byte_offset: Buffer.byteLength(linesAIncluded) },
+      },
+    },
+    { ordinal: 4, ...response('message', { role: 'user', content: [{ type: 'input_text', text: 'mid q2' }] }) },
+    { ordinal: 5, ...response('message', { role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: 'mid a2' }] }) },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n'
+  await writeFile(fileB, linesB)
+
+  const linesC = [
+    {
+      ordinal: 6,
+      type: 'session_meta',
+      payload: {
+        id: idC,
+        forked_from_id: idB,
+        history_mode: 'paginated',
+        history_base: { thread_id: idB, end_ordinal_exclusive: 6, end_byte_offset: Buffer.byteLength(linesB) },
+      },
+    },
+    { ordinal: 7, ...response('message', { role: 'user', content: [{ type: 'input_text', text: 'leaf q3' }] }) },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n'
+  await writeFile(fileC, linesC)
+
+  assert.equal(dirname(fileC), sessionsDir)
+  const rows = await messages({ file: fileC })
+  assert.deepEqual(rows.map(r => ({ role: r.role, text: r.text })), [
+    { role: 'user', text: 'root q1' },
+    { role: 'assistant', text: 'root a1' },
+    { role: 'user', text: 'mid q2' },
+    { role: 'assistant', text: 'mid a2' },
+    { role: 'user', text: 'leaf q3' },
+  ])
+})

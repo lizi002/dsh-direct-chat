@@ -102,10 +102,14 @@ createInterface({ input: createReadStream(null, { fd: 0 }) }).on('line', line =>
     case 'session/prompt':
       promptCount++;
       if (activePromptId !== undefined) {
-        // Real AGY 1.6 behavior: immediately end previous prompt RPC without usage, no user_message_chunk.
+        // Real AGY 1.6 behavior: immediately end previous prompt RPC (without usage before
+        // first model call, or WITH accumulated usage after >=1 model step) and no user_message_chunk.
         const prev = activePromptId;
         activePromptId = id;
-        send({ id: prev, result: { stopReason: 'end_turn' } });
+        const handoffResult = promptCount === 3
+          ? { stopReason: 'end_turn', usage: { inputTokens: 40, outputTokens: 10, cachedReadTokens: 5, cachedWriteTokens: 0, thoughtTokens: 2 } }
+          : { stopReason: 'end_turn' };
+        send({ id: prev, result: handoffResult });
         if (promptCount === 3) {
           setTimeout(() => {
             send({ id: 'perm-after-steer', method: 'session/request_permission', params: {

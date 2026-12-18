@@ -395,16 +395,27 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
       if (!options.currentModelAvailable(dshModel)) {
         throw Object.assign(new Error('Select an AGY model available to this account before sending a message'), { status: 409 });
       }
+      const emitSegmentUsage = (raw: TurnReply['usage']) => {
+        const { inputTokens: uncachedInput, outputTokens, cachedReadTokens: cacheReadTokens,
+          cachedWriteTokens: cacheWriteTokens, thoughtTokens: reasoningTokens } = raw ?? {};
+        // AGY reports cached input separately and includes thoughts in outputTokens.
+        const inputTokens = totalInput(uncachedInput, cacheReadTokens ?? 0, cacheWriteTokens ?? 0);
+        const counts = Object.entries({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens })
+          .filter(([, count]) => metricCount(count));
+        if (counts.length) emit('usage', Object.fromEntries(counts));
+        return turnUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens });
+      };
       turn.sent = true;
       let activeRpc = request('session/prompt', { sessionId, prompt: content }, 0);
       let result: TurnReply;
       for (;;) {
         result = await activeRpc;
         // AGY 1.6+ hands off turn ownership on follow-up session/prompt: the previous
-        // prompt RPC resolves immediately with stopReason: "end_turn" and no usage,
-        // while the follow-up RPC owns the remaining cascade and final turn usage.
+        // prompt RPC resolves immediately with stopReason: "end_turn" (with or without
+        // accumulated usage), while the follow-up RPC owns the remaining cascade.
         const next = activeSteering();
-        if (supportsTurnUsage && next && !turn.cancelled && result?.stopReason === 'end_turn' && !result.usage) {
+        if (supportsTurnUsage && next && !turn.cancelled && result?.stopReason === 'end_turn') {
+          if (result.usage) emitSegmentUsage(result.usage);
           steering = undefined;
           next.handedOff = true;
           clearTimeout(next.timer);
@@ -423,14 +434,7 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
         }
         break;
       }
-      const { inputTokens: uncachedInput, outputTokens, cachedReadTokens: cacheReadTokens,
-        cachedWriteTokens: cacheWriteTokens, thoughtTokens: reasoningTokens } = result?.usage ?? {};
-      // AGY reports cached input separately and includes thoughts in outputTokens.
-      const inputTokens = totalInput(uncachedInput, cacheReadTokens ?? 0, cacheWriteTokens ?? 0);
-      const counts = Object.entries({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens })
-        .filter(([, count]) => metricCount(count));
-      if (counts.length) emit('usage', Object.fromEntries(counts));
-      const footerUsage = turnUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens });
+      const footerUsage = emitSegmentUsage(result?.usage);
       if (result?.stopReason === 'end_turn' && !turn.cancelled && footerUsage) emit('turn_usage', footerUsage);
       return result;
     } finally {

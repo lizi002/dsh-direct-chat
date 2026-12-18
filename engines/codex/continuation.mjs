@@ -11,6 +11,13 @@ async function readCodexContinuation(entry, web, cursor) {
   let started = false, fallback = false, complete = false;
   async function* lines() {
     for await (const row of transcriptLines(file, resume?.bytes, source?.observe)) {
+      if (!resume && row.type === "session_meta") {
+        const payload = row.payload;
+        if (payload?.history_mode === "paginated" && typeof payload.history_base?.thread_id === "string") {
+          fallback = true;
+          return;
+        }
+      }
       const event = row.type === "event_msg" ? row.payload?.type : void 0;
       if (event === "task_started" || event === "turn_started") started = true;
       if (resume && (event === "thread_rolled_back" || row.type === "session_meta" || row.type === "message" || !started && event !== "thread_settings_applied")) {
