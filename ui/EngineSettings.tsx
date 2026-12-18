@@ -6,7 +6,11 @@ import {
 import { cancelEngineLogin, checkEngineUpdate, listEngineProfiles, logoutEngineCli, mutateEngineProfile, pollEngineLogin, readActiveEngineLogin, startEngineLogin, submitEngineLoginCode, updateEngineCli } from './chat-api.mts'
 import { EngineLogo } from './EngineHero.tsx'
 import { connectionGroup } from './connection-menu.mts'
-import type { CatalogEngine, createEngineCatalog, EngineManagementProfile, EngineProfileChange } from './engine-catalog.mts'
+import {
+  dismissExternalEngineNotice, engineFeatureItems, externalEngineNoticeBody,
+  getExternalNoticeDismissalsSnapshot, isExternalEngine, subscribeExternalNoticeDismissals,
+  type CatalogEngine, type createEngineCatalog, type EngineManagementProfile, type EngineProfileChange,
+} from './engine-catalog.mts'
 import { LoginTerminal } from './LoginTerminal.tsx'
 import { invalidateUsage, ProfileUsagePanel, ProfileUsageSummary } from './status-report.tsx'
 import { createLoginPopupController } from './login-popup.mts'
@@ -100,6 +104,11 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
   const [submittingCode, setSubmittingCode] = useState(false)
   const [cancellingLogin, setCancellingLogin] = useState(false)
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
+  const dismissedExternalNotices = useSyncExternalStore(
+    subscribeExternalNoticeDismissals,
+    getExternalNoticeDismissalsSnapshot,
+    getExternalNoticeDismissalsSnapshot,
+  )
   const loginBusy = Boolean(startingLoginId || loginJob)
 
   const dismissTerminal = (owner: TerminalAttempt, reportCancellation = false) => {
@@ -493,6 +502,10 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
         const isLoggingOut = loggingOutKey === `${eng.id}:${activeProfileId}`
         const isAgy = eng.id === 'agy'
         const isExpanded = Boolean(focusedEngine) || expandedId === eng.id
+        const external = isExternalEngine(eng)
+        const featureItems = engineFeatureItems(eng)
+        const adaptedCount = featureItems.filter(item => item.supported).length
+        const showExternalNotice = !focusedEngine && external && !dismissedExternalNotices.has(eng.id)
         const googleEmails = isAgy && isExpanded ? profiles.flatMap(item =>
           isOAuthProfile(item) && item.authenticated && item.account?.includes('@') ? [item.account.toLowerCase()] : []) : []
         const repeatedGoogleAccount = new Set(googleEmails).size < googleEmails.length
@@ -525,6 +538,10 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
               <span className="dchat-engine-identity">
                 <EngineLogo engine={eng.id} label={eng.label} icon={eng.meta?.icon} size={16} />
                 <span>{eng.label}</span>
+                {external && <Tag tone="neutral">{t('engineSettings.externalPlugin')}</Tag>}
+                {featureItems.length > 0 && !focusedEngine && (
+                  <Tag tone="neutral">{t('engineSettings.capabilitiesSummary', { supported: adaptedCount, total: featureItems.length })}</Tag>
+                )}
                 {s.version && <span className="dchat-engine-version">v{s.version}</span>}
                 {s.installed === false ? (
                   <span className="dchat-engine-status" data-tone="warn">
@@ -571,6 +588,21 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
             </div>}
           </div>
 
+          {showExternalNotice && <div className="dchat-engine-notice" role="status">
+            <div className="dchat-engine-notice-body">
+              <strong>{t('engineSettings.externalNoticeTitle', { engine: eng.label })}</strong>
+              <p>{externalEngineNoticeBody(eng, t)}</p>
+            </div>
+            <div className="dchat-engine-notice-actions">
+              {!isExpanded && <Button variant="outline" size="sm" onClick={() => void toggleProfiles(eng.id)}>
+                {t('engineSettings.externalNoticeInspect')}
+              </Button>}
+              <Button variant="ghost" size="sm" onClick={() => dismissExternalEngineNotice(eng.id)}>
+                {t('engineSettings.externalNoticeDismiss')}
+              </Button>
+            </div>
+          </div>}
+
           {s.installed === false && isExpanded && <div className="dchat-archive-error" role="status">
             {t('engine.cliMissing', { engine: eng.id })}
             {focusedEngine && eng.canCheckUpdate && <Button variant="outline" size="sm" disabled={isChecking || isUpdating}
@@ -602,6 +634,23 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
           </div>}
 
           {isExpanded && <div className={focusedEngine ? 'dchat-profile-panel dchat-profile-panel--flat' : 'dchat-profile-panel'}>
+            {featureItems.length > 0 && <div className="dchat-engine-capabilities">
+              <div className="dchat-engine-cap-header">
+                <span className="dchat-profile-group-label">{t('engineSettings.capabilitiesTitle')}</span>
+                <span className="dchat-archive-meta">{t('engineSettings.capabilitiesSummary', { supported: adaptedCount, total: featureItems.length })}</span>
+              </div>
+              <div className="dchat-engine-cap-list">
+                {featureItems.map(item => (
+                  <span key={item.id} className="dchat-engine-cap-item"
+                    data-supported={item.supported ? 'true' : item.pending ? 'pending' : 'false'}>
+                    <span className="dchat-engine-cap-state">
+                      {t(item.supported ? 'engineSettings.capabilitiesAdapted' : 'engineSettings.capabilitiesNotAdapted')}
+                    </span>
+                    <span>{t(item.labelKey)}</span>
+                  </span>
+                ))}
+              </div>
+            </div>}
             {eng.dshGrantable && <div className="dchat-profile-row">
               <div className="dchat-profile-main">
                 <div className="dchat-profile-info">

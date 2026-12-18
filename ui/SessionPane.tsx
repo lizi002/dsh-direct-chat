@@ -11,7 +11,11 @@ import bubbleLayout from './user-message.module.css'
 import inputLayout from '@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/InputBar.module.css'
 import conversationLayout from '@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationRoot.module.css'
 import { TodoPanel } from '@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/TodoPanel.tsx'
-import { dshDraftSelection, composerAccount, engineLabel, draftSessionConfig, draftSessionKey, liveSessionConfig, sessionConfigAvailability } from './engine-catalog.mts'
+import {
+  composerAccount, dismissExternalEngineNotice, draftSessionConfig, draftSessionKey, dshDraftSelection,
+  engineLabel, externalEngineNoticeBody, getExternalNoticeDismissalsSnapshot, isExternalEngine,
+  liveSessionConfig, sessionConfigAvailability, subscribeExternalNoticeDismissals,
+} from './engine-catalog.mts'
 import { configGroups, pendingSteerText, promptDelivery } from './composer-state.mts'
 import { createSession, getGitBranches, openEvents, sessionAction } from './chat-api.mts'
 import { applyEvent, applySessionConfigResponse, createReplyStream, permissionId, projectActivity } from './session-events.mts'
@@ -37,7 +41,7 @@ import { NativeConflictBanner } from './NativeSyncAction.tsx'
 import { DirectPlanReview } from './PlanReview.tsx'
 import { elicitationPlanReview, planReviewContent } from './plan-review.mts'
 import { AgyArtifactCards, AgyPendingReviewCard } from './AgyReview.tsx'
-import { buildAgyFeedbackText, buildAgyProceedText, pendingAgyReviewArtifacts, placeAgyReviewArtifacts } from './agy-review.mts'
+import { buildAgyFeedbackText, buildAgyProceedText, fallbackAgyReviewArtifacts, pendingAgyReviewArtifacts, placeAgyReviewArtifacts } from './agy-review.mts'
 import { SessionStatus } from './SessionStatus.tsx'
 import { SavedTranscriptActivity, TranscriptActivity, TurnProcessRow, WorkStepsHeader } from './TranscriptActivity.tsx'
 import { forkTranscriptReply, groupTranscriptTurns, hasTranscriptActivity, messageTimestamp, transcriptPolicy, turnActivitySummary, turnMessageActions, turnPresentation, turnReplyIndices, turnWithoutReply } from './transcript-policy.mts'
@@ -232,6 +236,11 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   })
   const [activeTurn, setActiveTurn] = useState<number | null>(null)
   const [expandedTools, setExpandedTools] = useState<{ id?: string | null; tools: Set<string> }>({ id: null, tools: new Set() })
+  const dismissedExternalNotices = useSyncExternalStore(
+    subscribeExternalNoticeDismissals,
+    getExternalNoticeDismissalsSnapshot,
+    getExternalNoticeDismissalsSnapshot,
+  )
   const [turnOverrides, setTurnOverrides] = useState(() => new Map<number, 'open' | 'closed'>())
   const transcriptPolicyState = useTranscriptPolicy(performanceSettings)
   useEffect(() => { setTurnOverrides(current => current.size ? new Map<number, 'open' | 'closed'>() : current) }, [id])
@@ -667,8 +676,9 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const sessionModel = configOptions.find(option => option.category === 'model')
   const model = sessionModel ?? draftModel
   const effort = configOptions.find(option => option.category === 'thought_level')
+  const speed = configOptions.find(option => option.category === 'speed' || option.id === 'service_tier')
   const titleModel = configOptions.find(option => option.id === 'dsh_title_model')
-  const otherOptions = configOptions.filter(option => option !== sessionModel && option !== effort && option !== titleModel)
+  const otherOptions = configOptions.filter(option => option !== sessionModel && option !== effort && option !== speed && option !== titleModel)
   const changeConfig = (id: string, value: string) => perform('configure', { id, value })
   const dshProvider = displayedAccount?.id?.startsWith('dsh:')
   const changeModel = async (optionId: string, value: string) => {
@@ -819,13 +829,10 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const historyIndexRef = useRef<number | 'bottom' | null>(null)
   useEffect(() => { historyIndexRef.current = null }, [id, target.key])
   const agyPlacement = useMemo(() => placeAgyReviewArtifacts(allMessages, agyArtifacts), [allMessages, agyArtifacts])
-  const agyFallbackArtifacts = useMemo(() => {
-    const hidden = []
-    for (const [messageIndex, items] of agyPlacement.byMessage.entries()) {
-      if (messageIndex < range.start) hidden.push(...items)
-    }
-    return [...hidden, ...agyPlacement.unplaced]
-  }, [agyPlacement, range.start])
+  const agyFallbackArtifacts = useMemo(
+    () => fallbackAgyReviewArtifacts(agyPlacement, range.start),
+    [agyPlacement, range.start],
+  )
   const hasElicitations = !readOnly && (session?.elicitations?.length ?? 0) > 0
   const agyPendingArtifacts = useMemo(() => pendingAgyReviewArtifacts(agyArtifacts, {
     busy,
@@ -1118,6 +1125,22 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
             />
           </div>}
         </div>
+        {draftEngineInfo && isExternalEngine(draftEngineInfo) && !dismissedExternalNotices.has(draftEngineInfo.id) && (
+          <div className="dchat-external-hero-notice" role="status">
+            <div className="dchat-external-hero-notice-text">
+              <strong>{t('engineSettings.externalNoticeTitle', { engine: draftEngineInfo.label })}</strong>
+              <span>{externalEngineNoticeBody(draftEngineInfo, t)}</span>
+            </div>
+            <div className="dchat-external-hero-notice-actions">
+              <Button variant="outline" size="sm" onClick={() => setAccountSettingsOpen(true)}>
+                {t('engineSettings.externalNoticeInspect')}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => dismissExternalEngineNotice(draftEngineInfo.id)}>
+                {t('engineSettings.externalNoticeDismiss')}
+              </Button>
+            </div>
+          </div>
+        )}
       </>}
       <div className="dchat-composer-notices">
       {needsEngine && engines.some(item => item.id === target.engine && item.status?.installed === false) && <p role="alert" className="dchat-error">
@@ -1397,9 +1420,9 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
               sessionId: id, engine: currentEngine, cwd: session?.cwd || cwd, busy, readOnly,
               insertText: text => setDraft(current => current + text),
             })}
-            {model || effort ? <ModelConfigMenu key={JSON.stringify([id,currentEngine,displayedAccount?.id,selectedConfigId])} titleModel={titleModel} engine={currentEngine} dshProvider={dshProvider}
+            {model || effort || speed ? <ModelConfigMenu key={JSON.stringify([id,currentEngine,displayedAccount?.id,selectedConfigId])} titleModel={titleModel} engine={currentEngine} dshProvider={dshProvider}
               refreshModels={id && capabilities.refreshModels ? force => sessionAction(id,'refresh-models',{force}) : undefined}
-              controls={controls} model={model} effort={effort} commands={teamCommands}
+              controls={controls} model={model} effort={effort} speed={speed} commands={teamCommands}
               chooseCommand={commandPicker.stageNative} change={changeModel} triggerRef={modelTriggerRef}
               disabled={configDisabled} t={t} /> :
               !readOnly && !connectionError && !draftConfigBlocked && (ready
@@ -1439,7 +1462,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
           disabled={blank ? Boolean(pending) || busy : configDisabled || readOnly}
           change={id => blank ? selectDraftProfile(engine, id) : perform('account', { profileId: id })}
           manage={() => setAccountSettingsOpen(true)} t={t} />}
-        <SessionStatus sessionId={id} engine={currentEngine ?? ''} profileId={session?.account?.id} engineCapabilities={currentCapabilities}
+        <SessionStatus sessionId={id} engine={currentEngine ?? ''} profileId={session?.account?.id} busy={busy} engineCapabilities={currentCapabilities}
           engineReady={session?.engineReady === true}
           messages={session?.messages} model={model?.currentValue}
           modelName={configGroups(model).flatMap(group => group.choices).find(choice => choice.value === model?.currentValue)?.name} effort={effort?.currentValue} agentCount={session?.agents?.length}

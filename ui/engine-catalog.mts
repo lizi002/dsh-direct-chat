@@ -28,15 +28,132 @@ export type EngineAdminStatus = {
   authenticated?: boolean; account?: string; authLabel?: string; error?: string; loginCommand?: string
   updating?: boolean; checkedAt?: number; busySessions?: number; lastOutput?: string
 }
+export type EngineFeatures = {
+  builtin: boolean
+  history: boolean
+  fork: boolean
+  steer: boolean
+  accountUsage: boolean
+  sessionConfig: boolean
+  dshProvider: boolean
+  dshGranted: boolean
+  isolation: boolean
+  summarize: boolean
+  terminalResume: boolean
+  cliManage: boolean
+  sideQuestion: boolean
+}
 export type CatalogEngine = {
   dshProtocol?: DshProtocol
   dshGrantable?: boolean
   dshGranted?: boolean
+  features?: EngineFeatures
   capabilities?: { commandDialogs?: readonly string[]; structuredUserReply?: boolean; cacheWriteOptional?: boolean; sideQuestion?: boolean }
   id: string; label: string; defaultProfileId?: string; profiles?: readonly EngineProfile[]
   meta?: { icon?: string; accentColor?: string }; status?: EngineAdminStatus
   canCheckUpdate?: boolean; canUpdate?: boolean; canLogin?: boolean; canLogout?: boolean; canMultiOAuth?: boolean
   loginMode?: 'terminal' | 'browser'
+}
+
+export type EngineFeatureItem = {
+  id: Exclude<keyof EngineFeatures, 'builtin' | 'dshGranted'>
+  labelKey: string
+  supported: boolean
+  pending?: boolean
+}
+
+const orderedEngineFeatureIds: readonly EngineFeatureItem['id'][] = [
+  'history', 'sessionConfig', 'dshProvider', 'accountUsage', 'fork',
+  'steer', 'isolation', 'terminalResume', 'summarize', 'cliManage', 'sideQuestion',
+]
+
+export function isExternalEngine(engine?: Pick<CatalogEngine, 'features'> | null) {
+  return engine?.features?.builtin === false
+}
+
+export function engineFeatureItems(engine: Pick<CatalogEngine, 'features' | 'dshGrantable' | 'dshGranted'>): EngineFeatureItem[] {
+  const features = engine.features
+  if (!features) return []
+  return orderedEngineFeatureIds.map(id => {
+    if (id === 'dshProvider') {
+      const granted = features.dshGranted || engine.dshGranted === true
+      const pending = features.dshProvider && !granted
+      return {
+        id,
+        labelKey: pending ? 'engineSettings.capability.dshProviderPending' : 'engineSettings.capability.dshProvider',
+        supported: features.dshProvider && granted,
+        ...(pending ? { pending: true } : {}),
+      }
+    }
+    return {
+      id,
+      labelKey: `engineSettings.capability.${id}`,
+      supported: features[id] === true,
+    }
+  })
+}
+
+export const EXTERNAL_ENGINE_NOTICE_KEY = 'dsh-direct-chat.external-engine-notice.v1'
+let dismissedExternalNotices: ReadonlySet<string> | null = null
+const externalNoticeListeners = new Set<() => void>()
+
+type NoticeStorage = { getItem(key: string): string | null; setItem(key: string, value: string): void }
+
+function noticeStorage(): NoticeStorage | undefined {
+  const win = (globalThis as { window?: { localStorage?: NoticeStorage } }).window
+  if (win?.localStorage) return win.localStorage
+  const desc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  return desc && 'value' in desc ? (desc.value as NoticeStorage | undefined) : undefined
+}
+
+function loadDismissedExternalNotices(): ReadonlySet<string> {
+  if (dismissedExternalNotices) return dismissedExternalNotices
+  try {
+    const raw = noticeStorage()?.getItem(EXTERNAL_ENGINE_NOTICE_KEY) ?? null
+    const parsed = raw ? JSON.parse(raw) : []
+    dismissedExternalNotices = new Set(Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string' && item.length > 0) : [])
+  } catch {
+    dismissedExternalNotices = new Set()
+  }
+  return dismissedExternalNotices
+}
+
+export function subscribeExternalNoticeDismissals(listener: () => void) {
+  externalNoticeListeners.add(listener)
+  return () => externalNoticeListeners.delete(listener)
+}
+
+export function getExternalNoticeDismissalsSnapshot() {
+  return loadDismissedExternalNotices()
+}
+
+export function dismissExternalEngineNotice(engineId: string) {
+  const current = loadDismissedExternalNotices()
+  if (current.has(engineId)) return
+  const next = new Set(current)
+  next.add(engineId)
+  dismissedExternalNotices = next
+  try {
+    noticeStorage()?.setItem(EXTERNAL_ENGINE_NOTICE_KEY, JSON.stringify([...next]))
+  } catch {}
+  for (const listener of externalNoticeListeners) listener()
+}
+
+export function externalEngineNoticeBody(
+  engine: Pick<CatalogEngine, 'features' | 'dshGrantable' | 'dshGranted'>,
+  t: (key: string, params?: Record<string, string | number | undefined>) => string,
+) {
+  const unadapted = engineFeatureItems(engine)
+    .filter(item => !item.supported && !item.pending)
+    .map(item => t(item.labelKey))
+  const base = unadapted.length > 0
+    ? t('engineSettings.externalNoticeBody', { missing: unadapted.join(' / ') })
+    : t('engineSettings.externalNoticeAllAdapted')
+  return engine.dshGrantable && !engine.dshGranted ? `${base} ${t('engineSettings.externalNoticeDshHint')}` : base
+}
+
+export function resetExternalNoticeDismissalsForTest() {
+  dismissedExternalNotices = null
 }
 type ProfileCatalog = Partial<Pick<CatalogEngine, 'id' | 'defaultProfileId' | 'profiles'>>
 type AccountChoice = { id: string; label?: string; account?: string; kind?: string; isDefault?: boolean; routeMode?: string }

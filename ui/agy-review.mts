@@ -96,6 +96,21 @@ export function placeAgyReviewArtifacts<Artifact extends ArtifactLocation>(
   return { byMessage, unplaced }
 }
 
+export function fallbackAgyReviewArtifacts<Artifact extends ArtifactLocation & { pending?: boolean }>(
+  placement: { readonly byMessage: ReadonlyMap<number, readonly Artifact[]>; readonly unplaced: readonly Artifact[] },
+  rangeStart: number,
+): Artifact[] {
+  const hidden: Artifact[] = []
+  for (const [messageIndex, items] of placement.byMessage.entries()) {
+    if (messageIndex < rangeStart) {
+      for (const item of items) {
+        if (item.pending === true) hidden.push(item)
+      }
+    }
+  }
+  return [...hidden, ...placement.unplaced]
+}
+
 export function pendingAgyReviewArtifacts<Artifact extends PendingArtifact>(
   artifacts: readonly (Artifact | null | undefined)[] | null | undefined,
   { busy = false, readOnly = false, hasElicitations = false, dismissed = null }: PendingOptions = {},

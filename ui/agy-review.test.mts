@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  artifactDisplay, buildAgyFeedbackText, buildAgyProceedText, formatAgyReviewQuote,
+  artifactDisplay, buildAgyFeedbackText, buildAgyProceedText, fallbackAgyReviewArtifacts, formatAgyReviewQuote,
   pendingAgyReviewArtifacts, placeAgyReviewArtifacts,
 } from './agy-review.mts'
 
@@ -46,6 +46,22 @@ test('placeAgyReviewArtifacts attaches artifacts to matching assistant turn or f
   const noAssistant = placeAgyReviewArtifacts([{ role: 'user', text: 'Hi' }], [plan])
   assert.equal(noAssistant.byMessage.size, 0)
   assert.deepEqual(noAssistant.unplaced, [plan])
+})
+
+test('fallbackAgyReviewArtifacts keeps settled scrolled-off artifacts anchored while surfacing pending or unplaced ones', () => {
+  const settled = { path: '/brain/1/architecture.md', name: 'architecture.md', updatedAt: 10, pending: false }
+  const active = { path: '/brain/1/implementation_plan.md', name: 'implementation_plan.md', updatedAt: 20, pending: true }
+  const unplaced = { path: '/brain/1/orphan.md', name: 'orphan.md', updatedAt: 30, pending: false }
+  const placed = {
+    byMessage: new Map([
+      [1, [settled]],
+      [2, [active]],
+      [12, [active]],
+    ]),
+    unplaced: [unplaced],
+  }
+  assert.deepEqual(fallbackAgyReviewArtifacts(placed, 10), [active, unplaced])
+  assert.deepEqual(fallbackAgyReviewArtifacts({ byMessage: placed.byMessage, unplaced: [] }, 10), [active])
 })
 
 test('pendingAgyReviewArtifacts hides cards while busy, readOnly, elicited, or dismissed for current mtime', () => {

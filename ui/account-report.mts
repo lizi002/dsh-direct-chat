@@ -262,8 +262,9 @@ export function observeUsagePageReturn(visibility: Visibility, window: Pick<Even
   }
 }
 
-export function observeAccountUsage(visibility: Visibility, mode: 'cached' | 'live' | 'open', request: (mode: UsageMode) => Promise<unknown>, getReport: () => unknown) {
+export function observeAccountUsage(visibility: Visibility, mode: 'cached' | 'idle' | 'live' | 'open', request: (mode: UsageMode) => Promise<unknown>, getReport: () => unknown) {
   const open = mode === 'open'
+  const poll = mode === 'live' || open
   let generation = 0
   let interval: ReturnType<typeof setInterval> | undefined
   let initialLoad: ReturnType<typeof setTimeout> | undefined
@@ -286,9 +287,11 @@ export function observeAccountUsage(visibility: Visibility, mode: 'cached' | 'li
         if (!visibility.hidden && !hasAccountReading(getReport())) void request('background')
       }, INITIAL_LOAD_DELAY)
     })
-    interval = setInterval(() => {
-      if (!visibility.hidden && fields(getReport())?.reason !== 'noSubscriptionQuota' && (open || hasAccountReading(getReport()))) void request('refresh')
-    }, ACCOUNT_REFRESH_MS)
+    if (poll) {
+      interval = setInterval(() => {
+        if (!visibility.hidden && fields(getReport())?.reason !== 'noSubscriptionQuota' && (open || hasAccountReading(getReport()))) void request('refresh')
+      }, ACCOUNT_REFRESH_MS)
+    }
   }
   visibility.addEventListener('visibilitychange', sync)
   sync()

@@ -6,6 +6,7 @@ import { compileFunction } from 'node:vm'
 import { transform } from 'esbuild'
 import * as api from './chat-api.mts'
 import * as connectionMenu from './connection-menu.mts'
+import * as engineCatalog from './engine-catalog.mts'
 import type { CatalogEngine, EngineManagementProfile, EngineProfile } from './engine-catalog.mts'
 import * as loginPopup from './login-popup.mts'
 import * as loginTerminal from './login-terminal.mts'
@@ -60,6 +61,7 @@ function mount(profiles: readonly EngineProfile[], engine: Partial<CatalogEngine
     ['react', react], ['react/jsx-runtime', { jsx, jsxs: jsx, Fragment: 'Fragment' }],
     ['@deepseek-ai/dsh-client-ui-primitives', new Proxy({}, { get: (_, tag) => tag })],
     ['./EngineHero.tsx', { EngineLogo: 'EngineLogo' }], ['./chat-api.mts', api],
+    ['./engine-catalog.mts', engineCatalog],
     ['./status-report.tsx', { ProfileUsagePanel: 'ProfileUsagePanel', ProfileUsageSummary: 'ProfileUsageSummary', invalidateUsage() {} }],
     ['./connection-menu.mts', connectionMenu], ['./login-popup.mts', loginPopup],
     ['./login-terminal.mts', loginTerminal], ['./LoginTerminal.tsx', { LoginTerminal: 'LoginTerminal' }],
@@ -496,5 +498,67 @@ test('an engine without loginMode keeps its browser sign-in link and code form',
   assert.equal(byTag(tree, 'a').props.href, login.authUrl)
   assert.equal(byTag(tree, 'form').props.className, 'dchat-login-code-form')
   assert.ok(!tree.some(node => node.tag === 'LoginTerminal'))
+  render.unmount()
+})
+
+test('external engine plugins show an install reminder notice and adapted/unadapted capabilities', async t => {
+  const storage = new Map<string, string>()
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => { storage.set(key, value) },
+    },
+  })
+  engineCatalog.resetExternalNoticeDismissalsForTest()
+  t.after(() => {
+    engineCatalog.resetExternalNoticeDismissalsForTest()
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage)
+    else delete (globalThis as { localStorage?: unknown }).localStorage
+  })
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url === `${apiRoot}/all/login/active`) return Response.json({ login: null })
+    if (url === `${apiRoot}/opencode/profiles`) return Response.json({ profiles: [{ id: 'default', kind: 'default', name: 'Default' }] })
+    return assert.fail(`Unexpected fixture URL: ${url}`)
+  })
+  const render = mount([{ id: 'default', kind: 'default', name: 'Default' }], {
+    id: 'opencode',
+    label: 'OpenCode',
+    dshGrantable: true,
+    dshGranted: false,
+    features: {
+      builtin: false,
+      history: true,
+      fork: true,
+      steer: false,
+      accountUsage: false,
+      sessionConfig: false,
+      dshProvider: true,
+      dshGranted: false,
+      isolation: false,
+      summarize: false,
+      terminalResume: false,
+      cliManage: false,
+      sideQuestion: false,
+    },
+  })
+
+  const collapsed = render(null)
+  assert.ok(collapsed.some(node => node.tag === 'Tag' && node.props.children === 'engineSettings.externalPlugin'))
+  assert.ok(collapsed.some(node => node.props.className === 'dchat-engine-notice'))
+
+  invoke(button(collapsed, 'engineSettings.externalNoticeInspect'), 'onClick')
+  await setImmediate()
+  const expanded = render(null)
+  const capItems = expanded.filter(node => node.props.className === 'dchat-engine-cap-item')
+  assert.ok(capItems.length > 0)
+  assert.equal(capItems.some(node => node.props['data-supported'] === 'true'), true)
+  assert.equal(capItems.some(node => node.props['data-supported'] === 'false'), true)
+  assert.equal(capItems.some(node => node.props['data-supported'] === 'pending'), true)
+
+  invoke(button(expanded, 'engineSettings.externalNoticeDismiss'), 'onClick')
+  const afterDismiss = render(null)
+  assert.equal(afterDismiss.some(node => node.props.className === 'dchat-engine-notice'), false)
   render.unmount()
 })

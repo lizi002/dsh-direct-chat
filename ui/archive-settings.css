@@ -205,6 +205,99 @@
   background: var(--dsw-alias-bg-module-platform);
 }
 
+.dchat-engine-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-label, #d97706) 35%, var(--dsw-alias-border-l2));
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-label, #d97706) 6%, var(--dsw-alias-bg-module-platform));
+}
+
+.dchat-engine-notice-body {
+  display: grid;
+  gap: 3px;
+  flex: 1 1 260px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.dchat-engine-notice-body p {
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.dchat-engine-notice-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dchat-engine-capabilities {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0 10px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.dchat-engine-cap-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dchat-engine-cap-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dchat-engine-cap-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-base);
+}
+
+.dchat-engine-cap-state {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.dchat-engine-cap-item[data-supported='true'] .dchat-engine-cap-state {
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+.dchat-engine-cap-item[data-supported='pending'] .dchat-engine-cap-state {
+  color: var(--dsw-alias-state-warn-label, #d97706);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-label, #d97706) 14%, transparent);
+}
+
+.dchat-engine-cap-item[data-supported='false'] {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.dchat-engine-cap-item[data-supported='false'] .dchat-engine-cap-state {
+  color: var(--dsw-alias-label-tertiary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
 .dchat-profile-group + .dchat-profile-group {
   margin-top: 8px;
   padding-top: 6px;

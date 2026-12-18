@@ -4,13 +4,12 @@ import {
   Modal, IconChevronRightOutlineRegular, focusWithoutRing, IconDatabaseOutlineRegular, IconGaugeOutlineRegular, Tooltip, useDismissOnOutsidePointer,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { formatDuration } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/StatsPills.tsx'
-import { TurnUsagePanel } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/TurnUsagePanel.tsx'
 import { formatCacheHitPercent, formatExactTokens, formatTokens } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/token-format.ts'
 import pillStyles from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/StatsPills.module.css'
 import dialogStyles from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/stat-dialog.module.css'
 import { AccountReport, useAccountReport, useContextReport } from './status-report.tsx'
 import { usageEndpoint } from './account-report.mts'
-import { contextPercent, modelAccountWindows, sessionStatus, transcriptCounts, turnTokenUsage } from './session-status.mts'
+import { contextPercent, modelAccountWindows, sessionStatus, transcriptCounts } from './session-status.mts'
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
 
 type Status = ReturnType<typeof sessionStatus>
@@ -21,7 +20,7 @@ type Settings = {
   getSnapshot(): { value?: { performanceUsage?: string } } | undefined
 }
 type Props = {
-  sessionId?: string; engine: string; profileId?: string; engineReady: boolean; engineCapabilities?: Parameters<typeof sessionStatus>[3]
+  sessionId?: string; engine: string; profileId?: string; busy?: boolean; engineReady: boolean; engineCapabilities?: Parameters<typeof sessionStatus>[3]
   messages?: Parameters<typeof transcriptCounts>[0]; model?: string; modelName?: string; effort?: string; agentCount?: number
   createdAt?: number; updatedAt?: number; usage?: Parameters<typeof sessionStatus>[1]
   metrics?: Parameters<typeof sessionStatus>[0] & { sessionTokens?: MetricTotals }; settings?: Settings; t: Translate
@@ -40,15 +39,6 @@ const ringRadius = 5.5
 const ringLength = 2 * Math.PI * ringRadius
 const readingSlot = '\u0000'
 
-const turnUsageLabels: Readonly<Record<string, string>> = {
-  'message.turnUsage.title': 'status.lastTurn',
-  'message.turnUsage.input': 'status.uncachedInput',
-  'message.turnUsage.cacheRead': 'status.cacheRead',
-  'message.turnUsage.cacheWrite': 'status.cacheWrite',
-  'message.turnUsage.output': 'status.output',
-  'message.turnUsage.cacheHit': 'status.cacheHit',
-}
-
 function exact(value: number, t: Translate) {
   return t('status.tokens', { value: formatExactTokens(value, t) })
 }
@@ -58,21 +48,25 @@ function tokenRows(rows: TokenRow[], t: Translate): StatRow[] {
     ? [[key, exact(value, t)]] : [])
 }
 
-function turnUsageTranslate(t: Translate, cacheSummary: string | undefined, key: string, params: Record<string, unknown> = {}) {
-  if (key === 'message.turnUsage.count') return t('status.tokens', { value: params.count })
-  if (key === 'message.turnUsage.consumed') return [params.total, cacheSummary].filter(Boolean).join(' · ')
-  if (key === 'message.turnUsage.reasoning') return t('status.reasoningSubset', { value: params.tokens })
-  return t(turnUsageLabels[key] ?? key, params)
-}
-
-export function SessionStatus({ sessionId, engine, profileId, engineReady, engineCapabilities, messages, model, modelName, effort, agentCount, createdAt, updatedAt, usage, metrics, settings = emptySettings, t }: Props) {
+export function SessionStatus({ sessionId, engine, profileId, busy, engineReady, engineCapabilities, messages, model, modelName, effort, agentCount, createdAt, updatedAt, usage, metrics, settings = emptySettings, t }: Props) {
   const subscribe = useCallback((listener: () => void) => settings.subscribe(listener), [settings])
   const getSnapshot = useCallback(() => settings.getSnapshot()?.value?.performanceUsage === 'compact', [settings])
   const isCompact = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   const [open, setOpen] = useState<Stat | null>(null)
   const contextReport = useContextReport(sessionId, open === 'context' || open === 'summary')
   const account = useAccountReport(sessionId && usageEndpoint({sessionId}), engine, profileId,
-    open === 'account' || open === 'summary' ? 'open' : engineReady ? 'live' : 'cached')
+    open === 'account' || open === 'summary' ? 'open' : engineReady ? 'idle' : 'cached')
+  const prevTurnRef = useRef<{ sessionId?: string; busy: boolean }>({ sessionId, busy: Boolean(busy) })
+  const refreshAccountRef = useRef(account.refresh)
+  refreshAccountRef.current = account.refresh
+  useEffect(() => {
+    const prev = prevTurnRef.current
+    const currentBusy = Boolean(busy)
+    prevTurnRef.current = { sessionId, busy: currentBusy }
+    if (prev.sessionId === sessionId && prev.busy && !currentBusy) {
+      refreshAccountRef.current()
+    }
+  }, [sessionId, busy])
   const accountWindows = modelAccountWindows(engine, model, modelName, account.report?.limits)
   const accountRemaining = accountWindows.reduce<number | undefined>((min, row) => (min === undefined || row.remaining < min ? row.remaining : min), undefined)
   const isBalance = account.report?.kind === 'balance'
@@ -147,17 +141,14 @@ export function SessionStatus({ sessionId, engine, profileId, engineReady, engin
   const showUsage = usageReadings.some(Boolean)
   const showContext = status.context !== undefined || Boolean(sessionId)
   const activityDialog = hasActivity && timeRows.length > 0
-  const usageDialog = showUsage && (!isCompact || totalRows.length > 0)
-  // Use the stand-alone DSH panel when it can represent every reading in the dialog.
-  const nativeUsage = !isCompact && totalRows.length === 0 ? turnTokenUsage(status) : undefined
-  const customUsageDialog = usageDialog && !nativeUsage
+  const usageDialog = showUsage && (hasUsage || totalRows.length > 0)
 
   useEffect(() => {
     setOpen(current => (
-      (current === 'activity' && !activityDialog) || (current === 'usage' && !customUsageDialog) || (current === 'context' && !showContext)
+      (current === 'activity' && !activityDialog) || (current === 'usage' && !usageDialog) || (current === 'context' && !showContext)
         ? null : current
     ))
-  }, [activityDialog, customUsageDialog, showContext])
+  }, [activityDialog, usageDialog, showContext])
 
   useEffect(() => {
     if (open !== 'summary') return
@@ -197,9 +188,7 @@ export function SessionStatus({ sessionId, engine, profileId, engineReady, engin
         heading={t('status.time')} titleValue={counts} t={t} {...select('activity')}>
         {activityDialog && <StatDetails rows={timeRows} t={t} />}
       </StatusPill>}
-      {nativeUsage ? <span className="dchat-native-usage" data-dchat-stat="usage" onClickCapture={() => setOpen(null)}>
-        <TurnUsagePanel usage={nativeUsage} t={(key, params) => turnUsageTranslate(t, cacheSummary, key, params)} />
-      </span> : showUsage && <StatusPill stat="usage" icon={<IconDatabaseOutlineRegular />} readings={usageReadings}
+      {showUsage && <StatusPill stat="usage" icon={<IconDatabaseOutlineRegular />} readings={usageReadings}
         heading={t('status.usage')} titleValue={usageTitleValue} t={t} {...select('usage')}>
         {usageDialog && <>
           {totalRows.length > 0 && <>
@@ -320,6 +309,7 @@ function ContextDetails({ context, report, t }: ContextProps) {
 }
 
 function StatusPill({ stat, icon, readings, fullLabel, heading, titleValue, children, open, onOpenChange, t }: PillProps) {
+  const anchorRoot = useRef<HTMLSpanElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const id = useId()
@@ -328,9 +318,9 @@ function StatusPill({ stat, icon, readings, fullLabel, heading, titleValue, chil
   const context = stat === 'context'
   const segments = readings.filter(Boolean)
   const label = fullLabel ?? segments.join(' · ')
-  useDismissOnOutsidePointer(trigger, expanded, onOpenChange, panel)
+  useDismissOnOutsidePointer(anchorRoot, expanded, onOpenChange, panel)
   useLayoutEffect(() => {
-    const anchor = trigger.current
+    const anchor = trigger.current ?? anchorRoot.current
     const dialog = panel.current
     if (!expanded || !anchor || !dialog) return
     const margin = 12
@@ -343,6 +333,8 @@ function StatusPill({ stat, icon, readings, fullLabel, heading, titleValue, chil
       const above = rect.top - offsetHeight - 8
       const below = rect.bottom + 8
       const top = above < topLimit && below <= bottomLimit ? below : above
+      dialog.style.right = 'auto'
+      dialog.style.bottom = 'auto'
       dialog.style.left = `${Math.max(margin, Math.min(rect.left, window.innerWidth - offsetWidth - margin))}px`
       dialog.style.top = `${Math.max(topLimit, Math.min(top, bottomLimit))}px`
     }
@@ -375,7 +367,7 @@ function StatusPill({ stat, icon, readings, fullLabel, heading, titleValue, chil
   const content = <>{icon}<span className={pillStyles.label}>
     {segments[0]}{segments[1] && <><span className={pillStyles.sep} aria-hidden="true">·</span>{segments[1]}</>}
   </span></>
-  return <span className={`${pillStyles.anchor} dchat-stat-anchor`} data-dchat-stat={stat}>
+  return <span ref={anchorRoot} className={`${pillStyles.anchor} dchat-stat-anchor`} data-dchat-stat={stat}>
     <Tooltip label={label} side="top" delayMs={200} portal onlyWhenClipped={!context && stat !== 'account'} openOnClick={!hasDialog} disabled={expanded}>
       {hasDialog ? <button className={`${pillStyles.pill} dchat-stat-pill`} type="button" ref={trigger} aria-label={label}
         aria-haspopup="dialog" aria-expanded={expanded} aria-controls={expanded ? id : undefined}

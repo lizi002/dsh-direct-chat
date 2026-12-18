@@ -479,3 +479,82 @@ test('registry rejects unknown dshProtocol and dsh-direct-chat/ui-slots exposes 
   assert.equal(slots.directChatComposerActionsSlot, 'direct-chat.composer.actions')
   assert.equal(slots.directChatSettingsEngineSlot, 'direct-chat.settings.engine')
 })
+
+test('GET /engines exposes accurate features for built-in engines and external ACP plugins', async t => {
+  const { service, mountSibling, json } = await mountDirectChat(t, { engines: [] })
+  mountSibling(claudePlugin)
+  mountSibling(codexPlugin)
+  const stopPlainAcp = service.registerEngine(createAcpEngine({
+    id: 'plain-acp',
+    label: 'Plain ACP',
+    command: process.execPath,
+    dshProtocol: 'openai-responses',
+  }))
+  const stopSkillsAcp = service.registerEngine(createAcpEngine({
+    id: 'skills-acp',
+    label: 'Skills ACP',
+    command: process.execPath,
+    skillsDir: { env: 'CUSTOM_CONFIG_DIR', subdir: 'skills' },
+  }))
+  t.after(() => {
+    stopPlainAcp()
+    stopSkillsAcp()
+  })
+
+  type EngineFeaturePayload = {
+    id: string
+    features?: {
+      builtin: boolean
+      history: boolean
+      fork: boolean
+      steer: boolean
+      accountUsage: boolean
+      sessionConfig: boolean
+      dshProvider: boolean
+      dshGranted: boolean
+      isolation: boolean
+      summarize: boolean
+      terminalResume: boolean
+      cliManage: boolean
+      sideQuestion: boolean
+    }
+  }
+  const enginesBefore = (await json(200, '/engines')).engines as EngineFeaturePayload[]
+  const claude = enginesBefore.find(e => e.id === 'claude')?.features
+  const codex = enginesBefore.find(e => e.id === 'codex')?.features
+  const plain = enginesBefore.find(e => e.id === 'plain-acp')?.features
+  const skills = enginesBefore.find(e => e.id === 'skills-acp')?.features
+
+  assert.equal(claude?.builtin, true)
+  assert.equal(claude?.accountUsage, true)
+  assert.equal(claude?.isolation, true)
+  assert.equal(claude?.sessionConfig, true)
+  assert.equal(claude?.steer, true)
+  assert.equal(claude?.sideQuestion, true)
+
+  assert.equal(codex?.builtin, true)
+  assert.equal(codex?.accountUsage, true)
+  assert.equal(codex?.steer, true)
+
+  assert.deepEqual(plain, {
+    builtin: false,
+    history: true,
+    fork: true,
+    steer: false,
+    accountUsage: false,
+    sessionConfig: false,
+    dshProvider: true,
+    dshGranted: false,
+    isolation: false,
+    summarize: false,
+    terminalResume: false,
+    cliManage: false,
+    sideQuestion: false,
+  })
+  assert.equal(skills?.sessionConfig, true)
+  assert.equal(skills?.dshProvider, false)
+
+  await json(200, '/engines/plain-acp/profiles', { action: 'setDshAccess', enabled: true })
+  const enginesAfter = (await json(200, '/engines')).engines as EngineFeaturePayload[]
+  assert.equal(enginesAfter.find(e => e.id === 'plain-acp')?.features?.dshGranted, true)
+})

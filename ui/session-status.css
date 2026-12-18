@@ -10,26 +10,6 @@
   line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
 }
 
-.dchat-native-usage {
-  display: inline-flex;
-  min-width: 0;
-}
-
-.dchat-native-usage button {
-  gap: 6px;
-  width: auto;
-  height: auto;
-  padding: 1px 8px;
-  font: inherit;
-}
-
-.dchat-native-usage [aria-haspopup='dialog'] > span { display: block; }
-
-.dchat-native-usage button svg {
-  width: 14px;
-  height: 14px;
-}
-
 .dchat-stat-anchor[data-dchat-stat='context'] {
   flex-shrink: 0;
   font-size: var(--dsh-content-font-size-secondary, 13px);
@@ -50,6 +30,7 @@ button.dchat-stat-pill:focus-visible {
 
 .dchat-stat-panel {
   /* Plugin reports keep their measured placement while their content loads. */
+  position-anchor: auto;
   right: auto;
   bottom: auto;
   position-try-fallbacks: none;

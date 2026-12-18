@@ -395,3 +395,32 @@ test('opening an official usage page refreshes once on visible return, with focu
   window.dispatchEvent(new Event('focus'))
   assert.equal(refreshes, 2)
 })
+
+test('idle mode reads cache, revalidates once on stale/empty readings, and skips 60s background polling', async ({ mock }) => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const visibility = Object.assign(new EventTarget(), { hidden: false })
+  const calls: RequestMode[] = []
+  let report: ReturnType<typeof reading> | null = reading(42, Date.now())
+  const stopFresh = observeAccountUsage(visibility, 'idle', async mode => { calls.push(mode) }, () => report)
+  await Promise.resolve()
+  mock.timers.tick(ACCOUNT_REFRESH_MS * 3)
+  stopFresh()
+  assert.deepEqual(calls, ['cached'])
+
+  const staleCalls: RequestMode[] = []
+  report = reading(42, 1)
+  const stopStale = observeAccountUsage(visibility, 'idle', async mode => { staleCalls.push(mode) }, () => report)
+  await Promise.resolve()
+  mock.timers.tick(ACCOUNT_REFRESH_MS * 3)
+  stopStale()
+  assert.deepEqual(staleCalls, ['cached', 'revalidate'])
+
+  const emptyCalls: RequestMode[] = []
+  report = null
+  const stopEmpty = observeAccountUsage(visibility, 'idle', async mode => { emptyCalls.push(mode) }, () => report)
+  await Promise.resolve()
+  mock.timers.tick(1000)
+  mock.timers.tick(ACCOUNT_REFRESH_MS * 3)
+  stopEmpty()
+  assert.deepEqual(emptyCalls, ['cached', 'background'])
+})

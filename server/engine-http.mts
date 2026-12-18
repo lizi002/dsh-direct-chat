@@ -37,7 +37,7 @@ type Services = Pick<ReturnType<typeof createProfileStore>, 'readProfiles' | 'wr
     store: string
     signal: AbortSignal
     usage: ReturnType<typeof createAccountUsage>
-    engines: { list(): readonly RuntimeEngine[]; get(id: string): RuntimeEngine | undefined; dshClient?(id: string): unknown }
+    engines: { list(): readonly RuntimeEngine[]; get(id: string): RuntimeEngine | undefined; dshClient?(id: string): { readonly external?: boolean } | undefined }
     engineAdmin: Pick<Admin['engineAdmin'], 'get'>
     namedConfigs: Pick<Launch['namedConfigs'], 'list'>
     dshGateway: Pick<ReturnType<typeof createDshGateway>, 'refresh' | 'profiles' | 'warm' | 'invalidateRoutes' | 'allowsDirectBaseUrl' | 'protocol'>
@@ -136,10 +136,29 @@ export function createEngineHttp({
         if (authProfileId === defaultProfileId) {
           Object.assign(status, { authenticated, account, authLabel, loginCommand: activeLoginCommand })
         }
-        const dshGrantable = Boolean(provider.dshProtocol && !engines.dshClient?.(id))
+        const dshClient = engines.dshClient?.(id)
+        const dshGrantable = Boolean(provider.dshProtocol && !dshClient)
+        const dshProtocol = dshGateway.protocol(id)
+        const builtin = Boolean(dshClient && dshClient.external === false)
+        const cap = capabilities && typeof capabilities === 'object' ? capabilities as Record<string, unknown> : undefined
+        const features = {
+          builtin,
+          history: Boolean(provider.history),
+          fork: Boolean(provider.fork || provider.forkCapability === 'negotiated'),
+          steer: Boolean(builtin || cap?.steer === true),
+          accountUsage: Boolean(provider.accountUsage || provider.cachedAccountUsage),
+          sessionConfig: Boolean(provider.sessionConfigAdapter || cap?.sessionConfig === true || builtin),
+          dshProvider: Boolean(provider.dshProtocol || dshProtocol || dshGrantable),
+          dshGranted: supportsDsh(id),
+          isolation: Boolean(provider.isolation),
+          summarize: Boolean(provider.summarize),
+          terminalResume: Boolean(provider.terminalResumeArgs || provider.prepareTerminalResume),
+          cliManage: Boolean(provider.loginSpec || provider.updateCli || provider.checkUpdate || provider.cliInfo),
+          sideQuestion: Boolean(cap?.sideQuestion === true),
+        }
         return {
-          id, label, dshProtocol: dshGateway.protocol(id),
-          ...(dshGrantable ? { dshGrantable: true, dshGranted: supportsDsh(id) } : {}),
+          id, label, dshProtocol, features,
+          ...(dshGrantable ? { dshGrantable: true, dshGranted: features.dshGranted } : {}),
           ...(meta ? { meta } : {}),
           ...(capabilities ? { capabilities } : {}),
           canCheckUpdate: Boolean(checkUpdate || cliInfo),

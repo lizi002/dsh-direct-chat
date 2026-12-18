@@ -17,16 +17,16 @@ import type { Translate } from './SidebarActions.tsx'
 
 type Option = Pick<NonNullable<SessionState['options']>[number], 'id' | 'currentValue' | 'options'>
 type Choice = ReturnType<typeof configGroups>[number]['choices'][number]
-type Pane = 'root' | 'model' | 'title' | 'effort'
+type Pane = 'root' | 'model' | 'title' | 'effort' | 'speed'
 type Props = {
-  titleModel?: Option; engine?: string; dshProvider?: boolean; controls: ComposerControls; model?: Option; effort?: Option
+  titleModel?: Option; engine?: string; dshProvider?: boolean; controls: ComposerControls; model?: Option; effort?: Option; speed?: Option
   commands: readonly Pick<ReturnType<typeof commandEntries>[number], 'name' | 'description'>[]
   chooseCommand(name: string): void; change(id: string, value: string): Promise<boolean>
   refreshModels?(force: boolean): Promise<unknown>
   triggerRef?: RefObject<HTMLButtonElement | null>; disabled: boolean; t: Translate
 }
 
-export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, model, effort, commands, chooseCommand, change, refreshModels, triggerRef, disabled, t }: Props) {
+export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, model, effort, speed, commands, chooseCommand, change, refreshModels, triggerRef, disabled, t }: Props) {
   const [pane, setPane] = useState<Pane | null>(null)
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState<number | null>(null)
@@ -50,6 +50,7 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
   const anchor: CSSProperties & { '--dchat-model-anchor': string } = { '--dchat-model-anchor': `--dchat-model-${id}` }
   const modelGroups = useMemo(() => configGroups(model), [model])
   const effortGroups = useMemo(() => configGroups(effort), [effort])
+  const speedGroups = useMemo(() => configGroups(speed), [speed])
   const models = useMemo(() => modelGroups.flatMap(group => group.choices), [modelGroups])
   const titleGroups = useMemo(() => configGroups(titleModel).map(group => ({...group,
     choices: group.choices.map(choice => choice.value === 'session' ? {...choice,name:t('model.titleDefault')} : choice),
@@ -62,10 +63,16 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
   const efforts = useMemo(() => effortGroups.flatMap(group => group.choices), [effortGroups])
   const effortChoice = efforts.find(choice => choice.value === selectedValue(effort))
   const currentEffort = effortChoice?.name
+  const speeds = useMemo(() => speedGroups.flatMap(group => group.choices), [speedGroups])
+  const speedValue = selectedValue(speed)
+  const speedChoice = speeds.find(choice => choice.value === speedValue)
+  const currentSpeed = speedChoice?.name
   const modelLabel = model && (currentModel ?? t('model.choose'))
   const effortLabel = effort && (currentEffort ?? t('model.effort'))
+  const speedLabel = speed && (currentSpeed ?? t('model.speed'))
+  const activeSpeedBadge = speed && speedValue && speedValue !== 'default' ? currentSpeed : undefined
   const label = currentModel && currentEffort ? t('model.currentEffort', { model: currentModel, effort: currentEffort })
-    : currentModel ? t('model.current', { model: currentModel }) : modelLabel ?? effortLabel
+    : currentModel ? t('model.current', { model: currentModel }) : modelLabel ?? effortLabel ?? speedLabel
   const titleChoice = titleGroups.flatMap(group => group.choices).find(choice => choice.value === selectedValue(titleModel))
   const canRefresh = pane === 'model' && Boolean(refreshModels)
   const showSearch = canRefresh || ((pane === 'model' || pane === 'title') && models.length > 4)
@@ -79,16 +86,17 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
   }, [pane, titleGroups, modelGroups])
   const groups = useMemo(() => {
     if (pane === 'effort') return effortGroups
+    if (pane === 'speed') return speedGroups
     if (pane !== 'model' && pane !== 'title') return []
     return indexed.map(({ group, choices, index }) => ({ ...group, choices: showSearch && query.trim() ? index.search(query) : choices }))
       .filter(group => group.choices.length > 0)
-  }, [pane, effortGroups, indexed, showSearch, query])
+  }, [pane, effortGroups, speedGroups, indexed, showSearch, query])
   const choices = useMemo(() => groups.flatMap(group => group.choices), [groups])
-  const activeOption = pane === 'effort' ? effort : pane === 'title' ? titleModel : model
+  const activeOption = pane === 'effort' ? effort : pane === 'speed' ? speed : pane === 'title' ? titleModel : model
   const selectedIndex = choices.findIndex(choice => choice.value === activeOption?.currentValue)
   const activeIndex = Math.min(highlight ?? Math.max(0, selectedIndex), choices.length - 1)
   const open = pane !== null
-  const hasRoot = Boolean(currentModel) || commands.length > 0
+  const hasRoot = Boolean(currentModel) || Boolean(speed) || commands.length > 0
 
   const close = (restoreFocus = false) => {
     if (restoreFocus && trigger.current) focusWithoutRing(trigger.current, { preventScroll: true })
@@ -122,7 +130,7 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
       setPane('root')
     }
   }
-  const openPane = hasRoot ? 'root' : model ? 'model' : 'effort'
+  const openPane = hasRoot ? 'root' : model ? 'model' : effort ? 'effort' : 'speed'
 
   useEffect(() => {
     if (!open) return
@@ -243,7 +251,7 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
     setQuery(value)
     setHighlight(0)
   }
-  const menuLabel = model && effort ? t('model.menu') : t(model ? 'model' : 'thought_level')
+  const menuLabel = model && (effort || speed) ? t('model.menu') : t(model ? 'model' : effort ? 'thought_level' : 'model.speed')
   let choiceIndex = 0
   return <>
   {controls.mountModel && <div className="dchat-model-control" ref={host} />}
@@ -254,7 +262,8 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
   }}>
     <button ref={setTriggerRef} className="dchat-model-trigger" style={anchor} type="button"
       disabled={disabled && !selecting} aria-disabled={selecting || undefined} aria-busy={selecting}
-      aria-label={mounted ? menuLabel : [label, routeLabel].filter(Boolean).join(' · ')} title={mounted ? menuLabel : [modelLabel, effortLabel, routeHint].filter(Boolean).join(' · ')}
+      aria-label={mounted ? menuLabel : [label, activeSpeedBadge, routeLabel].filter(Boolean).join(' · ')}
+      title={mounted ? menuLabel : [modelLabel, effortLabel, activeSpeedBadge, routeHint].filter(Boolean).join(' · ')}
       aria-haspopup="menu" aria-expanded={open} aria-controls={open ? `dchat-model-menu-${id}` : undefined}
       onClick={() => {
         if (disabled || selecting) return
@@ -267,6 +276,7 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
         {modelLabel && <span className="dchat-model-name">{modelLabel}</span>}
         {routeLabel && <Tag tone="neutral" className="dchat-route-mode">{routeLabel}</Tag>}
         {effortLabel && <span className="dchat-model-effort">{effortLabel}</span>}
+        {activeSpeedBadge && <span className="dchat-model-speed">{activeSpeedBadge}</span>}
         {selecting && !dshProvider ? <StateDot state="ongoing" /> : <IconChevronDownOutlineRegular className="dchat-model-chevron" size={12} />}
       </>}
     </button>
@@ -279,6 +289,9 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
         </button>}
         {effort && <button className="dchat-model-cell" type="button" role="menuitem" data-pane="effort" onClick={() => show('effort')}>
           <span>{t('model.effort')}</span><span>{effortLabel}</span><IconChevronRightOutlineRegular size={12} />
+        </button>}
+        {speed && <button className="dchat-model-cell" type="button" role="menuitem" data-pane="speed" onClick={() => show('speed')}>
+          <span>{t('model.speed')}</span><span>{speedLabel}</span><IconChevronRightOutlineRegular size={12} />
         </button>}
         {titleModel && <button className="dchat-model-cell" type="button" role="menuitem" data-pane="title" onClick={() => show('title')}>
           <span>{t('model.titleModel')}</span><span>{titleChoice?.name}</span><IconChevronRightOutlineRegular size={12} />
@@ -327,7 +340,7 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
                 disabled={disabled || selecting} tabIndex={showSearch ? -1 : 0}
                 onMouseMove={showSearch ? () => setHighlight(index) : undefined} onClick={() => choose(choice)}>
                 <span title={[choice.description || choice.name, choice.routeMode && t('model.route.' + choice.routeMode)].filter(Boolean).join(' · ')}>{choice.name}</span>
-                {pane !== 'effort' && choice.routeMode === 'converted' && <Tag tone="neutral" className="dchat-route-mode">{t('model.route.' + choice.routeMode)}</Tag>}
+                {pane !== 'effort' && pane !== 'speed' && choice.routeMode === 'converted' && <Tag tone="neutral" className="dchat-route-mode">{t('model.route.' + choice.routeMode)}</Tag>}
                 {selection?.value === choice.value ? <StateDot state="ongoing" /> : selected && <IconCheckOutlineRegular size={14} />}
               </button>
             })

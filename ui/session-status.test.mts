@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { accountRemainingPercent, modelAccountWindow, accountLimitGroups, sessionStatus, transcriptCounts, turnTokenUsage } from './session-status.mts'
+import { compileFunction } from 'node:vm'
+import { transform } from 'esbuild'
+import { usageEndpoint } from './account-report.mts'
+import { accountRemainingPercent, contextPercent, modelAccountWindow, modelAccountWindows, accountLimitGroups, sessionStatus, transcriptCounts, turnTokenUsage } from './session-status.mts'
 
 test('derives turn and context readings from available CLI measurements', () => {
   const status = sessionStatus({ inputTokens: 75, outputTokens: 5, cacheReadTokens: 15, cacheWriteTokens: 10,
@@ -129,4 +133,174 @@ test('remaining quota preserves unknown values and handles full and exhausted wi
   assert.equal(accountRemainingPercent(100),0)
   assert.equal(accountRemainingPercent(105),0)
   assert.equal(accountRemainingPercent(undefined),undefined)
+})
+
+type Node = { tag: unknown; props: Record<string, unknown> }
+type Effect = { deps: readonly unknown[]; cleanup?: () => void }
+function isNode(value: unknown): value is Node {
+  return typeof value === 'object' && value !== null && 'tag' in value && 'props' in value &&
+    typeof value.props === 'object' && value.props !== null
+}
+function nodes(value: unknown): Node[] {
+  if (Array.isArray(value)) return value.flatMap(nodes)
+  if (!isNode(value)) return []
+  return [value, ...nodes(value.props.children)]
+}
+
+test('SessionStatus renders clickable buttons for all pills, uses idle mode, and refreshes quota on turn stop', async () => {
+  const source = await readFile(new URL('./SessionStatus.tsx', import.meta.url), 'utf8')
+  const { code } = await transform(source, { loader: 'tsx', jsx: 'automatic', format: 'cjs' })
+  const evaluate = compileFunction(code, ['module', 'exports', 'require', 'document'])
+
+  const instanceState = new Map<string, { state: unknown[]; refs: { current: unknown }[]; effects: Effect[] }>()
+  let activePath = ''
+  let sIdx = 0, rIdx = 0, eIdx = 0
+  const pendingEffects: (() => void)[] = []
+  const getInst = (key: string) => {
+    let inst = instanceState.get(key)
+    if (!inst) {
+      inst = { state: [], refs: [], effects: [] }
+      instanceState.set(key, inst)
+    }
+    return inst
+  }
+  const hookReact = {
+    useCallback: <T,>(fn: T) => fn,
+    useMemo: <T,>(fn: () => T) => fn(),
+    useId: () => 'stat-id',
+    useSyncExternalStore: (_sub: unknown, getSnap: () => unknown) => getSnap(),
+    useState(initial: unknown) {
+      const inst = getInst(activePath)
+      const index = sIdx++
+      if (!(index in inst.state)) inst.state[index] = initial
+      return [inst.state[index], (update: unknown) => {
+        inst.state[index] = typeof update === 'function' ? (update as (v: unknown) => unknown)(inst.state[index]) : update
+      }]
+    },
+    useRef(initial: unknown) {
+      const inst = getInst(activePath)
+      const index = rIdx++
+      return inst.refs[index] ?? (inst.refs[index] = { current: initial })
+    },
+    useEffect(effect: () => (() => void) | undefined, deps: readonly unknown[]) {
+      const inst = getInst(activePath)
+      const index = eIdx++
+      const prev = inst.effects[index]
+      if (prev?.deps.length === deps.length && deps.every((dep, i) => Object.is(dep, prev.deps[i]))) return
+      pendingEffects.push(() => {
+        prev?.cleanup?.()
+        inst.effects[index] = { deps, cleanup: effect() }
+      })
+    },
+    useLayoutEffect() {},
+  }
+  const jsx = (tag: unknown, props: Node['props']): Node => ({ tag, props })
+  let observedMode: string | undefined
+  let refreshCount = 0
+  const primitives = new Proxy({}, {
+    get: (_, name) => name === 'useDismissOnOutsidePointer' ? () => {} : name,
+  })
+  const modules = new Map<string, unknown>([
+    ['react', hookReact],
+    ['react/jsx-runtime', { jsx, jsxs: jsx, Fragment: 'Fragment' }],
+    ['react-dom', { createPortal: (child: unknown) => child }],
+    ['@deepseek-ai/dsh-client-ui-primitives', primitives],
+    ['@deepseek-ai/dsh-client-ui-chat/src/client/chat/StatsPills.tsx', { formatDuration: (ms: number) => `${ms}ms` }],
+    ['@deepseek-ai/dsh-client-ui-chat/src/client/chat/token-format.ts', {
+      formatCacheHitPercent: (hit: number, total: number) => total ? String(Math.round(hit * 100 / total)) : null,
+      formatExactTokens: (n: number) => String(n),
+      formatTokens: (n: number) => String(n),
+    }],
+    ['@deepseek-ai/dsh-client-ui-chat/src/client/chat/StatsPills.module.css', { anchor: 'anchor', pill: 'pill', label: 'label', sep: 'sep' }],
+    ['@deepseek-ai/dsh-client-ui-chat/src/client/chat/stat-dialog.module.css', {
+      panel: 'panel', title: 'title', titleLabel: 'titleLabel', titleValue: 'titleValue', titleRule: 'titleRule', details: 'details', reasoning: 'reasoning',
+    }],
+    ['./status-report.tsx', {
+      AccountReport: 'AccountReport',
+      useContextReport: () => ({ categories: [], used: 200, size: 1000 }),
+      useAccountReport: (_endpoint: unknown, _engine: unknown, _profile: unknown, mode: string) => {
+        observedMode = mode
+        return {
+          report: { status: 'available', limits: [{ label: '5h', usedPercent: 25 }], observedAt: 1000 },
+          refreshing: false, failed: false, canRefresh: true,
+          refresh: () => { refreshCount++ },
+        }
+      },
+    }],
+    ['./account-report.mts', { usageEndpoint }],
+    ['./session-status.mts', { contextPercent, modelAccountWindows, sessionStatus, transcriptCounts }],
+  ])
+  const mod: { exports: Record<string, unknown> } = { exports: {} }
+  evaluate(mod, mod.exports, (name: string) => {
+    assert.ok(modules.has(name), `Unexpected module: ${name}`)
+    return modules.get(name)
+  }, Object.assign(new EventTarget(), { body: {} }))
+  const SessionStatus = mod.exports.SessionStatus as (props: Record<string, unknown>) => unknown
+
+  const renderTree = (props: Record<string, unknown>) => {
+    const expand = (node: unknown, path: string): unknown => {
+      if (Array.isArray(node)) return node.map((child, i) => expand(child, `${path}[${i}]`))
+      if (!isNode(node)) return node
+      if (typeof node.tag === 'function') {
+        activePath = path
+        sIdx = rIdx = eIdx = 0
+        const out = (node.tag as (p: Record<string, unknown>) => unknown)(node.props)
+        return expand(out, path)
+      }
+      return { ...node, props: { ...node.props, children: expand(node.props.children, `${path}.c`) } }
+    }
+    const root = expand(jsx(SessionStatus, props), 'root')
+    for (const run of pendingEffects.splice(0)) run()
+    return nodes(root)
+  }
+
+  let perfMode = 'compact'
+  const baseProps = {
+    sessionId: 's1',
+    engine: 'codex',
+    profileId: 'default',
+    engineReady: true,
+    busy: true,
+    model: 'gpt-6.2-sol',
+    messages: [{ role: 'user', text: 'hi' }, { role: 'assistant', text: 'ok' }],
+    usage: { used: 200, size: 1000 },
+    metrics: { inputTokens: 100, outputTokens: 30, cacheReadTokens: 60, tps: 20, turnMs: 500 },
+    settings: { subscribe: () => () => {}, getSnapshot: () => ({ value: { performanceUsage: perfMode } }) },
+    t: (key: string, params?: Record<string, unknown>) => `${key}:${JSON.stringify(params ?? {})}`,
+  }
+
+  // Compact mode with no sessionTokens: all 4 pills still render clickable <button> triggers and use 'idle'.
+  const compactTree = renderTree(baseProps)
+  assert.equal(observedMode, 'idle')
+  assert.equal(refreshCount, 0)
+  for (const stat of ['activity', 'usage', 'context', 'account']) {
+    const anchor = compactTree.find(n => n.props['data-dchat-stat'] === stat)
+    assert.ok(anchor, `Missing stat anchor ${stat}`)
+    const btn = nodes(anchor).find(n => n.tag === 'button')
+    assert.ok(btn && btn.props['aria-haspopup'] === 'dialog', `Stat ${stat} should render a clickable dialog button in compact mode`)
+  }
+
+  // Finishing the busy turn on the same session refreshes quota once.
+  renderTree({ ...baseProps, busy: false })
+  assert.equal(refreshCount, 1)
+
+  // Detailed mode without sessionTokens also uses StatusPill (never TurnUsagePanel).
+  perfMode = 'detailed'
+  const detailedTree = renderTree({ ...baseProps, busy: false })
+  const usageAnchor = detailedTree.find(n => n.props['data-dchat-stat'] === 'usage')
+  const usageBtn = usageAnchor ? nodes(usageAnchor).find(n => n.tag === 'button') : undefined
+  assert.ok(usageBtn, 'Detailed usage pill should render via StatusPill')
+  assert.equal(refreshCount, 1)
+
+  // Clicking account pill switches hook mode to 'open'.
+  const accountAnchor = detailedTree.find(n => n.props['data-dchat-stat'] === 'account')
+  const accountBtn = accountAnchor ? nodes(accountAnchor).find(n => n.tag === 'button') : undefined
+  assert.ok(accountBtn && typeof accountBtn.props.onClick === 'function')
+  ;(accountBtn.props.onClick as () => void)()
+  renderTree({ ...baseProps, busy: false })
+  assert.equal(observedMode, 'open')
+
+  // Switching to another idle session must NOT spuriously refresh on session change.
+  renderTree({ ...baseProps, sessionId: 's2', busy: false })
+  assert.equal(refreshCount, 1)
 })
