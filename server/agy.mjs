@@ -468,7 +468,7 @@ async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, appDataDi
       name: chatToolServerName,
       command: process.execPath,
       args: [fileURLToPath(new URL("./chat-tool-stdio.mjs", import.meta.url))],
-      env: []
+      env: process.versions.electron ? [{ name: "ELECTRON_RUN_AS_NODE", value: "1" }] : []
     }] : existing;
     const params = { cwd: directory, mcpServers };
     let session;

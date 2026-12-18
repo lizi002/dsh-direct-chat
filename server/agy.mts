@@ -502,9 +502,11 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
     const supportsFork = Boolean(agent?.sessionCapabilities?.fork || agent?.session_capabilities?.fork);
     capabilities = { image: promptCapabilities?.image === true, audio: promptCapabilities?.audio === true,
       ...(supportsFork ? { fork: true } : {}) };
+    // An external AGY resume replays this command without the desktop host's environment.
     const mcpServers = useTool
       ? [...existing, { name: chatToolServerName, command:process.execPath,
-        args:[fileURLToPath(new URL('./chat-tool-stdio.mjs',import.meta.url))], env:[] }]
+        args:[fileURLToPath(new URL('./chat-tool-stdio.mjs',import.meta.url))],
+        env:process.versions.electron ? [{ name:'ELECTRON_RUN_AS_NODE', value:'1' }] : [] }]
       : existing;
     const params = { cwd: directory, mcpServers };
     let session: SessionReply | undefined;

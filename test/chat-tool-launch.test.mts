@@ -49,16 +49,20 @@ test('private chat-tool config rejects remote endpoints and unsafe credentials w
   }
 })
 
-test('AGY sends only a stdio executable to ACP, never the endpoint or capability', async () => {
+for (const runtime of ['Node', 'Electron']) test(`AGY persists only the private stdio launch settings for ${runtime}, never the endpoint or capability`, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'dc-mcp-acp-'))
   const originalEnv = process.env
+  const electron = Object.getOwnPropertyDescriptor(process.versions, 'electron')
   const other: NonNullable<Parameters<typeof startAgy>[0]['agyMcpServers']>[number] =
     { name: 'existing', command: 'fixture', args: [], env: [] }
   const server = { name:'dsh_direct_chat',command:process.execPath,
-    args:[fileURLToPath(new URL('../server/chat-tool-stdio.mjs',import.meta.url))], env:[] }
+    args:[fileURLToPath(new URL('../server/chat-tool-stdio.mjs',import.meta.url))],
+    env: runtime === 'Electron' ? [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }] : [] }
   try {
+    Object.defineProperty(process.versions, 'electron', { configurable: true, value: runtime === 'Electron' ? '44.0.0' : undefined })
     process.env = await agyFixtureEnv(cwd, `#!/usr/bin/env node
 const { createInterface } = require('node:readline')
+if (process.env.ELECTRON_RUN_AS_NODE) process.exit(4)
 let seen = false
 createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params } = JSON.parse(line)
@@ -101,6 +105,8 @@ createInterface({ input: process.stdin }).on('line', line => {
     await assert.rejects(startAgy({ cwd, env: { ...env, EXPECTED: JSON.stringify([server]), REJECT: 'yes' }, chatTool, emit() {} }),
       /Rejected header Bearer \[redacted\]/)
   } finally {
+    if (electron) Object.defineProperty(process.versions, 'electron', electron)
+    else Reflect.deleteProperty(process.versions, 'electron')
     process.env = originalEnv
     await rm(cwd, { recursive: true, force: true })
   }
