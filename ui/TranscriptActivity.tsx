@@ -100,8 +100,7 @@ export function describeTool(tool: Tool, t: Translate) {
   const knownKind = kind != null && Object.hasOwn(toolIcons, kind)
   const Icon = knownKind ? toolIcons[kind] : IconSparkleRegular
   const title = knownKind ? t(`activity.${kind}`) : tool.title || t('permission.tool')
-  const legacyCommand = !execution && tool.kind === 'execute' && !locations.length && typeof tool.title === 'string'
-  const command = legacyCommand ? tool.title?.trim() ?? '' : execution?.command?.trim() ?? ''
+  const command = execution?.command?.trim() || (tool.kind === 'execute' && typeof tool.title === 'string' ? tool.title.trim() : '')
   const shell = /^(?:\/[^\s]+\/)?(bash|sh|zsh|fish)\s+-[a-z]*c\s+/.exec(command)
   const script = shell ? command.slice(shell[0].length).replace(/^(['"])([\s\S]*)\1$/, '$2') : command
   const lines = script.split('\n').map(line => line.trim()).filter(Boolean)
@@ -139,10 +138,11 @@ function withOutputTail(head: string | undefined, tail: string | undefined, omis
   return `${head ?? ''}${before}${omission}${after}${tail}`
 }
 
-export function CommandDetails({ execution, exitCode, running, failed, stopped, t }: Labels & {
-  execution: Execution; exitCode?: number; running: boolean; failed: boolean; stopped: boolean
+export function CommandDetails({ execution, command: fallbackCommand, exitCode, running, failed, stopped, t }: Labels & {
+  execution: Execution; command?: string; exitCode?: number; running: boolean; failed: boolean; stopped: boolean
 }) {
-  const { command, input, commandTruncated, inputTruncated, outputTruncated } = execution
+  const { command: rawCommand, input, commandTruncated, inputTruncated, outputTruncated } = execution
+  const command = rawCommand || fallbackCommand
   const omitted = t('activity.outputOmitted')
   const combined = withOutputTail(execution.output, execution.outputTail, omitted)
   const stdout = withOutputTail(execution.stdout, execution.stdoutTail, omitted)
@@ -215,25 +215,26 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
     : failed ? 'failed'
     : execution && tool.status === 'completed' ? 'completed' : undefined
   const firstErrorLine = errorText ? errorText.split('\n', 1)[0].trim() : ''
+  const showLocations = locations.length > 0 && !(tool.kind === 'execute' && summary)
   return <DisclosureRow icon={<Icon size={14} />} title={title} running={running}
-    open={open && expandable} expandable={expandable} expandOnRowClick={!locations.length || Boolean(diffs || read || search || errorText)}
+    open={open && expandable} expandable={expandable} expandOnRowClick={!showLocations || Boolean(diffs || read || search || errorText)}
     keepContentWhenOpen onToggle={() => sharedDisclosure ? sharedDisclosure(toolCallId) : setLocalOpen(value => !value)}
     collapsedContent={<>
-      {locations.length ? <>
+      {showLocations ? <>
         <span className="dchat-flow-separator" aria-hidden="true" data-shimmer-decoration>·</span>
         <FileLocation location={locations[0]} openFile={openFile} t={t} />
         {diffStat && <span className="dchat-flow-diff-stat">{diffStat}</span>}
       </>
         : (firstErrorLine ? <span className="dchat-flow-summary dchat-flow-error-summary" title={firstErrorLine}>{firstErrorLine}</span>
           : summary && summary !== title && <span className="dchat-flow-summary" title={summary}>{summary}</span>)}
-      {locations.length > 1 && <small className="dchat-flow-count">+{locations.length - 1}</small>}
+      {showLocations && locations.length > 1 && <small className="dchat-flow-count">+{locations.length - 1}</small>}
       {exitCode !== undefined ? <Tag tone="neutral" className="dchat-flow-exit">
         {failed && <span className="dchat-flow-exit-dot" aria-hidden="true" />}
         {t('activity.exitCode', { code: exitCode })}
       </Tag> : status && <small className="dchat-flow-status" data-failed={failed || undefined}>{t(status)}</small>}
     </>}>
     {open && (execution
-      ? <CommandDetails execution={execution} exitCode={exitCode} running={running} failed={failed} stopped={stopped} t={t} />
+      ? <CommandDetails execution={execution} command={command} exitCode={exitCode} running={running} failed={failed} stopped={stopped} t={t} />
       : errorText
         ? <pre className="dchat-flow-error">{errorText}</pre>
         : diffs
@@ -245,7 +246,7 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
             : search
               ? <SearchBlock {...search} maxLines={8} labels={searchLabels} className="dchat-flow-search" />
               : detailedCommand && <pre className="dchat-flow-command">{command}</pre>)}
-    {locations.length > 1 && <ul className="dchat-flow-files">{locations.slice(1).map((location, index) =>
+    {showLocations && locations.length > 1 && <ul className="dchat-flow-files">{locations.slice(1).map((location, index) =>
       <li key={index}><FileLocation location={location} openFile={openFile} t={t} /></li>)}</ul>}
     {renderToolSlot?.(tool)}
   </DisclosureRow>

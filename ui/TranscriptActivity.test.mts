@@ -51,4 +51,28 @@ test('web search detail keeps the localized globe row and stays out of workspace
   assert.equal(describeTool({ kind: 'fetch', title: 'webfetch https://example.test/a' }, t).summary, 'https://example.test/a')
   assert.equal(describeTool({ kind: 'fetch', title: 'https://example.test/b' }, t).summary, 'https://example.test/b')
   assert.equal(describeTool({ kind: 'fetch', title: 'fetch' }, t).summary, '')
+
+  // ACP execute tool calls often include cwd in locations and the command in title;
+  // collapsed rows must display the command summary rather than the cwd directory.
+  const execTool = {
+    kind: 'execute',
+    title: 'ls -la /repo',
+    status: 'completed',
+    locations: [{ path: '/repo' }],
+    execution: { output: 'README.md\n' },
+  }
+  const execDesc = describeTool(execTool, t)
+  assert.equal(execDesc.command, 'ls -la /repo')
+  assert.equal(execDesc.summary, 'ls -la /repo')
+  const execRoot = TranscriptActivity({
+    activity: { plan: [], tools: [execTool], steps: [{ kind: 'tool', tool: execTool }] },
+    t,
+    openFile: () => assert.fail('Execute command row should show command, not click cwd location'),
+    markdown,
+  }) as unknown as Element
+  const [[execRow]] = execRoot.props.children as [Element[]]
+  assert.ok(typeof execRow.type === 'function')
+  const execView: Element = execRow.type(execRow.props)
+  const [execSummary] = (execView.props.collapsedContent as Element).props.children as Element[]
+  assert.deepEqual(execSummary, jsx('span', { className: 'dchat-flow-summary', title: 'ls -la /repo', children: 'ls -la /repo' }))
 })

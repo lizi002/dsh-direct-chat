@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import { jsonFrame, jsonLines } from '../../server/json-lines.mjs'
 import { pluginVersion } from '../../server/plugin-version.mjs'
 import { metricCount, totalInput } from '../../server/persisted-metrics.mjs'
-import { toolRead, toolSearch } from '../../server/tool-preview.mjs'
+import { toolDiffs, toolLocations, toolRead, toolSearch } from '../../server/tool-preview.mjs'
 import { resultText } from '../../server/tool-result-text.mjs'
 import { spawnSessionCli } from '../common/cli-process.mjs'
 import { turnUsage } from '../common/turn-usage.mjs'
@@ -42,6 +42,7 @@ export interface AcpSessionLaunch {
 type RequestId = number | string
 type PromptBlock = Pick<EngineMedia, 'type' | 'mimeType' | 'data'> | { type: 'text'; text: string }
 type Permission = EngineEvents['permission'] & { sessionId?: string }
+type Elicitation = { sessionId?: string; mode?: string; elicitationId?: string; requestedSchema?: unknown; message?: string; url?: string; toolCallId?: string }
 type Frame = { id?: RequestId; method?: string; params?: unknown; result?: unknown; error?: { message?: string; code?: number } }
 type RawOption = {
   id?: unknown; name?: unknown; category?: unknown; description?: unknown; type?: unknown
@@ -282,12 +283,28 @@ function extractAcpToolError(rawUpdate: Record<string, unknown>, rawOutput: unkn
   return extractAcpContentText(content)
 }
 
+function extractAcpDiffs(content: unknown) {
+  if (!Array.isArray(content)) return undefined
+  const items: Array<{ path: string; oldText: string | null; newText: string }> = []
+  for (const item of content) {
+    if (!isRecord(item) || item.type !== 'diff' || typeof item.path !== 'string' || !item.path || typeof item.newText !== 'string') continue
+    items.push({
+      path: item.path,
+      oldText: typeof item.oldText === 'string' ? item.oldText : null,
+      newText: item.newText,
+    })
+  }
+  return items.length ? toolDiffs(items) : undefined
+}
+
 function buildSearchOrFetchPreview(kind: string, title: string | undefined, rawInput: Record<string, unknown> | undefined, text: string) {
   const cleaned = text.trim()
   if (!cleaned) return undefined
-  if (kind === 'fetch') {
+  if (kind === 'fetch' || kind === 'read') {
     const lines = cleaned.split(/\r?\n/)
-    const label = firstNonEmptyString(rawInput?.url, rawInput?.Url, rawInput?.uri, title) ?? 'Fetch'
+    const label = kind === 'read'
+      ? (firstNonEmptyString(rawInput?.filePath, rawInput?.file_path, rawInput?.path, rawInput?.Path, title) ?? 'Read')
+      : (firstNonEmptyString(rawInput?.url, rawInput?.Url, rawInput?.uri, title) ?? 'Fetch')
     const read = toolRead({
       label,
       lines: lines.map((line, index) => ({ number: index + 1, text: line })),
@@ -375,12 +392,27 @@ export function createAcpToolNormalizer() {
     if (resolvedTitle && resolvedTitle !== rawUpdate.title) extra.title = resolvedTitle
     if (kind && !rawUpdate.kind) extra.kind = kind
 
-    const command = typeof rawInput?.command === 'string' && rawInput.command ? rawInput.command : undefined
+    const diffs = !rawUpdate.diffs ? extractAcpDiffs(rawUpdate.content) : undefined
+    if (diffs) extra.diffs = diffs
+
+    if (!Array.isArray(rawUpdate.locations) || !rawUpdate.locations.length) {
+      if (kind === 'read' || kind === 'edit' || kind === 'write' || kind === 'delete') {
+        const path = firstNonEmptyString(rawInput?.filePath, rawInput?.file_path, rawInput?.path, rawInput?.Path, diffs?.[0]?.path)
+        const line = typeof rawInput?.line === 'number' ? rawInput.line : typeof rawInput?.offset === 'number' ? rawInput.offset : undefined
+        const locs = path ? toolLocations([{ path, ...(line ? { line } : {}) }]) : []
+        if (locs.length) extra.locations = locs
+      }
+    }
+
+    const rawCmd = typeof rawInput?.command === 'string' && rawInput.command ? rawInput.command : undefined
+    const titleCmd = kind === 'execute' && resolvedTitle && !/^(?:execute|bash|sh|shell|run_command|terminal)$/i.test(resolvedTitle)
+      ? resolvedTitle : undefined
+    const command = rawCmd ?? titleCmd
     const output = extractAcpToolOutput(rawOutput, rawUpdate.content)
     const rawExit = rawOutputObj?.exitCode ?? rawOutputObj?.exit ?? metadata?.exitCode ?? metadata?.exit
     const exitCode = typeof rawExit === 'number' && Number.isSafeInteger(rawExit) ? rawExit : undefined
 
-    if (!rawUpdate.execution && (kind === 'execute' || command || exitCode !== undefined)) {
+    if (!rawUpdate.execution && (kind === 'execute' || rawCmd || exitCode !== undefined)) {
       const execution: Record<string, unknown> = {
         ...(command ? { command } : {}),
         ...(output !== undefined ? { output } : {}),
@@ -390,7 +422,7 @@ export function createAcpToolNormalizer() {
     } else if (rawUpdate.status === 'failed' && typeof rawUpdate.error !== 'string') {
       const errText = extractAcpToolError(rawUpdate, rawOutput, rawUpdate.content)
       if (errText) extra.error = errText
-    } else if (rawUpdate.status !== 'failed' && !rawUpdate.read && !rawUpdate.search && output && (kind === 'search' || kind === 'fetch')) {
+    } else if (rawUpdate.status !== 'failed' && !diffs && !rawUpdate.read && !rawUpdate.search && output && (kind === 'search' || kind === 'fetch' || kind === 'read')) {
       const preview = buildSearchOrFetchPreview(kind, resolvedTitle, rawInput, output)
       if (preview?.read) extra.read = preview.read
       if (preview?.search) extra.search = preview.search
@@ -401,27 +433,90 @@ export function createAcpToolNormalizer() {
 }
 
 export function createReplayAccumulator() {
-  const messages: { role: 'user' | 'assistant'; text: string; thought?: string }[] = []
-  const push = (role: 'user' | 'assistant', text: string) => {
-    if (!text) return
+  type ReplayStep = { kind: 'thought'; text: string } | { kind: 'tool'; tool: Record<string, unknown> }
+  type ReplayRow = { role: 'user' | 'assistant'; text: string; phase?: 'commentary'; thought?: string; tools?: Record<string, unknown>[]; steps?: ReplayStep[] }
+  const messages: ReplayRow[] = []
+  const normalizeTool = createAcpToolNormalizer()
+  const newActivity = () => ({ thought: '', tools: new Map<string, Record<string, unknown>>(), steps: [] as ReplayStep[], toolStepById: new Map<string, Extract<ReplayStep, { kind: 'tool' }>>() })
+  let activity = newActivity()
+  let afterActivity = false
+
+  const markActivity = () => {
     const last = messages.at(-1)
-    if (last && last.role === role) last.text += text
-    else messages.push({ role, text })
+    if (last?.role === 'assistant' && last.text) {
+      last.phase = 'commentary'
+      afterActivity = true
+    }
   }
-  const pushThought = (thought: string) => {
-    if (!thought) return
-    const last = messages.at(-1)
-    if (last && last.role === 'assistant') last.thought = (last.thought ?? '') + thought
-    else messages.push({ role: 'assistant', text: '', thought })
+  const flushActivity = (target?: ReplayRow) => {
+    const thought = activity.thought.trim()
+    const tools = [...activity.tools.values()]
+    const steps = activity.steps
+      .map((step): ReplayStep => step.kind === 'thought' ? { kind: 'thought', text: step.text.trim() } : step)
+      .filter(step => step.kind !== 'thought' || step.text)
+    activity = newActivity()
+    afterActivity = false
+    if (!target && (thought || tools.length || steps.length)) {
+      target = { role: 'assistant', text: '' }
+      messages.push(target)
+    }
+    if (!target) return
+    if (thought) target.thought = target.thought ? `${target.thought}\n\n${thought}` : thought
+    if (tools.length) target.tools = [...(target.tools ?? []), ...tools]
+    if (steps.length) target.steps = [...(target.steps ?? []), ...steps]
   }
   return {
-    receive(update: Record<string, unknown>) {
-      if (update.sessionUpdate === 'user_message_chunk') push('user', chunkText(update.content))
-      else if (update.sessionUpdate === 'agent_message_chunk') push('assistant', chunkText(update.content))
-      else if (update.sessionUpdate === 'agent_thought_chunk') pushThought(chunkText(update.content))
+    receive(rawUpdate: Record<string, unknown>) {
+      const update = normalizeTool(rawUpdate)
+      if (update.sessionUpdate === 'agent_thought_chunk') {
+        const text = chunkText(update.content)
+        if (!text) return
+        if (text.trim()) markActivity()
+        activity.thought += text
+        const last = activity.steps.at(-1)
+        if (last?.kind === 'thought') last.text += text
+        else activity.steps.push({ kind: 'thought', text })
+        return
+      }
+      if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+        const toolCallId = typeof update.toolCallId === 'string' ? update.toolCallId : undefined
+        if (!toolCallId) return
+        const current = activity.tools.get(toolCallId)
+        if (!current && update.sessionUpdate === 'tool_call_update') {
+          const stored = messages.findLast(m => m.tools?.some(t => t.toolCallId === toolCallId))
+            ?.tools?.find(t => t.toolCallId === toolCallId)
+          if (stored) { Object.assign(stored, update); return }
+        }
+        markActivity()
+        const nextTool = { ...current, ...update }
+        activity.tools.set(toolCallId, nextTool)
+        const existingStep = activity.toolStepById.get(toolCallId)
+        if (existingStep) existingStep.tool = nextTool
+        else {
+          const step: Extract<ReplayStep, { kind: 'tool' }> = { kind: 'tool', tool: nextTool }
+          activity.toolStepById.set(toolCallId, step)
+          activity.steps.push(step)
+        }
+        return
+      }
+      const role = update.sessionUpdate === 'user_message_chunk' ? 'user'
+        : update.sessionUpdate === 'agent_message_chunk' ? 'assistant' : undefined
+      if (!role) return
+      const text = chunkText(update.content)
+      if (role === 'user') flushActivity()
+      if (!text) return
+      const last = messages.at(-1)
+      if (last?.role === role && !(role === 'assistant' && afterActivity)) {
+        last.text += text
+      } else {
+        const row: ReplayRow = { role, text }
+        if (role === 'assistant') flushActivity(row)
+        messages.push(row)
+      }
     },
     finish() {
-      return messages.filter(message => message.text || message.thought)
+      flushActivity()
+      return messages.filter(message => message.text || message.thought || message.tools?.length)
     },
   }
 }
@@ -441,8 +536,10 @@ export async function startAcpSession({
 
   const pending = new Map<RequestId, { resolve(reply: unknown): void; reject(cause: unknown): void; timer: NodeJS.Timeout | 0 }>()
   const permissions = new Map<string, { id: RequestId; options: Permission['options'] }>()
+  const elicitations = new Map<string, { id: RequestId }>()
   const normalizeToolUpdate = createAcpToolNormalizer()
   let requestId = 0
+  let elicitationSeq = 0
   let sessionId: string | undefined
   let acpOptions: EngineOption[] = []
   let currentOptions: EngineOption[] = []
@@ -549,6 +646,34 @@ export async function startAcpSession({
       }
       return
     }
+    if (method === 'elicitation/create' && id != null) {
+      const params = message.params as Elicitation | undefined
+      if (!turn?.sent || turn.cancelled || closing || (params?.sessionId && params.sessionId !== sessionId)) {
+        send({ id, result: { action: 'cancel' } })
+        return
+      }
+      if (params?.mode && !['form', 'url'].includes(params.mode)) {
+        send({ id, result: { action: 'decline' } })
+        return
+      }
+      const key = String(params?.elicitationId || `elicitation-${++elicitationSeq}`)
+      if (elicitations.has(key)) {
+        send({ id, result: { action: 'cancel' } })
+        return
+      }
+      const requestedSchema = isRecord(params?.requestedSchema) ? params.requestedSchema : {}
+      elicitations.set(key, { id })
+      emit('elicitation', {
+        id: key,
+        sessionId: sessionId ?? '',
+        mode: (params?.mode === 'url' ? 'url' : 'form'),
+        message: typeof params?.message === 'string' ? params.message : '',
+        ...(typeof params?.url === 'string' && params.url ? { url: params.url } : {}),
+        requestedSchema,
+        ...(typeof params?.toolCallId === 'string' && params.toolCallId ? { toolCallId: params.toolCallId } : {}),
+      })
+      return
+    }
     if (method && id != null) {
       send({ id, error: { code: -32601, message: 'Method not found' } })
       return
@@ -577,6 +702,13 @@ export async function startAcpSession({
     permissions.clear()
   }
 
+  function cancelElicitations() {
+    for (const { id } of elicitations.values()) {
+      try { send({ id, result: { action: 'cancel' } }) } catch {}
+    }
+    elicitations.clear()
+  }
+
   function failTransport(error: unknown) {
     if (transportError) return
     transportError = error
@@ -586,6 +718,7 @@ export async function startAcpSession({
     }
     pending.clear()
     permissions.clear()
+    elicitations.clear()
     void close().catch(() => {})
   }
 
@@ -606,6 +739,7 @@ export async function startAcpSession({
     if (!turn.sent) return
     send({ method: 'session/cancel', params: { sessionId } })
     cancelPermissions()
+    cancelElicitations()
     turn.timer = setTimeout(() => {
       failTransport(new Error(`${label} ACP did not finish the cancelled turn`))
     }, 15_000).unref()
@@ -660,6 +794,7 @@ export async function startAcpSession({
       clearTimeout(turn.timer)
       turn = undefined
       cancelPermissions()
+      cancelElicitations()
     }
   }
 
@@ -712,10 +847,26 @@ export async function startAcpSession({
     send({ id: permission.id, result: { outcome: { outcome: 'selected', optionId } } })
   }
 
+  function elicit(id: string, response: { action?: string; content?: unknown } = {}) {
+    requireOpen()
+    const entry = elicitations.get(id)
+    if (!entry) throw new Error(`${label} elicitation request has expired`)
+    const action = response?.action
+    if (action !== 'accept' && action !== 'decline' && action !== 'cancel') {
+      throw new Error(`Unknown ${label} elicitation action`)
+    }
+    elicitations.delete(id)
+    if (action === 'accept') {
+      send({ id: entry.id, result: { action: 'accept', content: isRecord(response?.content) ? response.content : {} } })
+    } else {
+      send({ id: entry.id, result: { action } })
+    }
+  }
+
   try {
     const initialized = await request('initialize', {
       protocolVersion: 1,
-      clientCapabilities: {},
+      clientCapabilities: { elicitation: { form: {} } },
       clientInfo: { name: 'dsh-direct-chat', version: pluginVersion },
     })
     if (initialized?.protocolVersion !== 1) throw new Error(`Unsupported ${label} ACP protocol version`)
@@ -770,6 +921,7 @@ export async function startAcpSession({
       prompt,
       configure,
       approve,
+      elicit,
       cancel,
       close,
     }

@@ -376,7 +376,7 @@ rl.on('line', line => {
   const replayed = await engine.history.messages(listed[0]!)
   assert.deepEqual(replayed, [
     { role: 'user', text: 'saved prompt' },
-    { role: 'assistant', text: 'saved answer', thought: 'saved thought' },
+    { role: 'assistant', text: 'saved answer', thought: 'saved thought', steps: [{ kind: 'thought', text: 'saved thought' }] },
   ])
 
   // 2) Legacy models/modes without DSH.
@@ -521,4 +521,29 @@ test('createAcpToolNormalizer populates search/fetch titles, previews, and faile
   })
   assert.equal(fetchFailed.title, 'webfetch: https://blocked.test')
   assert.equal(fetchFailed.error, 'HTTP 403 Forbidden')
+
+  // Execute tool with command in title (no rawInput.command) populates execution.command.
+  const execDone = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'e-1',
+    kind: 'execute',
+    title: 'git status --short',
+    status: 'completed',
+    locations: [{ path: '/repo' }],
+    rawOutput: { output: ' M index.mts\n', exitCode: 0 },
+  })
+  assert.deepEqual(execDone.execution, { command: 'git status --short', output: ' M index.mts\n', exitCode: 0 })
+
+  // Edit tool with ACP spec diff content populates diffs + locations.
+  const editDone = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'ed-1',
+    kind: 'edit',
+    title: 'edit',
+    status: 'completed',
+    content: [{ type: 'diff', path: '/repo/a.ts', oldText: 'const a = 1\n', newText: 'const a = 2\n' }],
+  })
+  const editDiffs = editDone.diffs as Array<{ path: string }>
+  assert.equal(editDiffs?.[0]?.path, '/repo/a.ts')
+  assert.deepEqual(editDone.locations, [{ path: '/repo/a.ts' }])
 })

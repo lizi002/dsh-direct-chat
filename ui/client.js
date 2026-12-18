@@ -26642,8 +26642,7 @@ function describeTool(tool, t) {
   const knownKind = kind != null && Object.hasOwn(toolIcons, kind);
   const Icon = knownKind ? toolIcons[kind] : import_dsh_client_ui_primitives26.IconSparkleRegular;
   const title = knownKind ? t(`activity.${kind}`) : tool.title || t("permission.tool");
-  const legacyCommand = !execution && tool.kind === "execute" && !locations.length && typeof tool.title === "string";
-  const command = legacyCommand ? tool.title?.trim() ?? "" : execution?.command?.trim() ?? "";
+  const command = execution?.command?.trim() || (tool.kind === "execute" && typeof tool.title === "string" ? tool.title.trim() : "");
   const shell = /^(?:\/[^\s]+\/)?(bash|sh|zsh|fish)\s+-[a-z]*c\s+/.exec(command);
   const script = shell ? command.slice(shell[0].length).replace(/^(['"])([\s\S]*)\1$/, "$2") : command;
   const lines = script.split("\n").map((line2) => line2.trim()).filter(Boolean);
@@ -26685,8 +26684,9 @@ function withOutputTail(head, tail, omission) {
   const after = tail.startsWith("\n") ? "" : "\n";
   return `${head ?? ""}${before}${omission}${after}${tail}`;
 }
-function CommandDetails({ execution, exitCode, running, failed, stopped, t }) {
-  const { command, input, commandTruncated, inputTruncated, outputTruncated } = execution;
+function CommandDetails({ execution, command: fallbackCommand, exitCode, running, failed, stopped, t }) {
+  const { command: rawCommand, input, commandTruncated, inputTruncated, outputTruncated } = execution;
+  const command = rawCommand || fallbackCommand;
   const omitted = t("activity.outputOmitted");
   const combined = withOutputTail(execution.output, execution.outputTail, omitted);
   const stdout = withOutputTail(execution.stdout, execution.stdoutTail, omitted);
@@ -26763,6 +26763,7 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
   const expandable = Boolean(execution || detailedCommand || diffs || read || search || errorText) || locations.length > 1;
   const status = running ? tool.status : stopped && execution ? "activity.stopped" : failed ? "failed" : execution && tool.status === "completed" ? "completed" : void 0;
   const firstErrorLine = errorText ? errorText.split("\n", 1)[0].trim() : "";
+  const showLocations = locations.length > 0 && !(tool.kind === "execute" && summary);
   return /* @__PURE__ */ (0, import_jsx_runtime50.jsxs)(
     import_dsh_client_ui_primitives26.DisclosureRow,
     {
@@ -26771,16 +26772,16 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
       running,
       open: open && expandable,
       expandable,
-      expandOnRowClick: !locations.length || Boolean(diffs || read || search || errorText),
+      expandOnRowClick: !showLocations || Boolean(diffs || read || search || errorText),
       keepContentWhenOpen: true,
       onToggle: () => sharedDisclosure ? sharedDisclosure(toolCallId) : setLocalOpen((value) => !value),
       collapsedContent: /* @__PURE__ */ (0, import_jsx_runtime50.jsxs)(import_jsx_runtime50.Fragment, { children: [
-        locations.length ? /* @__PURE__ */ (0, import_jsx_runtime50.jsxs)(import_jsx_runtime50.Fragment, { children: [
+        showLocations ? /* @__PURE__ */ (0, import_jsx_runtime50.jsxs)(import_jsx_runtime50.Fragment, { children: [
           /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("span", { className: "dchat-flow-separator", "aria-hidden": "true", "data-shimmer-decoration": true, children: "\xB7" }),
           /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(FileLocation, { location: locations[0], openFile, t }),
           diffStat && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("span", { className: "dchat-flow-diff-stat", children: diffStat })
         ] }) : firstErrorLine ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("span", { className: "dchat-flow-summary dchat-flow-error-summary", title: firstErrorLine, children: firstErrorLine }) : summary && summary !== title && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("span", { className: "dchat-flow-summary", title: summary, children: summary }),
-        locations.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime50.jsxs)("small", { className: "dchat-flow-count", children: [
+        showLocations && locations.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime50.jsxs)("small", { className: "dchat-flow-count", children: [
           "+",
           locations.length - 1
         ] }),
@@ -26790,7 +26791,7 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
         ] }) : status && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("small", { className: "dchat-flow-status", "data-failed": failed || void 0, children: t(status) })
       ] }),
       children: [
-        open && (execution ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(CommandDetails, { execution, exitCode, running, failed, stopped, t }) : errorText ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("pre", { className: "dchat-flow-error", children: errorText }) : diffs ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(import_dsh_client_ui_primitives26.DiffBlock, { diffs, maxLines: 9, labels: diffLabels, className: "dchat-flow-diff" }) : read ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(
+        open && (execution ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(CommandDetails, { execution, command, exitCode, running, failed, stopped, t }) : errorText ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("pre", { className: "dchat-flow-error", children: errorText }) : diffs ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(import_dsh_client_ui_primitives26.DiffBlock, { diffs, maxLines: 9, labels: diffLabels, className: "dchat-flow-diff" }) : read ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(
           import_dsh_client_ui_primitives26.ReadBlock,
           {
             label: read.label,
@@ -26802,7 +26803,7 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
             className: "dchat-flow-read"
           }
         ) : search ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(import_dsh_client_ui_primitives26.SearchBlock, { ...search, maxLines: 8, labels: searchLabels, className: "dchat-flow-search" }) : detailedCommand && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("pre", { className: "dchat-flow-command", children: command })),
-        locations.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("ul", { className: "dchat-flow-files", children: locations.slice(1).map((location, index2) => /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(FileLocation, { location, openFile, t }) }, index2)) }),
+        showLocations && locations.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("ul", { className: "dchat-flow-files", children: locations.slice(1).map((location, index2) => /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(FileLocation, { location, openFile, t }) }, index2)) }),
         renderToolSlot?.(tool)
       ]
     }

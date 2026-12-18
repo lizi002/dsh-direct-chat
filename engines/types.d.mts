@@ -135,6 +135,8 @@ export interface EngineSession {
   close(): Result<void>
   /** Required only for engines that emit permission requests. */
   approve?(toolCallId: string, optionId: string): Result<void>
+  /** Required only for engines that emit elicitation/create requests. */
+  elicit?(id: string, response: { action?: string; content?: unknown }): Result<void>
   /** Default: wait for acknowledgement. Deferred sessions can accept queued input while waiting. */
   readonly steeringConfirmation?: 'immediate' | 'deferred'
   /** Abort releases this acknowledgement wait only, never a subsequent turn. */
