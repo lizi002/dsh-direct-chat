@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createAgyReplay } from '../server/agy-acp-replay.mjs'
+import { createAgyReplay } from '../engines/agy/acp-replay.mjs'
 
 test('only substantive thought splits an assistant reply; spaces between thought chunks survive', () => {
   const replay = createAgyReplay()

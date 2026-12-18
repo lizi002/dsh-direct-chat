@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agyDataDirectory } from "./agy-session-history.mjs";
 import { claudeDirectory, codexDirectory } from "./cli-directory.mjs";
-import { codexPaths } from "../engines/codex-environment.mjs";
+import { codexPaths } from "../engines/codex/environment.mjs";
 import { compactMessages } from "./transcript-activity.mjs";
 function createImportReader(catalog) {
   const read = async (entry) => {

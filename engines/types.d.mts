@@ -175,17 +175,81 @@ export type ResetCreditRequest = {
 }
 export type ResetCreditOutcome = 'reset' | 'nothingToReset' | 'noCredit' | 'alreadyRedeemed'
 
+export interface EngineMeta {
+  /** Safe inline data:image/*;base64,... icon (<= 64 KiB). Remote URLs are rejected. */
+  readonly icon?: string
+  readonly accentColor?: string
+  readonly [key: string]: unknown
+}
+
+export interface EngineSummaryInput {
+  readonly cwd?: string
+  readonly env?: Readonly<Record<string, string | undefined>>
+  readonly extraArgs?: readonly string[]
+  readonly modelProvider?: string
+  readonly model?: string
+  readonly prompt: string
+  readonly system: string
+  readonly signal: AbortSignal
+}
+
+export type EngineSummarizer = (input: EngineSummaryInput) => Promise<{ readonly summary: string; readonly model: string }>
+
+export interface EngineIsolation {
+  env(dir: string): Readonly<Record<string, string | undefined>>
+  prepareHome?(dir: string): void
+  nativeRoot?(home: string): string
+  isolatedRoot?(dir: string): string
+}
+
+export interface EngineSessionConfigAdapter {
+  supportsSource(context: {
+    readonly profileId: string
+    readonly kind: string
+    readonly env: Readonly<Record<string, string>>
+    readonly baseUrl?: string
+  }): boolean
+  prepareLaunch(context: {
+    readonly cwd: string
+    readonly configId: string
+    readonly skills: readonly { readonly name: string; readonly path: string }[]
+    readonly mcpServers: Readonly<Record<string, unknown>>
+    readonly env?: Readonly<Record<string, string | undefined>>
+    readonly signal: AbortSignal
+  }): Result<{
+    readonly env?: Readonly<Record<string, string | undefined>>
+    readonly extraArgs?: readonly string[]
+    cleanup?(): void | Promise<void>
+  }>
+}
+
 /** Public CLI extension points. DSH native chat is not a CLI engine. */
 interface Definition<Entry extends EngineHistoryEntry, Names extends keyof EngineEvents, Session extends EngineSession> {
   readonly id: string
   readonly label: string
+  readonly meta?: EngineMeta
   /** Advertise only if start() supplies the corresponding independent operation. */
-  readonly capabilities?: { readonly sideQuestion?: boolean; readonly [key: string]: unknown }
+  readonly capabilities?: {
+    readonly sideQuestion?: boolean
+    readonly cacheWriteOptional?: boolean
+    readonly dynamicCatalog?: boolean
+    readonly titleModel?: boolean
+    readonly deferredSteeringHistory?: boolean
+    readonly sessionConfig?: boolean
+    readonly [key: string]: unknown
+  }
   /** Requires a matching administrator grant on this module. */
   readonly dshProtocol?: DshProtocol
   start(context: EngineStartContext<Names>): Result<Session>
   /** Opt in to switching default/env sources. Only list overrides that preserve access to the same native history. */
   readonly sharedHistoryEnv?: readonly string[]
+  /** Optional isolated account directory layout and environment builder. */
+  readonly isolation?: EngineIsolation
+  /** Optional named session-configuration (user skills / MCP subset) adapter. */
+  readonly sessionConfigAdapter?: EngineSessionConfigAdapter
+  /** Optional one-shot source-model summarizer for handoff and message drafting. */
+  summarize?: EngineSummarizer
+  readonly transcriptVersion?: number
   terminalResumeArgs?: TerminalResumeArgs
   resumeEmpty?: boolean
   replayHistory?: boolean

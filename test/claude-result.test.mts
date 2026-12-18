@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { settleClaudeResult } from '../server/claude-result.mjs'
+import { settleClaudeResult } from '../engines/claude/result.mjs'
 
 function settle(message: Parameters<typeof settleClaudeResult>[0], state: Partial<Omit<Parameters<typeof settleClaudeResult>[1], 'result'>> = {}) {
   const result = Promise.withResolvers<{ stopReason: string }>()

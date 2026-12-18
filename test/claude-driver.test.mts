@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { EngineUpdate } from '../engines/types.mjs'
-import { claudeAdapter } from '../server/claude-driver.mjs'
+import { claudeAdapter } from '../engines/claude/driver.mjs'
 import { approvalPrompt, elicitationPrompt } from '../server/cli-prompts.mjs'
 import { CANCELLED, cliTurnSession, type CliTurn } from '../server/cli-turn-session.mjs'
 

@@ -139,7 +139,7 @@ test('workspace archive archives idle archivable sessions for the target cwd and
   `)
   await writeFile(join(temp, 'registry.mjs'), `
     import { entries } from './server/native-history.mjs'
-    import { engine as codexEngine } from ${JSON.stringify(new URL('../engines/codex.mjs', import.meta.url).href)}
+    import { engine as codexEngine } from ${JSON.stringify(new URL('../engines/codex/engine.mjs', import.meta.url).href)}
     export let settleTurn
     export const archivedCalls = []
     async function start({ resumeId }) {
@@ -237,7 +237,7 @@ test('workspace archive archives idle archivable sessions for the target cwd and
 })
 
 test('engines with localArchive archive and restore locally in DSH without touching native CLI storage', async t => {
-  const { default: claudeEngine } = await import('../engines/claude.mjs')
+  const { default: claudeEngine } = await import('../engines/claude/engine.mjs')
   assert.equal(claudeEngine.localArchive, true)
 
   const { temp, store, defer } = await fixtureHome(t, 'dchat-local-archive-')

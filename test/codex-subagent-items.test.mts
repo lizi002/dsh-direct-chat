@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { codexSubagentItems } from '../server/codex-subagent-items.mjs'
+import { codexSubagentItems } from '../engines/codex/subagent-items.mjs'
 
 test('Codex remembers only matching child threads and reuses verified ancestry', async () => {
   const reads: string[] = []

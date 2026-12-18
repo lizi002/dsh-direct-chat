@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { history } from '../../engines/agy-history.mjs'
+import { history } from '../../engines/agy/history.mjs'
 
 async function measure(file: string, remoteId: string, count: number, lastLength: number) {
   global.gc?.()

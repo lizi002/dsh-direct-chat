@@ -92,7 +92,7 @@ async function checkIsolation() {
 
 async function smoke() {
   type Message = EngineEvents['history']['messages'][number]
-  const { engine } = await import('../../engines/agy.mjs')
+  const { engine } = await import('../../engines/agy/engine.mjs')
   const home = isolatedHome
   const cwd = join(home, 'work')
   const data = join(home, '.gemini', 'antigravity-cli')

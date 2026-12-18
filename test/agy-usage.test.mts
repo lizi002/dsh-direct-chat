@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { agyAccountUsage, agyUsageReport } from '../server/agy-usage.mjs'
+import { agyAccountUsage, agyUsageReport } from '../engines/agy/usage.mjs'
 import { accountLimitGroups } from '../ui/session-status.mts'
 import { writeCli } from './fixtures/node-cli.mts'
 

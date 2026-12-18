@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { list } from '../server/claude-index.mjs'
+import { list } from '../engines/claude/index.mjs'
 
 test('Claude index shortens new and legacy cached first prompts before returning or saving', async t => {
   const home = await mkdtemp(join(tmpdir(), 'claude-index-cache-'))

@@ -19,6 +19,7 @@ import type { Session } from './chat-api.mts'
 import type { AgentSummary } from './session-subagents.tsx'
 import type { Tool } from './session-events.mts'
 import type { RecipientContext } from './recipient-candidates.mts'
+import type { RenderDirectChatSlot } from './public-slots.ts'
 
 export type DirectChatRightbarInput = Omit<WorkspacePaneProps, 'controller' | 'workspaceSidebar' | 'contextMenus' | 'panelSource' | 'panelId' | 'terminalHost' | 't' | 'forgeT'>
 export type Navigation = ReturnType<typeof createNavigation>
@@ -41,6 +42,7 @@ export type DirectChatProps = ApplicableHostProps & Pick<ComponentProps<typeof S
   composerControls: HostObservable<ComposerControls>
   statusStore: ReturnType<typeof createDirectStatusStore>
   nativeFailures: ReturnType<typeof createNativeFailures>
+  renderSlot?: RenderDirectChatSlot
   t: Translate
 }
 
@@ -51,7 +53,7 @@ export type RuntimeSummary = {
   nativeConflict: boolean; stop: ((sessionId: string, jobId: string) => Promise<boolean>) | null
 }
 export type SessionPaneProps = Pick<DirectChatProps, 'navigation' | 'startNative' | 'instantHandoff' | 'openDirect' |
-  'openNative' | 'performanceSettings' | 'submissionSettings' | 'renderFactorySlot' | 'workspaceSource' | 'engineSource' |
+  'openNative' | 'performanceSettings' | 'submissionSettings' | 'renderFactorySlot' | 'renderSlot' | 'workspaceSource' | 'engineSource' |
   'diffController' | 'queueDock' | 'questionComposer' | 'composerControls' | 't'> & {
     target: ReturnType<Navigation['getSnapshot']>
     engine?: string

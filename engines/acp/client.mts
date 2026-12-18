@@ -1,0 +1,646 @@
+import { resolve } from 'node:path'
+import { jsonFrame, jsonLines } from '../../server/json-lines.mjs'
+import { pluginVersion } from '../../server/plugin-version.mjs'
+import { metricCount, totalInput } from '../../server/persisted-metrics.mjs'
+import { spawnSessionCli } from '../common/cli-process.mjs'
+import { turnUsage } from '../common/turn-usage.mjs'
+import type { DshConnection, EngineEmit, EngineEvents, EngineMedia, EngineOption, EngineSession, EngineUpdate } from '../types.mjs'
+
+export type AcpMcpServer =
+  | {
+    readonly type?: 'stdio'
+    readonly name: string
+    readonly command: string
+    readonly args?: readonly string[]
+    readonly env?: readonly { readonly name: string; readonly value: string }[]
+  }
+  | {
+    readonly type: 'http' | 'sse'
+    readonly name: string
+    readonly url: string
+    readonly headers?: readonly { readonly name: string; readonly value: string }[]
+  }
+
+export interface AcpSessionLaunch {
+  readonly label: string
+  readonly command: string
+  readonly args: readonly string[]
+  readonly cwd: string
+  readonly env?: NodeJS.ProcessEnv
+  readonly dsh?: DshConnection
+  readonly resumeId?: string
+  readonly forkFrom?: string
+  readonly replayHistory?: boolean
+  readonly mcpServers?: readonly AcpMcpServer[]
+  readonly requestTimeoutMs?: number
+  readonly signal: AbortSignal
+  readonly emit: EngineEmit<keyof EngineEvents>
+}
+
+type RequestId = number | string
+type PromptBlock = Pick<EngineMedia, 'type' | 'mimeType' | 'data'> | { type: 'text'; text: string }
+type Permission = EngineEvents['permission'] & { sessionId?: string }
+type Frame = { id?: RequestId; method?: string; params?: unknown; result?: unknown; error?: { message?: string; code?: number } }
+type RawOption = {
+  id?: unknown; name?: unknown; category?: unknown; description?: unknown; type?: unknown
+  currentValue?: unknown; options?: unknown
+}
+type LegacyModels = {
+  currentModelId?: unknown
+  availableModels?: readonly { modelId?: unknown; name?: unknown; description?: unknown }[]
+}
+type LegacyModes = {
+  currentModeId?: unknown
+  availableModes?: readonly { id?: unknown; name?: unknown; description?: unknown }[]
+}
+type SessionReply = { sessionId?: string; configOptions?: RawOption[]; models?: LegacyModels; modes?: LegacyModes }
+type TurnReply = {
+  stopReason?: string
+  usage?: Partial<Record<'inputTokens' | 'outputTokens' | 'cachedReadTokens' | 'cachedWriteTokens' | 'thoughtTokens', number>>
+}
+type Replies = {
+  initialize: {
+    protocolVersion?: number
+    agentInfo?: { name?: string; version?: string }
+    authMethods?: readonly { id?: string; name?: string; description?: string }[]
+    agentCapabilities?: {
+      promptCapabilities?: { image?: boolean; audio?: boolean }
+      mcpCapabilities?: { http?: boolean; sse?: boolean }
+      loadSession?: boolean
+      sessionCapabilities?: { fork?: unknown; load?: unknown; close?: unknown; list?: unknown; resume?: unknown }
+      session_capabilities?: { fork?: unknown; close?: unknown; list?: unknown }
+    }
+  }
+  'session/new': SessionReply
+  'session/resume': SessionReply
+  'session/load': SessionReply
+  'session/fork': SessionReply
+  'session/set_config_option': SessionReply
+  'session/set_model': unknown
+  'session/set_mode': unknown
+  'session/close': unknown
+  'session/prompt': TurnReply
+}
+
+const cancelledPermission = { outcome: { outcome: 'cancelled' } }
+const controlUpdates = new Set(['available_commands_update', 'config_option_update', 'current_mode_update', 'session_info_update', 'usage_update'])
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function normalizeChoices(raw: unknown): EngineOption['options'] {
+  if (!Array.isArray(raw)) return []
+  const result: Array<{ value: string; name: string; description?: string } | { group: string; name: string; options: { value: string; name: string; description?: string }[] }> = []
+  for (const item of raw) {
+    if (!isRecord(item)) continue
+    if (typeof item.value === 'string' && typeof item.name === 'string') {
+      result.push({
+        value: item.value,
+        name: item.name,
+        ...(typeof item.description === 'string' ? { description: item.description } : {}),
+      })
+    } else if (typeof item.group === 'string' && typeof item.name === 'string' && Array.isArray(item.options)) {
+      const grouped = item.options
+        .filter((opt): opt is Record<string, unknown> => isRecord(opt) && typeof opt.value === 'string' && typeof opt.name === 'string')
+        .map(opt => ({
+          value: opt.value as string,
+          name: opt.name as string,
+          ...(typeof opt.description === 'string' ? { description: opt.description } : {}),
+        }))
+      if (grouped.length) result.push({ group: item.group, name: item.name, options: grouped })
+    }
+  }
+  return result
+}
+
+function normalizeOptions(raw: unknown): EngineOption[] {
+  if (!Array.isArray(raw)) return []
+  const out: EngineOption[] = []
+  for (const item of raw) {
+    if (!isRecord(item) || typeof item.id !== 'string' || typeof item.name !== 'string') continue
+    if (item.type !== undefined && item.type !== 'select') continue
+    const options = normalizeChoices(item.options)
+    out.push({
+      id: item.id,
+      name: item.name,
+      ...(typeof item.category === 'string' ? { category: item.category } : {}),
+      ...(typeof item.description === 'string' ? { description: item.description } : {}),
+      type: 'select',
+      currentValue: typeof item.currentValue === 'string' ? item.currentValue : '',
+      options,
+    })
+  }
+  return out
+}
+
+function normalizeLegacySessionOptions(session: SessionReply | undefined): { options: EngineOption[]; legacy: boolean } {
+  if (!session) return { options: [], legacy: false }
+  if (Array.isArray(session.configOptions)) {
+    return { options: normalizeOptions(session.configOptions), legacy: false }
+  }
+  const out: EngineOption[] = []
+  if (isRecord(session.models) && Array.isArray(session.models.availableModels)) {
+    const choices = session.models.availableModels
+      .filter((item): item is Record<string, unknown> => isRecord(item) && typeof item.modelId === 'string' && typeof item.name === 'string')
+      .map(item => ({
+        value: item.modelId as string,
+        name: item.name as string,
+        ...(typeof item.description === 'string' ? { description: item.description } : {}),
+      }))
+    if (choices.length) {
+      out.push({
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: typeof session.models.currentModelId === 'string' ? session.models.currentModelId : choices[0].value,
+        options: choices,
+      })
+    }
+  }
+  if (isRecord(session.modes) && Array.isArray(session.modes.availableModes)) {
+    const choices = session.modes.availableModes
+      .filter((item): item is Record<string, unknown> => isRecord(item) && typeof item.id === 'string' && typeof item.name === 'string')
+      .map(item => ({
+        value: item.id as string,
+        name: item.name as string,
+        ...(typeof item.description === 'string' ? { description: item.description } : {}),
+      }))
+    if (choices.length) {
+      out.push({
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        currentValue: typeof session.modes.currentModeId === 'string' ? session.modes.currentModeId : choices[0].value,
+        options: choices,
+      })
+    }
+  }
+  return { options: out, legacy: out.length > 0 }
+}
+
+function isDshManagedOption(option: EngineOption) {
+  return option.id === 'model' || option.category === 'model' ||
+    option.id === 'effort' || option.id === 'reasoning_effort' ||
+    option.category === 'thought_level' || option.category === 'reasoning'
+}
+
+function buildDshOptions(dsh: DshConnection): EngineOption[] {
+  const { controls } = dsh
+  const out: EngineOption[] = []
+  if (controls.models.length) {
+    out.push({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: controls.model,
+      options: controls.models.map(item => ({ value: item.id, name: item.name })),
+    })
+  }
+  if (controls.effort?.options.length) {
+    out.push({
+      id: 'reasoning_effort',
+      name: 'Reasoning effort',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: controls.effort.currentValue,
+      options: controls.effort.options,
+    })
+  }
+  return out
+}
+
+function mergeSessionOptions(acpOptions: readonly EngineOption[], dsh?: DshConnection): EngineOption[] {
+  if (!dsh) return [...acpOptions]
+  return [...buildDshOptions(dsh), ...acpOptions.filter(option => !isDshManagedOption(option))]
+}
+
+function filterMcpServers(
+  servers: readonly AcpMcpServer[],
+  caps?: { http?: boolean; sse?: boolean },
+): readonly AcpMcpServer[] {
+  return servers.filter(server => {
+    if (server.type === 'http') return caps?.http === true
+    if (server.type === 'sse') return caps?.sse === true
+    return true
+  })
+}
+
+function chunkText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (isRecord(content) && content.type === 'text' && typeof content.text === 'string') return content.text
+  if (Array.isArray(content)) return content.map(chunkText).join('')
+  return ''
+}
+
+function normalizeToolUpdate(rawUpdate: Record<string, unknown>): Record<string, unknown> {
+  if ((rawUpdate.sessionUpdate !== 'tool_call' && rawUpdate.sessionUpdate !== 'tool_call_update') || rawUpdate.execution) {
+    return rawUpdate
+  }
+  const rawInput = isRecord(rawUpdate.rawInput) ? rawUpdate.rawInput : undefined
+  const rawOutput = isRecord(rawUpdate.rawOutput) ? rawUpdate.rawOutput : undefined
+  const metadata = rawOutput && isRecord(rawOutput.metadata) ? rawOutput.metadata : undefined
+  const command = typeof rawInput?.command === 'string' && rawInput.command ? rawInput.command : undefined
+  let output: string | undefined
+  if (typeof rawOutput?.output === 'string') {
+    output = rawOutput.output
+  } else if (typeof metadata?.output === 'string') {
+    output = metadata.output
+  } else if (Array.isArray(rawUpdate.content)) {
+    const joined = rawUpdate.content
+      .filter((item): item is Record<string, unknown> => isRecord(item) && item.type === 'content' && isRecord(item.content) && item.content.type === 'text' && typeof item.content.text === 'string')
+      .map(item => (item.content as { text: string }).text)
+      .join('')
+    if (joined) output = joined
+  }
+  const rawExit = rawOutput?.exitCode ?? rawOutput?.exit ?? metadata?.exitCode ?? metadata?.exit
+  const exitCode = typeof rawExit === 'number' && Number.isSafeInteger(rawExit) ? rawExit : undefined
+  if (rawUpdate.kind !== 'execute' && !command && exitCode === undefined) return rawUpdate
+  const execution: Record<string, unknown> = {
+    ...(command ? { command } : {}),
+    ...(output !== undefined ? { output } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
+  }
+  return Object.keys(execution).length ? { ...rawUpdate, execution } : rawUpdate
+}
+
+export function createReplayAccumulator() {
+  const messages: { role: 'user' | 'assistant'; text: string; thought?: string }[] = []
+  const push = (role: 'user' | 'assistant', text: string) => {
+    if (!text) return
+    const last = messages.at(-1)
+    if (last && last.role === role) last.text += text
+    else messages.push({ role, text })
+  }
+  const pushThought = (thought: string) => {
+    if (!thought) return
+    const last = messages.at(-1)
+    if (last && last.role === 'assistant') last.thought = (last.thought ?? '') + thought
+    else messages.push({ role: 'assistant', text: '', thought })
+  }
+  return {
+    receive(update: Record<string, unknown>) {
+      if (update.sessionUpdate === 'user_message_chunk') push('user', chunkText(update.content))
+      else if (update.sessionUpdate === 'agent_message_chunk') push('assistant', chunkText(update.content))
+      else if (update.sessionUpdate === 'agent_thought_chunk') pushThought(chunkText(update.content))
+    },
+    finish() {
+      return messages.filter(message => message.text || message.thought)
+    },
+  }
+}
+
+export async function startAcpSession({
+  label, command, args, cwd, env, dsh, resumeId, forkFrom, replayHistory, mcpServers = [],
+  requestTimeoutMs = 30_000, signal, emit,
+}: AcpSessionLaunch): Promise<EngineSession & { approve: NonNullable<EngineSession['approve']> }> {
+  signal.throwIfAborted()
+  const directory = resolve(cwd)
+  const spawnEnv = env ? { ...process.env, ...env } : undefined
+  const child = spawnSessionCli(label, command, [...args], {
+    cwd: directory,
+    ...(spawnEnv ? { env: spawnEnv } : {}),
+    stdio: ['pipe', 'pipe', 'ignore'],
+  }, failTransport)
+
+  const pending = new Map<RequestId, { resolve(reply: unknown): void; reject(cause: unknown): void; timer: NodeJS.Timeout | 0 }>()
+  const permissions = new Map<string, { id: RequestId; options: Permission['options'] }>()
+  let requestId = 0
+  let sessionId: string | undefined
+  let acpOptions: EngineOption[] = []
+  let currentOptions: EngineOption[] = []
+  let legacyConfig = false
+  let supportsClose = false
+  let capabilities: { image?: boolean; audio?: boolean; imageMimeTypes?: readonly string[]; fork?: boolean } = {}
+  let replay: ReturnType<typeof createReplayAccumulator> | undefined
+  let turn: { sent: boolean; cancelled: boolean; timer?: NodeJS.Timeout } | undefined
+  let transportError: unknown
+  let closing: Promise<void> | undefined
+
+  const exited = new Promise<true>(done => child.once('close', async (code, exitSignal) => {
+    await reading
+    failTransport(new Error(`${label} ACP exited (${exitSignal ?? code})`))
+    done(true)
+  }))
+
+  child.stdin.on('error', failTransport)
+
+  function receiveLine(line: string) {
+    if (!line.trim() || transportError) return
+    let message: Frame
+    try {
+      message = JSON.parse(line)
+    } catch {
+      failTransport(new Error(`Invalid ${label} ACP message`))
+      return
+    }
+    try {
+      receive(message)
+    } catch (error) {
+      failTransport(error)
+    }
+  }
+
+  const reading = (async () => {
+    for await (const line of jsonLines(child.stdout)) receiveLine(line)
+  })().catch(failTransport)
+
+  signal.addEventListener('abort', abort, { once: true })
+
+  function send(message: Record<string, unknown>) {
+    if (transportError) throw transportError
+    try {
+      child.stdin.write(jsonFrame({ jsonrpc: '2.0', ...message }))
+    } catch (error) {
+      failTransport(error)
+      throw error
+    }
+  }
+
+  function request<M extends keyof Replies>(method: M, params: Record<string, unknown>, timeout = requestTimeoutMs): Promise<Replies[M]> {
+    if (transportError) return Promise.reject(transportError)
+    const id = ++requestId
+    return new Promise((resolvePromise, rejectPromise) => {
+      const timer = timeout ? setTimeout(() => {
+        pending.delete(id)
+        rejectPromise(new Error(`${label} ACP timed out during ${method}`))
+      }, timeout).unref() : 0
+      pending.set(id, { resolve: value => resolvePromise(value as Replies[M]), reject: rejectPromise, timer })
+      send({ id, method, params })
+    })
+  }
+
+  function receive(message: Frame) {
+    const { id, method, result, error } = message
+    if (method === 'session/update') {
+      const params = isRecord(message.params) ? message.params : undefined
+      const rawUpdate = params && isRecord(params.update) ? params.update : undefined
+      if (!rawUpdate || typeof rawUpdate.sessionUpdate !== 'string') return
+      const expected = sessionId ?? resumeId
+      if (expected && typeof params?.sessionId === 'string' && params.sessionId !== expected) return
+      if (replay && !controlUpdates.has(rawUpdate.sessionUpdate)) {
+        replay.receive(rawUpdate)
+        return
+      }
+      if (rawUpdate.sessionUpdate === 'config_option_update') {
+        if (!Array.isArray(rawUpdate.configOptions)) return
+        acpOptions = normalizeOptions(rawUpdate.configOptions)
+        legacyConfig = false
+        currentOptions = mergeSessionOptions(acpOptions, dsh)
+        emit('update', { update: { sessionUpdate: 'config_option_update', configOptions: currentOptions } })
+        return
+      }
+      if (rawUpdate.sessionUpdate === 'current_mode_update') {
+        if (typeof rawUpdate.currentModeId !== 'string') return
+        acpOptions = acpOptions.map(option => option.id === 'mode' ? { ...option, currentValue: rawUpdate.currentModeId as string } : option)
+        currentOptions = mergeSessionOptions(acpOptions, dsh)
+        emit('update', { update: { sessionUpdate: 'config_option_update', configOptions: currentOptions } })
+        return
+      }
+      if (!turn && !controlUpdates.has(rawUpdate.sessionUpdate) && (!sessionId || closing)) return
+      emit('update', { update: normalizeToolUpdate(rawUpdate) as unknown as EngineUpdate })
+      return
+    }
+    if (method === 'session/request_permission' && id != null) {
+      const params = message.params as Permission | undefined
+      const key = params?.toolCall?.toolCallId
+      if (!turn?.sent || turn.cancelled || closing || !key || (params.sessionId && params.sessionId !== sessionId) || permissions.has(key)) {
+        send({ id, result: cancelledPermission })
+      } else {
+        permissions.set(key, { id, options: params.options })
+        emit('permission', params)
+      }
+      return
+    }
+    if (method && id != null) {
+      send({ id, error: { code: -32601, message: 'Method not found' } })
+      return
+    }
+    if (method || id == null) return
+    const entry = pending.get(id)
+    if (!entry) return
+    pending.delete(id)
+    clearTimeout(entry.timer)
+    if (error) {
+      entry.reject(Object.assign(new Error(typeof error.message === 'string' ? error.message : `${label} ACP request failed`), { rpcCode: error.code }))
+    } else {
+      entry.resolve(result)
+    }
+  }
+
+  function requireOpen() {
+    if (transportError) throw transportError
+    if (closing) throw new Error(`${label} ACP session is closing`)
+  }
+
+  function cancelPermissions() {
+    for (const { id } of permissions.values()) {
+      try { send({ id, result: cancelledPermission }) } catch {}
+    }
+    permissions.clear()
+  }
+
+  function failTransport(error: unknown) {
+    if (transportError) return
+    transportError = error
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer)
+      entry.reject(error)
+    }
+    pending.clear()
+    permissions.clear()
+    void close().catch(() => {})
+  }
+
+  function abort() {
+    if (!sessionId) failTransport(signal.reason)
+    else void close().catch(() => {})
+  }
+
+  function waitForExit(timeout: number) {
+    let timer: NodeJS.Timeout | undefined
+    const elapsed = new Promise<false>(done => { timer = setTimeout(() => done(false), timeout).unref() })
+    return Promise.race([exited, elapsed]).finally(() => clearTimeout(timer))
+  }
+
+  function cancel() {
+    if (!turn || turn.cancelled || transportError) return
+    turn.cancelled = true
+    if (!turn.sent) return
+    send({ method: 'session/cancel', params: { sessionId } })
+    cancelPermissions()
+    turn.timer = setTimeout(() => {
+      failTransport(new Error(`${label} ACP did not finish the cancelled turn`))
+    }, 15_000).unref()
+  }
+
+  function close() {
+    closing ??= Promise.resolve().then(async () => {
+      signal.removeEventListener('abort', abort)
+      try {
+        cancel()
+        if (sessionId && supportsClose && !transportError) await request('session/close', { sessionId }, 2_000)
+      } catch {
+        // Closing stdin ends the ACP session cleanly when session/close is unsupported.
+      } finally {
+        child.stdin.end()
+      }
+      if (await waitForExit(1_000)) return
+      child.kill('SIGTERM')
+      if (await waitForExit(1_000)) return
+      child.kill('SIGKILL')
+      await waitForExit(1_000)
+    })
+    return closing
+  }
+
+  async function prompt(text: string, attachments: readonly EngineMedia[] = []) {
+    requireOpen()
+    if (turn) throw new Error(`A ${label} turn is already running`)
+    const content: PromptBlock[] = text ? [{ type: 'text', text }] : []
+    for (const { type, mimeType, data } of attachments) {
+      if ((type !== 'image' && type !== 'audio') || !capabilities[type]) {
+        throw new Error(`${label} ACP does not support ${type} attachments`)
+      }
+      content.push({ type, mimeType, data })
+    }
+    if (!content.length) throw new Error('Enter a message or attach a file')
+    turn = { sent: true, cancelled: false }
+    try {
+      const result = await request('session/prompt', { sessionId, prompt: content }, 0)
+      const {
+        inputTokens: uncachedInput, outputTokens, cachedReadTokens: cacheReadTokens,
+        cachedWriteTokens: cacheWriteTokens, thoughtTokens: reasoningTokens,
+      } = result?.usage ?? {}
+      const inputTokens = totalInput(uncachedInput, cacheReadTokens ?? 0, cacheWriteTokens ?? 0)
+      const counts = Object.entries({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens })
+        .filter(([, count]) => metricCount(count))
+      if (counts.length) emit('usage', Object.fromEntries(counts))
+      const footerUsage = turnUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens })
+      if (result?.stopReason === 'end_turn' && !turn.cancelled && footerUsage) emit('turn_usage', footerUsage)
+      return { stopReason: result?.stopReason ?? 'end_turn' }
+    } finally {
+      clearTimeout(turn.timer)
+      turn = undefined
+      cancelPermissions()
+    }
+  }
+
+  async function configure(configId: string, value: string) {
+    requireOpen()
+    if (dsh) {
+      if (configId === 'model') {
+        await dsh.controls.setModel(value)
+        currentOptions = mergeSessionOptions(acpOptions, dsh)
+        emit('update', { update: { sessionUpdate: 'config_option_update', configOptions: currentOptions } })
+        return currentOptions
+      }
+      if (configId === 'reasoning_effort') {
+        dsh.controls.setEffort(value)
+        currentOptions = mergeSessionOptions(acpOptions, dsh)
+        emit('update', { update: { sessionUpdate: 'config_option_update', configOptions: currentOptions } })
+        return currentOptions
+      }
+    }
+    if (legacyConfig && configId === 'model') {
+      await request('session/set_model', { sessionId, modelId: value })
+      acpOptions = acpOptions.map(option => option.id === 'model' ? { ...option, currentValue: value } : option)
+      currentOptions = mergeSessionOptions(acpOptions, dsh)
+      return currentOptions
+    }
+    if (legacyConfig && configId === 'mode') {
+      await request('session/set_mode', { sessionId, modeId: value })
+      acpOptions = acpOptions.map(option => option.id === 'mode' ? { ...option, currentValue: value } : option)
+      currentOptions = mergeSessionOptions(acpOptions, dsh)
+      return currentOptions
+    }
+    const reply = await request('session/set_config_option', { sessionId, configId, value })
+    if (Array.isArray(reply?.configOptions)) {
+      acpOptions = normalizeOptions(reply.configOptions)
+    } else {
+      acpOptions = acpOptions.map(option => option.id === configId ? { ...option, currentValue: value } : option)
+    }
+    currentOptions = mergeSessionOptions(acpOptions, dsh)
+    return currentOptions
+  }
+
+  function approve(toolCallId: string, optionId: string) {
+    requireOpen()
+    const permission = permissions.get(toolCallId)
+    if (!permission) throw new Error(`${label} permission request has expired`)
+    if (!permission.options.some(option => option.optionId === optionId)) {
+      throw new Error(`Unknown ${label} permission option`)
+    }
+    permissions.delete(toolCallId)
+    send({ id: permission.id, result: { outcome: { outcome: 'selected', optionId } } })
+  }
+
+  try {
+    const initialized = await request('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: 'dsh-direct-chat', version: pluginVersion },
+    })
+    if (initialized?.protocolVersion !== 1) throw new Error(`Unsupported ${label} ACP protocol version`)
+    const agent = initialized.agentCapabilities
+    const supportsFork = Boolean(agent?.sessionCapabilities?.fork || agent?.session_capabilities?.fork)
+    const closeCap = agent?.sessionCapabilities?.close ?? agent?.session_capabilities?.close
+    supportsClose = closeCap !== undefined && closeCap !== false
+    const supportsImage = agent?.promptCapabilities?.image === true
+    capabilities = {
+      image: supportsImage,
+      audio: agent?.promptCapabilities?.audio === true,
+      ...(supportsImage && dsh?.controls.imageMimeTypes.length ? { imageMimeTypes: dsh.controls.imageMimeTypes } : {}),
+      ...(supportsFork ? { fork: true } : {}),
+    }
+    const params = { cwd: directory, mcpServers: filterMcpServers(mcpServers, agent?.mcpCapabilities) }
+    let session: SessionReply | undefined
+    let replayed: { role: 'user' | 'assistant'; text: string }[] | undefined
+    if (forkFrom) {
+      if (!supportsFork) throw Object.assign(new Error(`${label} ACP does not support session forking`), { status: 409 })
+      session = await request('session/fork', { ...params, sessionId: forkFrom }, 90_000)
+    } else if (resumeId) {
+      if (replayHistory && (agent?.loadSession === true || agent?.sessionCapabilities?.load != null)) {
+        replay = createReplayAccumulator()
+        try {
+          session = await request('session/load', { ...params, sessionId: resumeId }, 90_000)
+          replayed = replay.finish()
+        } catch {
+          signal.throwIfAborted()
+          requireOpen()
+        } finally {
+          replay = undefined
+        }
+      }
+      if (!replayed) session = await request('session/resume', { ...params, sessionId: resumeId })
+    } else {
+      session = await request('session/new', params)
+    }
+    sessionId = session?.sessionId ?? resumeId
+    if (typeof sessionId !== 'string' || !sessionId) throw new Error(`${label} ACP did not return a session ID`)
+    if (resumeId && sessionId !== resumeId) throw new Error(`${label} did not reopen the requested conversation`)
+    const normalized = normalizeLegacySessionOptions(session)
+    acpOptions = normalized.options
+    legacyConfig = normalized.legacy
+    currentOptions = mergeSessionOptions(acpOptions, dsh)
+    signal.throwIfAborted()
+    requireOpen()
+    if (replayed?.length) emit('history', { messages: replayed })
+    return {
+      id: sessionId,
+      get options() { return currentOptions },
+      get capabilities() { return capabilities },
+      prompt,
+      configure,
+      approve,
+      cancel,
+      close,
+    }
+  } catch (error) {
+    await close().catch(() => {})
+    throw error
+  }
+}

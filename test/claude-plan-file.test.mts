@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { claudePlanPath, readClaudePlanText } from '../server/claude-plan-file.mts'
+import { claudePlanPath, readClaudePlanText } from '../engines/claude/plan-file.mts'
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'dc-claude-plan-'))

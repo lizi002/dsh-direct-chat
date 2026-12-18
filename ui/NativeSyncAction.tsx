@@ -42,6 +42,7 @@ export function NativeSyncAction({ id, summary, refreshHistory, t }: SyncProps) 
   return <>
     <Tooltip label={label} side="bottom" align="end" portal>
       <Button className="dchat-native-sync" size="sm" aria-label={label} aria-disabled={disabled || undefined}
+        data-conflict={conflict ? 'true' : undefined}
         aria-haspopup={conflict ? 'dialog' : undefined} aria-busy={syncing || undefined} onClick={activate}>
         {syncing ? <StateDot state="ongoing" /> : conflict
           ? <IconBranchOutlineRegular size={16} />
@@ -49,14 +50,53 @@ export function NativeSyncAction({ id, summary, refreshHistory, t }: SyncProps) 
       </Button>
     </Tooltip>
     {notice && <Toast key={notice.sequence} text={t(`nativeSync.${notice.status}`)}
-      tone={['synced', 'current'].includes(notice.status) ? 'success' : undefined} onDone={() => setNotice(null)} />}
-    {previewOpen && <NativeHistoryPreview id={id} close={() => setPreviewOpen(false)} t={t} />}
+      tone={['synced', 'current', 'adopted'].includes(notice.status) ? 'success' : undefined} onDone={() => setNotice(null)} />}
+    {previewOpen && <NativeHistoryPreview id={id} busy={busy} close={() => setPreviewOpen(false)}
+      onAdopted={() => {
+        setPreviewOpen(false)
+        setNotice({ status: 'adopted', sequence: ++noticeSequence.current })
+        void refreshHistory?.()
+      }} t={t} />}
   </>
 }
 
-function NativeHistoryPreview({ id, close, t }: Pick<SyncProps, 'id' | 't'> & { close(): void }) {
+export function NativeConflictBanner({ id, active = true, busy, readOnly = false, refreshHistory, onResolved, t }: {
+  id: string; active?: boolean; busy: boolean; readOnly?: boolean; refreshHistory(): void; onResolved?(): void; t: Translate
+}) {
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [noticeSequence, setNoticeSequence] = useState(0)
+  if (!active && !previewOpen && !noticeSequence) return null
+
+  return <>
+    {active && <div className="dchat-native-conflict" role="alert">
+      <span className="dchat-native-conflict-text">
+        <IconBranchOutlineRegular size={15} />
+        <span>{t('nativeSync.conflict')}</span>
+      </span>
+      <Button size="sm" variant={readOnly ? 'outline' : 'primary'} aria-haspopup="dialog" onClick={() => setPreviewOpen(true)}>
+        {t(readOnly ? 'nativeSync.view' : 'nativeSync.resolve')}
+      </Button>
+    </div>}
+    {noticeSequence > 0 && <Toast key={noticeSequence} text={t('nativeSync.adopted')} tone="success"
+      onDone={() => setNoticeSequence(0)} />}
+    {previewOpen && <NativeHistoryPreview id={id} busy={busy} canAdopt={!readOnly} close={() => setPreviewOpen(false)}
+      onAdopted={() => {
+        setPreviewOpen(false)
+        setNoticeSequence(value => value + 1)
+        onResolved?.()
+        void refreshHistory?.()
+      }} t={t} />}
+  </>
+}
+
+function NativeHistoryPreview({ id, busy, canAdopt = true, close, onAdopted, t }: Pick<SyncProps, 'id' | 't'> & {
+  busy: boolean; canAdopt?: boolean; close(): void; onAdopted(): void
+}) {
   const [messages, setMessages] = useState<readonly Preview[] | null>(null)
   const [failed, setFailed] = useState(false)
+  const [adopting, setAdopting] = useState(false)
+  const [adoptError, setAdoptError] = useState('')
+  const adoptingRef = useRef(false)
   useEffect(() => {
     let active = true
     sessionAction(id, 'native-preview', {}).then(result => {
@@ -70,9 +110,40 @@ function NativeHistoryPreview({ id, close, t }: Pick<SyncProps, 'id' | 't'> & { 
     return () => { active = false }
   }, [id])
 
+  const dismiss = () => { if (!adoptingRef.current) close() }
+  const adopt = async () => {
+    if (adoptingRef.current || busy || !messages?.length) return
+    adoptingRef.current = true
+    setAdopting(true)
+    setAdoptError('')
+    try {
+      const result = await sessionAction(id, 'adopt-native', {})
+      if (result?.status === 'adopted') {
+        adoptingRef.current = false
+        setAdopting(false)
+        onAdopted()
+        return
+      }
+      setAdoptError(t(result?.status === 'busy'
+        ? 'nativeSync.adoptBusy'
+        : result?.status === 'unavailable' ? 'nativeSync.unavailable' : 'nativeSync.adoptFailed'))
+    } catch (reason) {
+      setAdoptError(reason instanceof Error && reason.message || t('nativeSync.adoptFailed'))
+    }
+    adoptingRef.current = false
+    setAdopting(false)
+  }
+
   return <Modal open title={t('nativeSync.previewTitle')} description={t('nativeSync.previewDescription')}
-    closeLabel={t('close')} onClose={close} className="dchat-native-preview"
-    footer={<Button variant="outline" data-modal-autofocus onClick={close}>{t('close')}</Button>}>
+    closeLabel={t('close')} onClose={dismiss} className="dchat-native-preview"
+    footer={<>
+      <Button variant="outline" data-modal-autofocus disabled={adopting} onClick={dismiss}>{t('close')}</Button>
+      {canAdopt && messages && messages.length > 0 && <Button variant="primary" disabled={adopting || busy}
+        aria-busy={adopting || undefined} onClick={() => void adopt()}>
+        {t(adopting ? 'nativeSync.adopting' : 'nativeSync.adopt')}
+      </Button>}
+    </>}>
+    {adoptError && <p className="dchat-error" role="alert">{adoptError}</p>}
     {failed ? <p className="dchat-error" role="alert">{t('nativeSync.previewFailed')}</p>
       : messages === null ? <p className="dchat-status" role="status">{t('nativeSync.previewLoading')}</p>
       : !messages.length ? <p className="dchat-status" role="status">{t('nativeSync.previewEmpty')}</p>

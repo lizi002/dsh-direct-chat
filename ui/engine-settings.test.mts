@@ -63,6 +63,7 @@ function mount(profiles: readonly EngineProfile[], engine: Partial<CatalogEngine
     ['./status-report.tsx', { ProfileUsagePanel: 'ProfileUsagePanel', ProfileUsageSummary: 'ProfileUsageSummary', invalidateUsage() {} }],
     ['./connection-menu.mts', connectionMenu], ['./login-popup.mts', loginPopup],
     ['./login-terminal.mts', loginTerminal], ['./LoginTerminal.tsx', { LoginTerminal: 'LoginTerminal' }],
+    ['./public-slots.ts', { directChatSettingsEngineSlot: 'direct-chat.settings.engine' }],
   ])
   const module: { exports: unknown } = { exports: {} }
   evaluate(module, module.exports, (name: string) => {

@@ -198,3 +198,118 @@ test('leaves a shorter pending native reply alone and rejects a diverged tail', 
     assert.deepEqual(compareNativeTail(previous, native), { status: 'conflict' })
   }
 })
+
+test('planNativeMerge auto-heals an interrupted last web reply prefix while still rejecting true divergence', () => {
+  const base = 1800000000000
+  const webUser = user('finish task', { timestamp: base + 10000, queueItemId: 'web-q2' })
+  const web = [
+    user('start', { timestamp: base }),
+    assistant('started'),
+    webUser,
+    assistant('Working on'),
+  ]
+  const options = { verified: 0, switched: false }
+
+  const completedWithNext = [
+    user('start', { timestamp: base }),
+    assistant('started'),
+    user('finish task', { timestamp: base + 10500 }),
+    assistant('Working on it. All done.'),
+    user('cli follow-up', { timestamp: base + 20000 }),
+    assistant('cli reply'),
+  ]
+  const merged = planNativeMerge(web, completedWithNext, options)
+  assert.equal(merged.status, 'synced')
+  if (merged.status === 'synced') {
+    assert.equal(merged.messages[2], webUser)
+    assert.deepEqual(merged.messages.slice(3), completedWithNext.slice(3))
+    assert.equal(merged.nativeTailStart, 4)
+  }
+
+  // Empty interrupted stub (web crashed before assistant text arrived), without a new CLI turn yet.
+  const emptyStub = [user('start', { timestamp: base }), assistant('started'), webUser]
+  const onlyCompleted = completedWithNext.slice(0, 4)
+  const healedStub = planNativeMerge(emptyStub, onlyCompleted, options)
+  assert.equal(healedStub.status, 'synced')
+  if (healedStub.status === 'synced') {
+    assert.equal(healedStub.messages[2], webUser)
+    assert.deepEqual(healedStub.messages[3], onlyCompleted[3])
+    assert.equal(healedStub.nativeTailStart, undefined)
+  }
+
+  // Subsequent growth after healing a partial turn without tail still heals cleanly.
+  const growing = [
+    ...onlyCompleted.slice(0, 3),
+    assistant('Working on it. All done. Extra summary.'),
+    ...completedWithNext.slice(4),
+  ]
+  assert.equal(healedStub.status, 'synced')
+  if (healedStub.status === 'synced') {
+    const second = planNativeMerge(healedStub.messages, growing, options)
+    assert.equal(second.status, 'synced')
+    if (second.status === 'synced') {
+      assert.equal(second.messages[2], webUser)
+      assert.equal(second.nativeTailStart, 4)
+    }
+  }
+
+  // True divergences, earlier-turn changes, dropped tools, drifted clocks, or blocked users MUST still conflict.
+  const webWithTool = [
+    user('start', { timestamp: base }),
+    assistant('started'),
+    webUser,
+    assistant('Working on', { tools: [{ toolCallId: 'tool-1' }] }),
+  ]
+  for (const divergent of [
+    // Different reply text (e.g. concurrent double-write)
+    [...completedWithNext.slice(0, 3), assistant('Completely different reply'), ...completedWithNext.slice(4)],
+    // Earlier turn altered/partial
+    [user('start', { timestamp: base }), assistant('started and expanded'), webUser, assistant('Working on')],
+    // Clock mismatch on boundary turn (>2s)
+    [user('start', { timestamp: base }), assistant('started'), user('finish task', { timestamp: base + 60000 }), assistant('Working on it.')],
+    // Subsequent CLI turn goes backwards in time
+    [...onlyCompleted, user('cli follow-up', { timestamp: base + 5000 }), assistant('cli reply')],
+  ]) {
+    assert.equal(planNativeMerge(web, divergent, options).status, 'conflict')
+  }
+  // Dropped web tool call on the boundary turn
+  assert.equal(planNativeMerge(webWithTool, completedWithNext, options).status, 'conflict')
+  // Blocked user on boundary or added turn
+  assert.equal(planNativeMerge(web, completedWithNext, { ...options, blockedUsers: new Set([2]) }).status, 'conflict')
+  assert.equal(planNativeMerge(web, completedWithNext, { ...options, blockedUsers: new Set([4]) }).status, 'conflict')
+})
+
+test('planNativeMerge recovers a single unrecorded steered user message after a steered empty-reply turn', () => {
+  const base = 1800000000000
+  const t = (offsetSec: number) => base + offsetSec * 1000
+  const web = [
+    user('q1', { timestamp: t(10) + 200 }), assistant('a1'),
+    user('q2', { timestamp: t(20) + 300 }), assistant('a2'),
+    // Steered before any assistant text arrived (empty reply on both sides).
+    user('q3', { timestamp: t(30) + 400 }), assistant(''),
+    // Second steer succeeded and got the reply; first unconfirmed steer was missing from web.
+    user('steer', { timestamp: t(42) + 357 }), assistant('reply to steer'),
+    user('q4', { timestamp: t(60) + 100 }), assistant('a4'),
+  ]
+  const missingSteer = user('steer', { timestamp: t(34) })
+  const nextTurn = [user('q5', { timestamp: t(80) }), assistant('a5')]
+  const native = [
+    user('q1', { timestamp: t(10) }), assistant('a1'),
+    user('q2', { timestamp: t(20) }), assistant('a2'),
+    user('q3', { timestamp: t(30) }), assistant(''),
+    missingSteer,
+    user('steer', { timestamp: t(42) }), assistant('reply to steer'),
+    user('q4', { timestamp: t(60) }), assistant('a4'),
+    ...nextTurn,
+  ]
+  const merged = planNativeMerge(web, native, { verified: 0, switched: false })
+  assert.equal(merged.status, 'synced')
+  if (merged.status === 'synced') {
+    assert.equal(merged.messages.length, web.length + 1 + nextTurn.length)
+    assert.deepEqual(merged.messages[6], missingSteer)
+    assert.deepEqual(merged.messages.slice(-2), nextTurn)
+  }
+  // Without two answered turns before the empty-reply turn, recovery must still refuse.
+  const tooShort = planNativeMerge(web.slice(2), native.slice(2), { verified: 0, switched: false })
+  assert.equal(tooShort.status, 'conflict')
+})

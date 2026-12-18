@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseCodexCommand, type CodexCommand } from '../server/codex-commands.mts'
+import { parseCodexCommand, type CodexCommand } from '../engines/codex/commands.mts'
 
 test('parses supported Codex commands and preserves their payloads', () => {
   const longSha = 'a'.repeat(64)

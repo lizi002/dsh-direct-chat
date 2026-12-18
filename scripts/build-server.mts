@@ -18,14 +18,25 @@ export function compileOptions(source: string): BuildOptions {
 
 export function isRuntimeSource(path: string) {
   if (rootSources.includes(path)) return true
-  const [directory, name, child] = path.split('/')
-  return child === undefined && directories.includes(directory) && !!name && name.endsWith('.mts') && !name.endsWith('.d.mts')
+  const parts = path.split('/')
+  const [directory, ...rest] = parts
+  const name = rest.at(-1)
+  return rest.length >= 1 && directories.includes(directory) && !!name && name.endsWith('.mts') && !name.endsWith('.d.mts') && !name.endsWith('.test.mts')
+}
+
+function collectSources(root: string, relativeDir: string): string[] {
+  const results: string[] = []
+  for (const entry of readdirSync(join(root, relativeDir), { withFileTypes: true })) {
+    const next = `${relativeDir}/${entry.name}`
+    if (entry.isDirectory()) results.push(...collectSources(root, next))
+    else if (entry.isFile() && isRuntimeSource(next)) results.push(next)
+  }
+  return results
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const root = fileURLToPath(new URL('../',import.meta.url))
-  const sources = directories.flatMap(dir => readdirSync(join(root,dir),{withFileTypes:true})
-    .filter(entry=>entry.isFile()).map(entry=>`${dir}/${entry.name}`).filter(isRuntimeSource))
+  const sources = directories.flatMap(dir => collectSources(root, dir))
   const entries = [...rootSources, ...sources]
   for (const group of [entries.filter(path => path !== zipSource), entries.filter(path => path === zipSource)]) {
     if (group.length) buildSync({ ...compileOptions(group[0]), absWorkingDir: root, entryPoints: group,

@@ -479,6 +479,7 @@ export function WorkspaceDiffPane({
         }} />
       case 'terminal':
         return <RightbarTerminal id={target?.id} termId={tab.contentId} initialCwd={target?.cwd} terminalHost={terminalHost}
+          closing={closingIds.has(tab.contentId)}
           onTitle={title => updateTabDetails(tab.id, { title })}
           onReplaceTerminal={() => openTab('terminal', { paneId, replaceTab: tab.id })} t={t} />
       case 'browser':

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnCli } from "../engines/cli-process.mjs";
+import { spawnCli } from "../engines/common/cli-process.mjs";
 import { waitForDsh } from "./dsh-metadata-read.mjs";
 import { isObject } from "./http.mjs";
 import { engineDisplayName, formatTranscriptMarkdown } from "./handoff.mjs";
@@ -257,7 +257,8 @@ ${prompt}` } }) + "\n";
   if (!summary) throw new Error("Antigravity returned an empty summary");
   return { summary, model: model || "agy" };
 }
-function cliSummarizer(engine) {
+function cliSummarizer(engine, custom) {
+  if (typeof custom === "function") return custom;
   if (engine === "claude") return summarizeViaClaudeCli;
   if (engine === "codex") return summarizeViaCodexCli;
   if (engine === "agy") return summarizeViaAgyCli;
@@ -289,6 +290,7 @@ async function runSourceModel({
   dshBinding,
   cliLaunch,
   cliModel,
+  cliSummarize,
   signal,
   timeoutMs = SUMMARY_TIMEOUT_MS
 }, system, prompt) {
@@ -305,7 +307,7 @@ async function runSourceModel({
       });
     }
     const options = { ...cliLaunch, cwd: source.cwd, model: cliModel, prompt, system, signal: timeout.signal };
-    const summarize = cliSummarizer(source.engine);
+    const summarize = cliSummarizer(source.engine, cliSummarize);
     if (!summarize) throw new Error(`Unsupported source engine for summarization: ${source.engine}`);
     return await summarize(options);
   } finally {
@@ -316,5 +318,8 @@ export {
   cliSummarizer,
   draftSessionMessage,
   generateSourceModelSummary,
+  summarizeViaAgyCli,
+  summarizeViaClaudeCli,
+  summarizeViaCodexCli,
   summarizeViaDshLlm
 };

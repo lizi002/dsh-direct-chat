@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { engine } from '../../engines/claude.mjs'
+import { engine } from '../../engines/claude/engine.mjs'
 import { prepareClaudeConfigDirectory } from '../../server/claude-config-directory.mjs'
 import { claudeProvider, type ClaudeFixtureRequest } from './fixtures/claude-provider.mts'
 

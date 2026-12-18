@@ -79,7 +79,7 @@ export type HandoffHttpDependencies = {
 type TranscriptInput = Parameters<typeof extractDirectMessages>[0][number]
 type TranscriptToolInput = NonNullable<TranscriptInput['tools']>[number]
 type TranscriptStepInput = NonNullable<TranscriptInput['steps']>[number]
-type LoadedSource = Pick<SummaryInput, 'turns' | 'dshBinding' | 'cliLaunch' | 'cliModel'> & {
+type LoadedSource = Pick<SummaryInput, 'turns' | 'dshBinding' | 'cliLaunch' | 'cliModel' | 'cliSummarize'> & {
   source: HandoffSource & { cwd: string }
   canSummarize: boolean
 }
@@ -178,17 +178,20 @@ export function createHandoffHttp(deps: HandoffHttpDependencies) {
     let dshBinding: LoadedSource['dshBinding']
     let cliLaunch: LoadedSource['cliLaunch']
     let cliModel: LoadedSource['cliModel']
+    let cliSummarize: SummaryInput['cliSummarize']
     let canSummarizeCli = false
+    const summarizer = cliSummarizer(sourceEngine, definition?.summarize)
     if (dshProfile) {
       await deps.dshGateway.refresh().catch(() => {})
       const profile = deps.dshGateway.profiles(sourceEngine).find(item => item.id === session.record.profileId)
       const profileId = session.record.profileId
       const provider = profile?.provider || (profileId === undefined ? undefined : decodeURIComponent(profileId.slice(4)))
       dshBinding = { provider, model: session.record.dshModel || profile?.defaultModelId }
-    } else if (sessionConfigId(session.record) === 'default' && cliSummarizer(sourceEngine)) {
+    } else if (sessionConfigId(session.record) === 'default' && summarizer) {
       try {
         const { env, extraArgs, modelProvider } = deps.accountLaunch(session.record, definition)
         cliLaunch = { env, extraArgs, modelProvider }
+        cliSummarize = summarizer
         canSummarizeCli = true
       } catch {
         // An unavailable source account does not prevent verbatim handoff.
@@ -198,7 +201,7 @@ export function createHandoffHttp(deps: HandoffHttpDependencies) {
     }
     return {
       source: { engine: sourceEngine, sessionId: session.record.id, title: deps.displayTitle(session.record), cwd: session.record.cwd },
-      dshBinding, cliLaunch, cliModel, canSummarize: dshProfile ? typeof deps.llm()?.stream === 'function' : canSummarizeCli,
+      dshBinding, cliLaunch, cliModel, cliSummarize, canSummarize: dshProfile ? typeof deps.llm()?.stream === 'function' : canSummarizeCli,
     }
   }
 
@@ -289,7 +292,7 @@ export function createHandoffHttp(deps: HandoffHttpDependencies) {
       if (summarize) {
         const result = await generateSourceModelSummary({
           source: loaded.source, turns: loaded.turns, workspace, targetEngine, llm: deps.llm(),
-          dshBinding: loaded.dshBinding, cliLaunch: loaded.cliLaunch, cliModel: loaded.cliModel, signal,
+          dshBinding: loaded.dshBinding, cliLaunch: loaded.cliLaunch, cliModel: loaded.cliModel, cliSummarize: loaded.cliSummarize, signal,
         })
         summary = result.summary
         summaryModel = result.model

@@ -3,8 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { deleteCodexSession } from '../engines/codex-delete.mjs'
-import { deleteAgySession } from '../engines/agy-delete.mjs'
+import { deleteCodexSession } from '../engines/codex/delete.mjs'
+import { deleteAgySession } from '../engines/agy/delete.mjs'
 
 test('Codex native delete passes the selected profile and validated session ID to the CLI', { skip: process.platform === 'win32' }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'dc-delete-argv-'))

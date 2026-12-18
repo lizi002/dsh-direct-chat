@@ -4,7 +4,7 @@ import { rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { spawnCli } from "../engines/cli-process.mjs";
+import { spawnCli } from "../engines/common/cli-process.mjs";
 import { body, json, reject, textField } from "./http.mjs";
 import { nativeProfileEntry } from "./session-profiles.mjs";
 import { createLoginTerminal } from "./login-terminal.mjs";

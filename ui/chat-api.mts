@@ -35,6 +35,7 @@ type ActionResult = Record<'config' | 'configure' | 'cancel' | 'parallel' | 'que
   rename: { id: string; title: string }
   'sync-native': { status: 'busy' | 'unavailable' | 'conflict' | 'synced' | 'current' }
   'native-preview': { messages: readonly NativePreviewMessage[] }
+  'adopt-native': { status: 'adopted' | 'busy' | 'unavailable' }
   'dismiss-review': { ok: true }
 }
 export type NativePreviewMessage = { role: string; text?: string; thought?: string; tools?: readonly { kind?: string; status?: string }[] }

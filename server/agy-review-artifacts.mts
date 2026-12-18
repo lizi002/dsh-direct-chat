@@ -23,8 +23,8 @@ export function createAgyReviewArtifacts<R extends ReviewRecord, P extends objec
   historyHome: (record: R, provider: P | undefined) => string | undefined
 }) {
   function reviewArtifacts(record: R) {
-    const provider = getProvider('agy')
-    if (record.engine !== 'agy' || !record.remoteId || !nativeUuid.test(record.remoteId) || !provider?.reviewArtifacts) return []
+    const provider = getProvider(record.engine)
+    if (!record.remoteId || !nativeUuid.test(record.remoteId) || !provider?.reviewArtifacts) return []
     try {
       const home = historyHome(record, provider)
       for (const root of new Set([agyDataDirectory(home), agyIdeDataDirectory(home)])) {

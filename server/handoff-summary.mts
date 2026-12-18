@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { GenerateOptions, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm/types'
-import { spawnCli } from '../engines/cli-process.mjs'
+import type { EngineSummarizer } from '../engines/types.mjs'
+import { spawnCli } from '../engines/common/cli-process.mjs'
 import { waitForDsh } from './dsh-metadata-read.mjs'
 import { isObject } from './http.mjs'
 import type { DraftMessage } from './message-draft.mjs'
@@ -23,7 +24,7 @@ type CliLaunch = {env?: NodeJS.ProcessEnv; extraArgs?: readonly string[]; modelP
 type CliInput = {cwd?: string; env?: NodeJS.ProcessEnv; signal: AbortSignal}
 type CliSummary = CliInput & {model?: string; prompt: string; system: string}
 type SummaryInput = PromptInput & {
-  llm?: SummaryLlm; dshBinding?: ModelSpec; cliLaunch?: CliLaunch; cliModel?: string; signal?: AbortSignal; timeoutMs?: number
+  llm?: SummaryLlm; dshBinding?: ModelSpec; cliLaunch?: CliLaunch; cliModel?: string; cliSummarize?: EngineSummarizer; signal?: AbortSignal; timeoutMs?: number
 }
 
 const SYSTEM_INSTRUCTION = [
@@ -194,7 +195,7 @@ function runCliCapture(bin: string, args: string[], { cwd, env, stdinText, signa
   })
 }
 
-async function summarizeViaClaudeCli({ cwd, env, model, prompt, signal, system }: CliSummary) {
+export async function summarizeViaClaudeCli({ cwd, env, model, prompt, signal, system }: CliSummary) {
   const fullPrompt = `${system}\n\n${prompt}`
   const args = [
     '-p',
@@ -209,7 +210,7 @@ async function summarizeViaClaudeCli({ cwd, env, model, prompt, signal, system }
   return { summary, model: model || 'claude' }
 }
 
-async function summarizeViaCodexCli({ cwd, env, model, prompt, signal, system, extraArgs = [], modelProvider }: CliSummary & CliLaunch) {
+export async function summarizeViaCodexCli({ cwd, env, model, prompt, signal, system, extraArgs = [], modelProvider }: CliSummary & CliLaunch) {
   const fullPrompt = `${system}\n\n${prompt}`
   const tempDir = mkdtempSync(join(tmpdir(), 'dsh-handoff-codex-'))
   const outFile = join(tempDir, 'summary.md')
@@ -237,7 +238,7 @@ async function summarizeViaCodexCli({ cwd, env, model, prompt, signal, system, e
   }
 }
 
-async function summarizeViaAgyCli({ cwd, env, model, prompt, signal, system }: CliSummary) {
+export async function summarizeViaAgyCli({ cwd, env, model, prompt, signal, system }: CliSummary) {
   // Do not expose the transcript in the process command line or return intermediate events.
   const stdinText = JSON.stringify({event:'user', message:{content:`${system}\n\n${prompt}`}}) + '\n'
   const args = [
@@ -259,7 +260,8 @@ async function summarizeViaAgyCli({ cwd, env, model, prompt, signal, system }: C
   return { summary, model: model || 'agy' }
 }
 
-export function cliSummarizer(engine: string) {
+export function cliSummarizer(engine: string, custom?: EngineSummarizer): EngineSummarizer | undefined {
+  if (typeof custom === 'function') return custom
   if (engine === 'claude') return summarizeViaClaudeCli
   if (engine === 'codex') return summarizeViaCodexCli
   if (engine === 'agy') return summarizeViaAgyCli
@@ -297,6 +299,7 @@ async function runSourceModel({
   dshBinding,
   cliLaunch,
   cliModel,
+  cliSummarize,
   signal,
   timeoutMs = SUMMARY_TIMEOUT_MS,
 }: SourceModel, system: string, prompt: string) {
@@ -314,7 +317,7 @@ async function runSourceModel({
     }
     // 2. Native CLI source session -> ephemeral / non-persistent one-shot via source CLI & account env.
     const options = { ...cliLaunch, cwd: source.cwd, model: cliModel, prompt, system, signal: timeout.signal }
-    const summarize = cliSummarizer(source.engine)
+    const summarize = cliSummarizer(source.engine, cliSummarize)
     if (!summarize) throw new Error(`Unsupported source engine for summarization: ${source.engine}`)
     return await summarize(options)
   } finally {

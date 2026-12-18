@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { agyCliAdmin } from '../engines/agy-cli-admin.mjs'
+import { agyCliAdmin } from '../engines/agy/cli-admin.mjs'
 import type { DshConnection, ResetCreditRequest } from '../engines/types.mjs'
 import { builtInDshClient, nativeDshProtocols } from '../server/dsh-native-protocols.mjs'
 

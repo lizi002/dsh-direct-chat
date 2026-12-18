@@ -28,10 +28,12 @@ import { useComposerCommands } from './ComposerCommands.tsx'
 import { commandEntries, type MenuEntry } from './composer-commands.mts'
 import { EngineDropdown, EngineLogo } from './EngineHero.tsx'
 import { EngineSettings } from './EngineSettings.tsx'
+import { directChatComposerActionsSlot, directChatMessageActionsSlot, directChatToolCardSlot } from './public-slots.ts'
 import { ReviewCommand } from './ReviewCommand.tsx'
 import { codexPromptCommand } from './review-command.mts'
 import { MessageQueue, pendingQueueSubmission } from './MessageQueue.tsx'
 import { NativeQuestion } from './NativeQuestion.tsx'
+import { NativeConflictBanner } from './NativeSyncAction.tsx'
 import { DirectPlanReview } from './PlanReview.tsx'
 import { elicitationPlanReview, planReviewContent } from './plan-review.mts'
 import { AgyArtifactCards, AgyPendingReviewCard } from './AgyReview.tsx'
@@ -130,7 +132,7 @@ function localizeError(t: SessionPaneProps['t'], value: unknown, code: unknown) 
 const configCatalogErrors = new Set(['config_mcp_binding_conflict', 'config_resources_unavailable', 'session_config_unsupported', 'config_source_changed'])
 
 
-export function SessionPane({ queueDock, questionComposer, composerControls, onAgentSummary, onRuntimeSummary, target, navigation, startNative, instantHandoff, openDirect, openNative, performanceSettings, submissionSettings, onSession, renderFactorySlot, workspaceSource, engine, engines, engineStatus, engineSource, reloadEngines, diffController, configId, selectDraftConfig, canAutoOpenPlan = false, t }: SessionPaneProps) {
+export function SessionPane({ queueDock, questionComposer, composerControls, onAgentSummary, onRuntimeSummary, target, navigation, startNative, instantHandoff, openDirect, openNative, performanceSettings, submissionSettings, onSession, renderFactorySlot, renderSlot, workspaceSource, engine, engines, engineStatus, engineSource, reloadEngines, diffController, configId, selectDraftConfig, canAutoOpenPlan = false, t }: SessionPaneProps) {
   const blank = !target.id
   const instantState = useSyncExternalStore(instantHandoff.subscribe, instantHandoff.getSnapshot)
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
@@ -203,6 +205,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const responseLock = useRef(false)
   const [turnResponse, setTurnResponse] = useState<TurnResponse | null>(null)
   const [steerEcho, setSteerEcho] = useState<Parameters<typeof pendingSteerText>[0] | null>(null)
+  const [promptEcho, setPromptEcho] = useState<{ id: string; text: string; start: number; startedAt: number } | null>(null)
   const waitingForSteer = Boolean(steerEcho && steerEcho.id === id)
   const responsePending = turnResponse && (turnResponse.inFlight || (turnResponse.action === 'approve'
     ? session?.permissions?.some(request => request === turnResponse.request)
@@ -614,16 +617,24 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     }
     const echo = delivery === 'queue' ? pendingQueueSubmission(effectiveText, files, capabilities) : null
     if (echo) setQueueEcho(echo)
-    await submitPrompt(async (media = capabilities) => {
-      const payload = { text: effectiveText, delivery, clientRequestId: echo?.requestId }
-      if (!files.length) return payload
-      const issue = attachmentIssue(files) || imageIssue(files, media)
-      if (issue) throw new Error(t(issue))
-      return { ...payload, attachments: await Promise.all(files.map(file => encodeAttachment(file, media))) }
-    })
-    if (echo) {
-      setQueueEcho(null)
-      for (const file of echo.attachments) if (file.type === 'image') URL.revokeObjectURL(file.value.previewUrl)
+    const optimistic = delivery === undefined && id
+      ? { id, text: effectiveText || files.map(file => file.name).join(', '), start: allMessages.length, startedAt: Date.now() }
+      : null
+    if (optimistic) setPromptEcho(optimistic)
+    try {
+      await submitPrompt(async (media = capabilities) => {
+        const payload = { text: effectiveText, delivery, clientRequestId: echo?.requestId }
+        if (!files.length) return payload
+        const issue = attachmentIssue(files) || imageIssue(files, media)
+        if (issue) throw new Error(t(issue))
+        return { ...payload, attachments: await Promise.all(files.map(file => encodeAttachment(file, media))) }
+      })
+    } finally {
+      if (optimistic) setPromptEcho(current => current === optimistic ? null : current)
+      if (echo) {
+        setQueueEcho(null)
+        for (const file of echo.attachments) if (file.type === 'image') URL.revokeObjectURL(file.value.previewUrl)
+      }
     }
   }
 
@@ -803,6 +814,8 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   }
   const activeSteerEcho = steerEcho ?? (session?.steering ? { id: session.id, ...session.steering } : null)
   const waitingText = pendingSteerText(activeSteerEcho, session)
+  const activePromptEcho = promptEcho && promptEcho.id === id && allMessages.length <= promptEcho.start ? promptEcho : null
+  const displayedDraft = activePromptEcho ? '' : draft
   const historyIndexRef = useRef<number | 'bottom' | null>(null)
   useEffect(() => { historyIndexRef.current = null }, [id, target.key])
   const agyPlacement = useMemo(() => placeAgyReviewArtifacts(allMessages, agyArtifacts), [allMessages, agyArtifacts])
@@ -885,6 +898,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
         {!suppressActivity && hasTranscriptActivity(message) && <SavedTranscriptActivity id={id} index={i} message={message}
           busy={busy} openFile={openFile} markdown={reasoningMarkdown}
           expandedTools={activeExpandedTools} toggleExecution={toggleExecution}
+          renderToolSlot={renderSlot && currentEngine ? tool => renderSlot(directChatToolCardSlot, { sessionId: id, engine: currentEngine, cwd: session?.cwd || cwd, tool }) : undefined}
           settledReasoningPreview={transcriptPolicyState.settledReasoningPreview} t={t} />}
         <AssistantMessage key={id} message={message} labels={markdownLabels} fileMentions={fileMentions}
           streaming={busy && isLastAssistant && !showLiveActivity} />
@@ -908,16 +922,22 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
           } : undefined}
           branchUnavailable={branch && Boolean(forkDisabledReason)}
           usageAction={footer?.usage ? <TurnUsagePanel usage={footer.usage} t={t} /> : null}
-          extraActions={sendIndex !== undefined && <ManualHandoffAction message={allMessages[sendIndex]}
-            messageIndex={sendIndex} sourceSessionId={id} blockedReason={manualSendBlocked && t(manualSendBlocked)}
-            open={openManualHandoff} t={t} />} />
+          extraActions={<>
+            {sendIndex !== undefined && <ManualHandoffAction message={allMessages[sendIndex]}
+              messageIndex={sendIndex} sourceSessionId={id} blockedReason={manualSendBlocked && t(manualSendBlocked)}
+              open={openManualHandoff} t={t} />}
+            {id && currentEngine && renderSlot?.(directChatMessageActionsSlot, {
+              sessionId: id, engine: currentEngine, cwd: session?.cwd || cwd,
+              role: user ? 'user' : 'assistant', text: copyText, messageIndex: sendIndex ?? i,
+            })}
+          </>} />
       </div>}
     </article>
   }
 
   return <>
     <div className="dchat-transcript-area" hidden={blank}
-      data-has-content={!blank && Boolean(allMessages.length || session?.handoffContext || session?.handoffFrom || waitingText || hasLiveActivity || busy || observed) || undefined}>
+      data-has-content={!blank && Boolean(allMessages.length || session?.handoffContext || session?.handoffFrom || activePromptEcho || waitingText || hasLiveActivity || busy || observed) || undefined}>
       {!blank && turnItems.length >= 2 && <TurnNavigator items={turnItems} activeTurn={resolvedActiveTurn}
         busyTurn={null} onNavigate={jumpToTurn} t={t} />}
       <div className="dchat-transcript" data-conversation-scroll="" ref={transcript} tabIndex={0} aria-label={t('transcript')} onScroll={event => {
@@ -1010,6 +1030,9 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
           {!atTail && <button type="button" className="dchat-turn-process" data-transcript-page="later"
             onClick={loadLater}>{t('transcript.loadLater', { count:allMessages.length - range.end })}</button>}
           {atTail && <>
+          {activePromptEcho && <article className="dchat-message" data-role="user" aria-label={t('you')}>
+            <MessageBubble><UserMessage text={activePromptEcho.text} /></MessageBubble>
+          </article>}
           {waitingText && <article className="dchat-message" data-role="user" aria-label={t('you')}>
             <MessageBubble><UserMessage text={waitingText} />
             <span className="dchat-status" role="status"><StateDot state="ongoing" />{t('send.awaitingConfirmation')}</span></MessageBubble>
@@ -1017,8 +1040,9 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
           {showLiveActivity &&
             <TranscriptActivity activity={activity} openFile={openFile} markdown={reasoningMarkdown} streaming={busy}
               expandedTools={activeExpandedTools} toggleExecution={toggleExecution}
+              renderToolSlot={renderSlot && currentEngine ? tool => renderSlot(directChatToolCardSlot, { sessionId: id, engine: currentEngine, cwd: session?.cwd || cwd, tool }) : undefined}
               settledReasoningPreview={transcriptPolicyState.settledReasoningPreview} t={t} />}
-          {busy && (typeof TextShimmer !== 'undefined' ? <RunningStatus startTime={runStartedAt} paused={false} t={t} />
+          {(busy || Boolean(activePromptEcho)) && (typeof TextShimmer !== 'undefined' ? <RunningStatus startTime={runStartedAt ?? activePromptEcho?.startedAt} paused={false} t={t} />
             : <span className="dchat-status" role="status">{t('chat.deepDiving')}</span>)}
           {observed && <span className="dchat-status" role="status"><StateDot state={observed.state} />{observed.label}</span>}
           {!busy && diffController && agyFallbackArtifacts.length > 0 && (
@@ -1161,9 +1185,14 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
         chooseAnother={() => {
           setMobileOptionsOpen(true)
           requestAnimationFrame(() => sessionConfigPickerRef.current?.focus())
-        }} /> : (draftConfigBlocked || error || sendError || (sessionError && !openFailure) || invalidEvent) && <p role="alert" className="dchat-error">
-        {draftConfigBlocked ? t('session_config_unsupported') : error || sendError || sessionError || t('stream.invalid')}
-      </p>}
+        }} /> : (() => {
+          const alertText = draftConfigBlocked ? t('session_config_unsupported') : error || sendError || (sessionError && !openFailure ? sessionError : '') || (invalidEvent ? t('stream.invalid') : '')
+          if (!alertText || (nativeConflict && alertText === 'Native history has diverged')) return null
+          return <p role="alert" className="dchat-error">{alertText}</p>
+        })()}
+      {id && <NativeConflictBanner key={`conflict-${id}`} id={id} active={nativeConflict} busy={busy || Boolean(pending)}
+        readOnly={readOnly} refreshHistory={navigation.refreshHistory}
+        onResolved={() => { setError(''); composer.clearError() }} t={t} />}
       {needsEngine && sessionConfigPicker}
       {(connectionError || openFailure) && <div className="dchat-connection dchat-error" role="alert">
         <span>{connectionError || openFailure}</span>
@@ -1253,7 +1282,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
         </div>}
         <div className={inputLayout.scroll + ' dchat-composer-scroll'} ref={blank ? undefined : observeDraftViewport}>
           <div className={inputLayout.grow + ' dchat-composer-input-wrap'}>
-            <textarea data-composer-input className={inputLayout.input} ref={input} value={draft} {...commandPicker.inputProps} aria-label={t('message')}
+            <textarea data-composer-input className={inputLayout.input} ref={input} value={displayedDraft} {...commandPicker.inputProps} aria-label={t('message')}
               rows={blank ? 2 : 1} readOnly={pending === 'prompt'} onBlur={event => {
               historyIndexRef.current = null
               commandPicker.inputProps.onBlur()
@@ -1297,7 +1326,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
                 else void send(deliveryFor(event.ctrlKey || event.metaKey))
               }
             }} />
-            {!draft && <span className={inputLayout.placeholder + ' dchat-composer-placeholder'} aria-hidden="true">
+            {!displayedDraft && <span className={inputLayout.placeholder + ' dchat-composer-placeholder'} aria-hidden="true">
               {canSteerQueue ? queueDock.t('placeholder.steerQueue') : t(blank ? 'message.hero' : 'message')}
             </span>}
           </div>
@@ -1363,6 +1392,10 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
                 t={t}
               />
             )}
+            {currentEngine && renderSlot?.(directChatComposerActionsSlot, {
+              sessionId: id, engine: currentEngine, cwd: session?.cwd || cwd, busy, readOnly,
+              insertText: text => setDraft(current => current + text),
+            })}
             {model || effort ? <ModelConfigMenu key={JSON.stringify([id,currentEngine,displayedAccount?.id,selectedConfigId])} titleModel={titleModel} engine={currentEngine} dshProvider={dshProvider}
               refreshModels={id && capabilities.refreshModels ? force => sessionAction(id,'refresh-models',{force}) : undefined}
               controls={controls} model={model} effort={effort} commands={teamCommands}

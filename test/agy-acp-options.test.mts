@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createAgyOptions, type RawAgyOption } from '../server/agy-acp-options.mjs'
+import { createAgyOptions, type RawAgyOption } from '../engines/agy/acp-options.mjs'
 import type { EngineOption } from '../engines/types.d.mts'
 
 test('missing group IDs stay distinct without replacing native IDs or changing choice values', () => {

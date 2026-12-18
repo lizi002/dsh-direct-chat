@@ -3,6 +3,7 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { reject } from "./http.mjs";
+const validDshProtocols = /* @__PURE__ */ new Set(["anthropic-messages", "openai-responses", "google-generative-ai"]);
 function object(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -19,7 +20,7 @@ function validDefaults(value) {
   return object(value) && (value.model === void 0 || typeof value.model === "string") && (value.titleModel == null || typeof value.titleModel === "string") && stringMap(value.efforts, true);
 }
 function validSettings(value) {
-  return object(value) && Object.values(value).every((entry) => object(entry) && (entry.defaultProfileId === void 0 || typeof entry.defaultProfileId === "string") && (entry.list === void 0 || Array.isArray(entry.list) && entry.list.every(validProfile)) && (entry.overrides === void 0 || object(entry.overrides) && Object.values(entry.overrides).every(validOverride)) && stringMap(entry.defaultOptions) && (entry.defaultDshModels === void 0 || object(entry.defaultDshModels) && Object.values(entry.defaultDshModels).every(validDefaults)));
+  return object(value) && Object.values(value).every((entry) => object(entry) && (entry.defaultProfileId === void 0 || typeof entry.defaultProfileId === "string") && (entry.list === void 0 || Array.isArray(entry.list) && entry.list.every(validProfile)) && (entry.overrides === void 0 || object(entry.overrides) && Object.values(entry.overrides).every(validOverride)) && stringMap(entry.defaultOptions) && (entry.defaultDshModels === void 0 || object(entry.defaultDshModels) && Object.values(entry.defaultDshModels).every(validDefaults)) && (entry.dshGranted === void 0 || typeof entry.dshGranted === "string" && validDshProtocols.has(entry.dshGranted)));
 }
 function savedTitleModel(options) {
   const selected = options?.find((option) => option.id === "dsh_title_model")?.currentValue;
@@ -49,8 +50,8 @@ function createProfileStore(store, invalidateUsage) {
     if (invalidateAccountUsage) invalidateUsage();
   }
   function engineProfiles(engineId) {
-    const { defaultProfileId = "default", list = [], overrides = {}, defaultOptions = {}, defaultDshModels = {} } = readProfiles()[engineId] ?? {};
-    return { defaultProfileId, list, overrides, defaultOptions, defaultDshModels };
+    const { defaultProfileId = "default", list = [], overrides = {}, defaultOptions = {}, defaultDshModels = {}, dshGranted } = readProfiles()[engineId] ?? {};
+    return { defaultProfileId, list, overrides, defaultOptions, defaultDshModels, ...dshGranted ? { dshGranted } : {} };
   }
   function rememberDshOption(record, id, value) {
     const all = readProfiles();

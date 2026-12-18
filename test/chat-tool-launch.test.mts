@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { startAgy } from '../server/agy.mts'
+import { startAgy } from '../engines/agy/acp-adapter.mts'
 import { prepareClaudeLaunch, prepareCodexLaunch } from '../server/cli-launch.mts'
 import { agyFixtureEnv } from './fixtures/node-cli.mts'
 

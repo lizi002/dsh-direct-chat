@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { codexEnvironment } from '../engines/codex-environment.mjs'
+import { codexEnvironment } from '../engines/codex/environment.mjs'
 
 export const codexArgs = ['app-server', '--stdio'] as const
 export const codexDshProvider = 'dsh-direct-chat'

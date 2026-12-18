@@ -91,7 +91,7 @@ export function modelAccountWindows(engine: string, model?: string, displayName?
   const names = [id, modelKey(displayName)].filter(Boolean)
   const pools = accountLimitGroups(limits)
   const exact = pools.filter(pool => names.includes(modelKey(pool.name)) ||
-    (engine === 'codex' && names.includes(modelKey(pool.windows[0]?.poolId))))
+    names.includes(modelKey(pool.windows[0]?.poolId)))
   let applicable = exact
   if (engine === 'agy' && !exact.length && !id.includes('orchestrator')) {
     const family = /^gemini /.test(id) ? 'gemini models' :

@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url'
 import { nativeId } from '../server/native-history.mjs'
 
 type Message = {role:string; text:string}
-type Snapshot = {messages:Message[]; observedAgentStatus?:string; busy?:boolean; capabilities?:{readOnly:boolean}}
+type Snapshot = {messages:Message[]; observedAgentStatus?:string; busy?:boolean; nativeConflict?:boolean; capabilities?:{readOnly:boolean}}
 type NativeRecord = Snapshot & {id:string; remoteId:string; engine:string; cwd:string; updatedAt:number;
   nativeParent?:string; parentId?:string; nativeTitle?:string; status?:string; resumable?:boolean; agentId?:string}
 type Resume = {resumeId:string; context:string[]}
@@ -265,6 +265,34 @@ test('web and imported sessions synchronize terminal history and resume the same
     assert.equal((await call('GET', path)).data.nativeConflict, true)
     assert.equal((await call('GET', path)).data.messages.at(-1)?.text, 'hazelnut')
     assert.deepEqual((await call('POST', `${path}/native-preview`)).data.messages, terminal.messages)
+    const adoptedSnapshots: Snapshot[] = []
+    const adoptStream = openEvents(saved[key], event => {
+      if (event.type === 'snapshot') adoptedSnapshots.push(event.data)
+    })
+    defer(adoptStream.close)
+    assert.equal((await call('POST', `${path}/adopt-native`)).data.status, 'adopted')
+    const afterAdopt = await call('GET', path)
+    assert.equal(afterAdopt.data.nativeConflict, false)
+    assert.deepEqual(afterAdopt.data.messages, terminal.messages)
+    assert.deepEqual(adoptedSnapshots.at(-1)?.messages, terminal.messages)
+    assert.equal(adoptedSnapshots.at(-1)?.nativeConflict, false)
+    assert.equal((await call('POST', `${path}/sync-native`)).data.status, 'current')
+    // Future CLI turns continue syncing after adopting the CLI branch.
+    terminal.messages.push({ role: 'assistant', text: 'cli follow-up' })
+    terminal.updatedAt++
+    assert.equal((await call('POST', `${path}/sync-native`)).data.status, 'synced')
+    assert.deepEqual((await call('GET', path)).data.messages, terminal.messages)
+    // Prompting succeeds again and rejects adopt-native while busy.
+    assert.equal((await call('POST', path + '/prompt', { text: 'after adopt' })).status, 202)
+    assert.equal((await call('POST', `${path}/adopt-native`)).data.status, 'busy')
+    registry.settlePrompt({ stopReason: 'end_turn' })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    // Adopting when CLI history is empty fails safely without wiping web messages.
+    const beforeEmpty = (await call('GET', path)).data.messages
+    terminal.messages = []
+    terminal.updatedAt++
+    assert.equal((await call('POST', `${path}/adopt-native`)).data.status, 'unavailable')
+    assert.deepEqual((await call('GET', path)).data.messages, beforeEmpty)
   }
 
   await t.test('a read-only child opened before its parent observes status without taking control', async () => {
@@ -449,6 +477,7 @@ function mount(apply:Apply) {
   function call(method:'GET', suffix:string): Promise<Reply<View>>
   function call(method:'POST', suffix:`${string}/native-preview`): Promise<Reply<Snapshot>>
   function call(method:'POST', suffix:`${string}/sync-native`): Promise<Reply<Sync>>
+  function call(method:'POST', suffix:`${string}/adopt-native`): Promise<Reply<Sync>>
   function call(method:'POST', suffix:string, body?:object): Promise<Reply<unknown>>
   async function call(method:string, suffix = '', body?:object) {
     const req = Object.assign(Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []), {

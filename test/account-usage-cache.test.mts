@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {claudeCliAdmin} from '../engines/claude-cli-admin.mjs'
+import {claudeCliAdmin} from '../engines/claude/cli-admin.mjs'
 import {createEngineRegistry} from '../registry.mjs'
 import {createAccountUsageCache} from '../server/account-usage-cache.mjs'
 import {excludesSubscriptionQuota} from '../server/subscription-quota.mjs'

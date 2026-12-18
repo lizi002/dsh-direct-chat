@@ -3,7 +3,7 @@ import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { claudeRetryWatch, redactClaudeError } from '../server/claude-retry.mts'
+import { claudeRetryWatch, redactClaudeError } from '../engines/claude/retry.mts'
 
 type RetryOptions = Parameters<typeof claudeRetryWatch>[0]
 type RetryTurn = Parameters<ReturnType<typeof claudeRetryWatch>['poll']>[0]

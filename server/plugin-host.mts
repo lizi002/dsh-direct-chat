@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { EngineRegistryConfig } from '../engines/registry-types.mjs'
+import type { DirectChatService, EngineRegistryConfig } from '../engines/registry-types.mjs'
 import type { createDshGateway } from './dsh-gateway.mjs'
 import type { resolveDshMessage } from './dsh-message-source.mjs'
 import type { DshChatHost } from './dsh-chat-tool.mjs'
@@ -32,6 +32,7 @@ export type PluginHost = Services & DshChatHost & Parameters<typeof createDshGat
     get?<K extends keyof Services>(key: K): Services[K]
     root?: { get?<K extends keyof HandoffNativeHost>(key: K): HandoffNativeHost[K] }
     effect(start: () => () => Promise<void>): void
+    provide?(name: 'directChat', value: DirectChatService): (() => void) | void
     on?(event: 'domain/changed', listener: (change: { domain:string; table:string; operation:string; value?:unknown }) => void): () => void
     connection: { admit(req: IncomingMessage): { rejection?: number; peer?: { principal: { kind: string } } } }
     webServer: { register(route: {

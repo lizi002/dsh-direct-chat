@@ -11,12 +11,13 @@ import { LoginTerminal } from './LoginTerminal.tsx'
 import { invalidateUsage, ProfileUsagePanel, ProfileUsageSummary } from './status-report.tsx'
 import { createLoginPopupController } from './login-popup.mts'
 import { createLoginTerminalAttempt, type LoginTerminalModel } from './login-terminal.mts'
+import { directChatSettingsEngineSlot, type RenderDirectChatSettingsSlot } from './public-slots.ts'
 
 type EngineSource = Pick<ReturnType<typeof createEngineCatalog>, 'subscribe' | 'getSnapshot' | 'refreshAfterChange' | 'runOperation' | 'invalidate'>
 type Login = Awaited<ReturnType<typeof pollEngineLogin>>
 type TerminalAttempt = ReturnType<typeof createLoginTerminalAttempt>
 type Translate = (key: string, params?: Record<string, string | number | undefined>) => string
-type Props = { embedded?: boolean; engineSource: EngineSource; focusedEngine?: string | null; t: Translate }
+type Props = { embedded?: boolean; engineSource: EngineSource; focusedEngine?: string | null; renderSlot?: RenderDirectChatSettingsSlot; t: Translate }
 type ProfileRequests = { latestRead?: symbol; pendingWrite?: Promise<void> }
 
 function parseEnvLines(text: string, allowEmptyValues = false) {
@@ -57,7 +58,7 @@ function requestCode(error: unknown) {
   return typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
 }
 
-export function EngineSettings({ embedded = false, engineSource, focusedEngine, t }: Props) {
+export function EngineSettings({ embedded = false, engineSource, focusedEngine, renderSlot, t }: Props) {
   const { engines, status, operations } = useSyncExternalStore(engineSource.subscribe, engineSource.getSnapshot)
   const headingId = useId()
   const [loggingOutKey, setLoggingOutKey] = useState<string | null>(null)
@@ -79,6 +80,7 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
   const [usageProfile, setUsageProfile] = useState<EngineManagementProfile | null>(null)
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null)
   const [deletingProfileKey, setDeletingProfileKey] = useState<string | null>(null)
+  const [togglingDshId, setTogglingDshId] = useState<string | null>(null)
   const [loginJob, setLoginJob] = useState<Login | null>(null)
   const [startingLoginId, setStartingLoginId] = useState<string | null>(null)
   const [terminalView, setTerminalView] = useState<{ owner: TerminalAttempt; model?: LoginTerminalModel } | null>(null)
@@ -192,6 +194,19 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
     setExpandedId(focusedEngine)
     void refreshProfiles(focusedEngine).catch(() => {})
   }, [focusedEngine])
+
+  const handleToggleDshAccess = async (engineId: string, enabled: boolean) => {
+    setTogglingDshId(engineId)
+    setNotice(null)
+    try {
+      await changeProfiles(engineId, { action: 'setDshAccess', enabled })
+      await engineSource.refreshAfterChange()
+    } catch (error) {
+      setNotice({ text: requestMessage(error, t), error: true })
+    } finally {
+      setTogglingDshId(null)
+    }
+  }
 
   const loginEngineId = loginJob?.engineId
   const loginId = loginJob?.loginId
@@ -587,6 +602,26 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
           </div>}
 
           {isExpanded && <div className={focusedEngine ? 'dchat-profile-panel dchat-profile-panel--flat' : 'dchat-profile-panel'}>
+            {eng.dshGrantable && <div className="dchat-profile-row">
+              <div className="dchat-profile-main">
+                <div className="dchat-profile-info">
+                  <div className="dchat-profile-title-row">
+                    <strong>{t('engineSettings.dshAccessTitle')}</strong>
+                    <Tag tone={eng.dshGranted ? 'info' : 'neutral'}>
+                      {t(eng.dshGranted ? 'engineSettings.dshAccessEnabled' : 'engineSettings.dshAccessDisabled')}
+                    </Tag>
+                  </div>
+                  <div className="dchat-archive-meta">{t('engineSettings.dshAccessDescription', { engine: eng.label })}</div>
+                </div>
+                <div className="dchat-profile-actions">
+                  <Button variant={eng.dshGranted ? 'outline' : 'primary'} size="sm"
+                    disabled={togglingDshId === eng.id}
+                    onClick={() => void handleToggleDshAccess(eng.id, !eng.dshGranted)}>
+                    {t(eng.dshGranted ? 'engineSettings.dshAccessRevoke' : 'engineSettings.dshAccessGrant')}
+                  </Button>
+                </div>
+              </div>
+            </div>}
             {focusedEngine && addForm}
             {repeatedGoogleAccount && <div className="dchat-archive-meta" style={{ padding: '6px 0' }}>{t('engineSettings.agySameAccount')}</div>}
             {groupedProfiles.map(({ group, items }) => {
@@ -801,6 +836,7 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                 {isUpdating ? t('engine.updating') : t('engineSettings.reinstall')}
               </Button>}
             </div>)}
+            {renderSlot?.(directChatSettingsEngineSlot, { engineId: eng.id, label: eng.label })}
           </div>}
         </li>
       })}

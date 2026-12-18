@@ -16,12 +16,12 @@ import {
 function sessionConfigId({ configId = "default" }) {
   return configId;
 }
-function supportsSessionConfig(record, definitions) {
+function supportsSessionConfig(record, definitions, customEngine = false) {
   const id = sessionConfigId(record);
-  return id === "default" || isEngine(record.engine) && definitions?.has(id) === true;
+  return id === "default" || (isEngine(record.engine) || customEngine) && definitions?.has(id) === true;
 }
-function requireSessionConfig(record, definitions) {
-  if (!supportsSessionConfig(record, definitions)) throw Object.assign(
+function requireSessionConfig(record, definitions, customEngine = false) {
+  if (!supportsSessionConfig(record, definitions, customEngine)) throw Object.assign(
     new Error("This engine cannot enforce the selected session configuration. The native default was not substituted."),
     { status: 409, code: "session_config_unsupported" }
   );

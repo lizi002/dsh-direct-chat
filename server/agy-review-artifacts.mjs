@@ -12,8 +12,8 @@ function createAgyReviewArtifacts({
   historyHome
 }) {
   function reviewArtifacts(record) {
-    const provider = getProvider("agy");
-    if (record.engine !== "agy" || !record.remoteId || !nativeUuid.test(record.remoteId) || !provider?.reviewArtifacts) return [];
+    const provider = getProvider(record.engine);
+    if (!record.remoteId || !nativeUuid.test(record.remoteId) || !provider?.reviewArtifacts) return [];
     try {
       const home = historyHome(record, provider);
       for (const root of /* @__PURE__ */ new Set([agyDataDirectory(home), agyIdeDataDirectory(home)])) {

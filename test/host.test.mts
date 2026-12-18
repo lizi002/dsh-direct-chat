@@ -128,9 +128,9 @@ test('authenticated sessions persist replies, serialize prompts and restore the 
   `)
   await writeFile(join(dir,'registry.mjs'), `
     import {startAgy} from './server/agy.mjs'
-    import {parseCodexCommand} from './server/codex-commands.mjs'
+    import {parseCodexCommand} from './engines/codex/commands.mjs'
     import {setArchived,setTitle} from './server/native-history.mjs'
-    import agy from ${JSON.stringify(new URL('../engines/agy.mjs',import.meta.url).href)}
+    import agy from ${JSON.stringify(new URL('../engines/agy/engine.mjs',import.meta.url).href)}
     export let readAttempts=0, resumeAttempts=0, modelReads=0
     export const starts=[]
     let archiveFn=setArchived

@@ -1,9 +1,10 @@
 import { isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { engine as agy } from './engines/agy.mjs'
-import { engine as codex } from './engines/codex.mjs'
-import { engine as claude } from './engines/claude.mjs'
-import type { EngineRegistry, EngineRegistryConfig, RegisteredEngine } from './engines/registry-types.mjs'
+import { engine as agy } from './engines/agy/engine.mjs'
+import { engine as codex } from './engines/codex/engine.mjs'
+import { engine as claude } from './engines/claude/engine.mjs'
+import { isBuiltInEngine } from './engines/common/builtin-grant.mjs'
+import type { EngineChangeEvent, EngineRegistry, EngineRegistryConfig, RegisteredEngine } from './engines/registry-types.mjs'
 import type { LoginProvider } from './server/engine-login.mjs'
 import type { ProfileStatusProvider } from './server/profile-status.mjs'
 import type { LaunchCapabilities } from './server/session-launch.mjs'
@@ -58,6 +59,9 @@ function hasProperties(value: unknown): value is Record<string, unknown> {
   return value !== null && (typeof value === 'object' || typeof value === 'function')
 }
 
+const inlineIconPattern = /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/
+const MAX_INLINE_ICON_LENGTH = 65_536
+
 function validate(input: unknown): RuntimeEngine {
   const definition = hasProperties(input) ? input : {}
   const { id, label, start, history } = definition
@@ -69,7 +73,7 @@ function validate(input: unknown): RuntimeEngine {
   const entry: Record<string, unknown> = { ...definition, id, label: label.trim() }
   for (const key of ['start', 'fork', 'setArchived', 'supportsDelete', 'deleteSession', 'rename', 'accountUsage', 'consumeResetCredit',
     'excludesSubscriptionQuota', 'readableRoots', 'resolvePrompt', 'inspectModels', 'terminalResumeArgs', 'dshLaunchOptions', 'cliInfo',
-    'checkUpdate', 'updateCli', 'authStatus', 'logoutCli', 'configProfiles']) {
+    'checkUpdate', 'updateCli', 'authStatus', 'logoutCli', 'configProfiles', 'summarize']) {
     const method = key === 'start' ? start : definition[key]
     if (method !== undefined && typeof method !== 'function') {
       throw new Error(`Direct-chat engine ${key} must be a function`)
@@ -97,13 +101,41 @@ function validate(input: unknown): RuntimeEngine {
   if (definition.loginCommand !== undefined && typeof definition.loginCommand !== 'string') {
     throw new Error('Direct-chat engine loginCommand must be a string')
   }
-  if (definition.composerVersion !== undefined && (typeof definition.composerVersion !== 'number' || !Number.isSafeInteger(definition.composerVersion) || definition.composerVersion < 1)) {
-    throw new Error('Direct-chat engine composerVersion must be a positive integer')
+  for (const key of ['composerVersion', 'transcriptVersion']) {
+    const value = definition[key]
+    if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)) {
+      throw new Error(`Direct-chat engine ${key} must be a positive integer`)
+    }
   }
   for (const key of ['meta', 'capabilities', 'loginSpec']) {
     if (definition[key] !== undefined && (!definition[key] || typeof definition[key] !== 'object' || Array.isArray(definition[key]))) {
       throw new Error(`Direct-chat engine ${key} must be an object`)
     }
+  }
+  if (hasProperties(definition.meta) && definition.meta.icon !== undefined) {
+    const icon = definition.meta.icon
+    if (typeof icon !== 'string' || icon.length > MAX_INLINE_ICON_LENGTH || !inlineIconPattern.test(icon)) {
+      throw new Error('Direct-chat engine meta.icon must be an inline base64 data:image/* URI within 64 KiB')
+    }
+  }
+  if (definition.isolation !== undefined) {
+    if (!hasProperties(definition.isolation) || typeof definition.isolation.env !== 'function') {
+      throw new Error('Direct-chat engine isolation requires an env function')
+    }
+    for (const key of ['prepareHome', 'nativeRoot', 'isolatedRoot']) {
+      if (definition.isolation[key] !== undefined && typeof definition.isolation[key] !== 'function') {
+        throw new Error(`Direct-chat engine isolation.${key} must be a function`)
+      }
+    }
+    entry.isolation = definition.isolation
+  }
+  if (definition.sessionConfigAdapter !== undefined) {
+    if (!hasProperties(definition.sessionConfigAdapter) ||
+        typeof definition.sessionConfigAdapter.supportsSource !== 'function' ||
+        typeof definition.sessionConfigAdapter.prepareLaunch !== 'function') {
+      throw new Error('Direct-chat engine sessionConfigAdapter requires supportsSource and prepareLaunch functions')
+    }
+    entry.sessionConfigAdapter = definition.sessionConfigAdapter
   }
   if (history !== undefined) {
     if (!hasProperties(history) || typeof history.list !== 'function' || typeof history.messages !== 'function') {
@@ -146,30 +178,62 @@ async function loadModule(spec: unknown) {
   return { entry, client }
 }
 
+function parseGrant(spec: unknown) {
+  if (!hasProperties(spec)) return undefined
+  const engineId = Object.hasOwn(spec, 'engineId') ? spec.engineId : undefined
+  const protocol = Object.hasOwn(spec, 'protocol') ? spec.protocol : undefined
+  const wire = protocolWire(protocol)
+  if (typeof engineId !== 'string' || !engineId || !wire || typeof protocol !== 'string') return undefined
+  return Object.freeze({ engineId, protocol, wire })
+}
+
 // Cordis can configure a subset of built-ins and load additional local ESM providers.
 export function createEngineRegistry(config: EngineRegistryConfig | null = {}): RuntimeRegistry {
-  const { engines = [...builtIns.keys()], engineModules = [] } = config ?? {}
-  if (!Array.isArray(engines) || !Array.isArray(engineModules)) {
-    throw new Error('Direct-chat engines and engineModules must be arrays')
+  const { engines = [...builtIns.keys()], engineModules = [], dshGrants = [] } = config ?? {}
+  if (!Array.isArray(engines) || !Array.isArray(engineModules) || !Array.isArray(dshGrants)) {
+    throw new Error('Direct-chat engines, engineModules and dshGrants must be arrays')
   }
   const definitions = new Map<string, RuntimeEngine>()
-  // Only the configured loader can grant access. Exported fields and register() cannot.
+  // Only the configured loader, explicit dshGrants, or trusted built-in tokens can grant DSH access.
   const clients = new Map<string, DshClient>()
+  const listeners = new Set<(event: EngineChangeEvent) => void>()
+  const configuredGrants = new Map<string, { protocol: string; wire: DshClient['wire'] }>()
+  for (const item of dshGrants) {
+    const grant = parseGrant(item)
+    if (grant) configuredGrants.set(grant.engineId, { protocol: grant.protocol, wire: grant.wire })
+  }
 
-  function add(entry: RuntimeEngine, client?: DshClient) {
+  function notify(event: EngineChangeEvent) {
+    for (const listener of [...listeners]) {
+      try { listener(event) } catch { /* Isolate observer errors from registry mutations. */ }
+    }
+  }
+
+  function add(entry: RuntimeEngine, client?: DshClient, silent = false) {
     if (definitions.has(entry.id)) throw new Error('Direct-chat engine already registered: ' + entry.id)
     definitions.set(entry.id, entry)
     if (client) clients.set(entry.id, client)
+    if (!silent) notify({ kind: 'registered', id: entry.id })
     return () => {
       if (definitions.get(entry.id) !== entry) return
       definitions.delete(entry.id)
       clients.delete(entry.id)
+      notify({ kind: 'unregistered', id: entry.id })
     }
+  }
+
+  function resolveDynamicClient(raw: unknown, entry: RuntimeEngine): DshClient | undefined {
+    if (isBuiltInEngine(raw)) return builtInDshClient(entry.id)
+    const grant = configuredGrants.get(entry.id)
+    if (grant && entry.dshProtocol === grant.protocol) {
+      return Object.freeze({ id: entry.id, wire: grant.wire, external: true })
+    }
+    return undefined
   }
 
   for (const id of engines) {
     if (!builtIns.has(id)) throw new Error('Unknown built-in direct-chat engine: ' + id)
-    add(validate(builtIns.get(id)), builtInDshClient(id))
+    add(validate(builtIns.get(id)), builtInDshClient(id), true)
   }
 
   const ready = Promise.all(engineModules.map(loadModule)).then(entries => {
@@ -188,6 +252,13 @@ export function createEngineRegistry(config: EngineRegistryConfig | null = {}): 
     has: id => definitions.has(id),
     get: id => definitions.get(id),
     list: () => [...definitions.values()],
-    register: definition => add(validate(definition)),
+    register: definition => {
+      const entry = validate(definition)
+      return add(entry, resolveDynamicClient(definition, entry))
+    },
+    subscribe: listener => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
   }
 }

@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { agyCliAdmin } from '../engines/agy-cli-admin.mjs'
-import { resolveCliCommand } from '../engines/cli-process.mjs'
+import { agyCliAdmin } from '../engines/agy/cli-admin.mjs'
+import { resolveCliCommand } from '../engines/common/cli-process.mjs'
 import { agyPrivateEnv } from '../server/profile-directories.mjs'
 
 test('Windows AGY keeps private file credentials separate and binds the default receipt to the OAuth marker',

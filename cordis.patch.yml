@@ -1,5 +1,13 @@
 - insert:
     - id: direct-chat
       name: dsh-direct-chat
+      config:
+        engines: []
+    - id: direct-chat-claude
+      name: dsh-direct-chat/claude
+    - id: direct-chat-codex
+      name: dsh-direct-chat/codex
+    - id: direct-chat-agy
+      name: dsh-direct-chat/agy
     - id: direct-chat-session-pet
       name: dsh-direct-chat/session-pet

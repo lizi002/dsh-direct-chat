@@ -1,5 +1,5 @@
 import { jsonFrame, jsonLines } from './json-lines.mjs'
-import { spawnSessionCli } from '../engines/cli-process.mjs'
+import { spawnSessionCli } from '../engines/common/cli-process.mjs'
 import { wireProtocol } from './cli-wire-protocol.mjs'
 
 type Engine = 'codex' | 'claude'

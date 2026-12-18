@@ -2,7 +2,7 @@
 import { applyExplicitDshRoutes } from "./dsh-explicit-routes.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { claudeExternalAuthEnvKeys } from "../engines/claude-cli-admin.mjs";
+import { claudeExternalAuthEnvKeys } from "../engines/claude/cli-admin.mjs";
 import { agyTitleModel } from "./agy-title-route.mjs";
 import { bridgeEndpoint } from "./dsh-bridge-protocol.mjs";
 import { builtInDshClient, nativeDshProtocols } from "./dsh-native-protocols.mjs";

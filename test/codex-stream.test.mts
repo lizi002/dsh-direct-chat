@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { codexStream } from '../server/codex-stream.mts'
+import { codexStream } from '../engines/codex/stream.mts'
 import { foldTurnActivity } from '../server/transcript-activity.mts'
 
 function fixture() {

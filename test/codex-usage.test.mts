@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { codexRateLimits, codexRequestContext } from '../server/codex-usage.mts'
+import { codexRateLimits, codexRequestContext } from '../engines/codex/usage.mts'
 
 test('prefers named buckets and preserves order, label caps, and partial windows', () => {
   const poolId = 'x'.repeat(101)

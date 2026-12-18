@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { delimiter, dirname, join } from 'node:path'
-import { resolveCliCommand } from '../../engines/cli-process.mjs'
+import { resolveCliCommand } from '../../engines/common/cli-process.mjs'
 
 export async function writeCli(directory: string, name: string, source: string, extension = 'cjs') {
   const windows = process.platform === 'win32'

@@ -32,6 +32,7 @@ import { forgeCopy } from './ForgeChanges.tsx'
 import { WorkspaceDiffPane, diffCopy, type WorkspacePaneProps } from './WorkspaceDiff.tsx'
 import { createWorkspaceSidebar } from './workspace-sidebar.ts'
 import { registerMergedWorkspace } from './MergedWorkspaceBrowser.tsx'
+import { directChatComposerActionsSlot, directChatMessageActionsSlot, directChatSettingsEngineSlot, directChatToolCardSlot } from './public-slots.ts'
 import { sessionStatusCopy } from './SessionStatus.tsx'
 import statusStyles from './session-status.css'
 import { createQueueDockSource } from './MessageQueue.tsx'
@@ -133,6 +134,17 @@ export function apply(ctx: Context) {
   const history = createSidebarHistory()
   const statusStore = createDirectStatusStore()
   const engineSource = createEngineCatalog(listEngines)
+  let seenEnginesKey: string | undefined
+  ctx.effect(() => statusStore.subscribe(() => {
+    const ids = statusStore.getSnapshot().engines
+    if (!ids) return
+    const key = ids.join('\0')
+    if (seenEnginesKey !== undefined && seenEnginesKey !== key) {
+      void engineSource.refresh()
+      void history.refresh()
+    }
+    seenEnginesKey = key
+  }), 'direct-chat: refresh engines on status change')
   const queueDock = createQueueDockSource(ctx)
   const questionComposer = createQuestionComposerSource(ctx)
   const composerControls = createComposerControls(ctx.uiSession.adapter.current, claudeStyle)
@@ -393,6 +405,11 @@ export function apply(ctx: Context) {
 
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main', key: panelId, locale: panelId,
+    children: {
+      [directChatMessageActionsSlot]: { kind: 'list', scope: 'root', inline: true },
+      [directChatToolCardSlot]: { kind: 'list', scope: 'root' },
+      [directChatComposerActionsSlot]: { kind: 'list', scope: 'root', inline: true },
+    },
     inject: () => ({ ...sessionPetProps(), navigation, startNative, instantHandoff, workspaceSource, diffController, renderRightbar, queueDock, questionComposer, composerControls, bloomSwitcher,
       performanceSettings: ctx.get('configForms')?.get<ChatSettings>('ui-chat'),
       submissionSettings: ctx.get('configForms')?.get<ConversationSettings>('ui-conversation') }),
@@ -419,14 +436,17 @@ export function apply(ctx: Context) {
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section', id: 'direct-cli-engines', order: 45, locale: panelId,
     label: () => t('directSettings.nav'),
+    children: {
+      [directChatSettingsEngineSlot]: { kind: 'list', scope: 'root' },
+    },
     inject: () => ({ engineSource, history, navigation }),
   }, props => <EngineSettingsHost><DirectChatSettings {...props} t={t} /></EngineSettingsHost>))
   ctx.slots.inject('plugins.item', () => ctx.slots.register({
     name: 'plugins.item', id: 'direct-chat-engines', locale: panelId,
     label: () => t('directSettings.nav'),
     inject: () => ({ engineSource, history, navigation }),
-  }, ({ view, ...props }) => view === 'page'
-    ? <EngineSettingsHost><DirectChatSettings {...props} t={t} /></EngineSettingsHost> : t('engineSettings.pluginSummary')))
+  }, ({ view, engineSource: src, history: hist, navigation: nav }) => view === 'page'
+    ? <EngineSettingsHost><DirectChatSettings engineSource={src} history={hist} navigation={nav} t={t} /></EngineSettingsHost> : t('engineSettings.pluginSummary')))
   ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
     name: 'conversation.input.right', id: 'direct-chat-agent-switch', order: 10, locale: panelId,
     inject: sessionId => ({ sessionId, engineSource, statusStore, startDirect, instantHandoff }),

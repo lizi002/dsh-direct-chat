@@ -29,11 +29,16 @@ function cardStyle(accentColor: string | undefined): (CSSProperties & { '--dchat
   return accentColor ? { '--dchat-card-accent': accentColor } : undefined
 }
 
+const inlineIconPattern = /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/
+function safeInlineIcon(icon: string | null | undefined): string | undefined {
+  return typeof icon === 'string' && icon.length <= 65_536 && inlineIconPattern.test(icon) ? icon : undefined
+}
+
 export function EngineLogo({ engine, label = engine, icon, size = 24 }: {
   engine: EngineId | undefined; label?: string | null; icon?: string | null; size?: number
 }) {
   if (engine === null) return <FishLogo size={size} />
-  const logo = icon || logos.get(engine)
+  const logo = safeInlineIcon(icon) || logos.get(engine)
   if (logo) return <img src={logo} alt="" width={size} height={size} draggable={false} />
   return <span className="dchat-engine-initial" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.68 }}>
     {Array.from(label || '')[0]?.toLocaleUpperCase()}

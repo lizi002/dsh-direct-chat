@@ -143,7 +143,7 @@ async function spawnTerminalProcess(ctx, getDshRequire, { shellPath, cwd, cols, 
       terminalType: "xterm-256color",
       env: { COLORTERM: "truecolor" },
       shellActivity: true,
-      graceMs: 1500,
+      graceMs: 250,
       signal
     });
     const outcome = handle.done.then(

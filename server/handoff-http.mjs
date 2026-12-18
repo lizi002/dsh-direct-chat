@@ -101,7 +101,9 @@ function createHandoffHttp(deps) {
     let dshBinding;
     let cliLaunch;
     let cliModel;
+    let cliSummarize;
     let canSummarizeCli = false;
+    const summarizer = cliSummarizer(sourceEngine, definition?.summarize);
     if (dshProfile) {
       await deps.dshGateway.refresh().catch(() => {
       });
@@ -109,10 +111,11 @@ function createHandoffHttp(deps) {
       const profileId = session.record.profileId;
       const provider = profile?.provider || (profileId === void 0 ? void 0 : decodeURIComponent(profileId.slice(4)));
       dshBinding = { provider, model: session.record.dshModel || profile?.defaultModelId };
-    } else if (sessionConfigId(session.record) === "default" && cliSummarizer(sourceEngine)) {
+    } else if (sessionConfigId(session.record) === "default" && summarizer) {
       try {
         const { env, extraArgs, modelProvider } = deps.accountLaunch(session.record, definition);
         cliLaunch = { env, extraArgs, modelProvider };
+        cliSummarize = summarizer;
         canSummarizeCli = true;
       } catch {
         cliLaunch = void 0;
@@ -124,6 +127,7 @@ function createHandoffHttp(deps) {
       dshBinding,
       cliLaunch,
       cliModel,
+      cliSummarize,
       canSummarize: dshProfile ? typeof deps.llm()?.stream === "function" : canSummarizeCli
     };
   }
@@ -228,6 +232,7 @@ function createHandoffHttp(deps) {
           dshBinding: loaded.dshBinding,
           cliLaunch: loaded.cliLaunch,
           cliModel: loaded.cliModel,
+          cliSummarize: loaded.cliSummarize,
           signal
         });
         summary = result.summary;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { codexAdapter } from '../server/codex-driver.mjs'
+import { codexAdapter } from '../engines/codex/driver.mjs'
 import { approvalPrompt, elicitationPrompt } from '../server/cli-prompts.mjs'
 import { cliTurnSession, type CliTurn } from '../server/cli-turn-session.mjs'
 

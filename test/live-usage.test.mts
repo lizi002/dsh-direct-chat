@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { EngineEmit } from '../engines/types.mjs'
-import { claudeLiveUsage } from '../server/claude-live-usage.mjs'
-import { codexLiveUsage } from '../server/codex-live-usage.mjs'
+import { claudeLiveUsage } from '../engines/claude/live-usage.mjs'
+import { codexLiveUsage } from '../engines/codex/live-usage.mjs'
 
 function capture() {
   type Event = Parameters<EngineEmit<'update' | 'usage' | 'turn_usage'>>

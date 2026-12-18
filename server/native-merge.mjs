@@ -76,26 +76,30 @@ function recoverSwitchedHistory(webMessages, nativeMessages) {
     };
   }
   const webAt = timeline(web), nativeAt = timeline(native);
-  const match = (i) => {
+  const match = (i, allowEmptyReply = false) => {
     const a = web[i], j = nativeAt(time(a));
     if (!j || webAt(time(native[j])) !== i || a.user?.attachments?.length) return;
-    const b = native[j], answer = reply(a);
-    if (answer.length && sameUser(a.user, b.user) && sameReply(answer, reply(b))) return j;
+    const b = native[j], answer = reply(a), nativeAnswer = reply(b);
+    if (!sameUser(a.user, b.user) || !sameReply(answer, nativeAnswer)) return;
+    if (!answer.length && !allowEmptyReply) return;
+    return { j, answered: answer.length > 0 };
   };
-  const last = web.length - 1, end = match(last);
-  if (!end) return;
+  const last = web.length - 1, endMatch = match(last);
+  if (!endMatch) return;
+  const end = endMatch.j;
   let right = end, run = 1;
   let gap;
   for (let i = last - 1; i > 0; i--) {
-    const left = match(i);
-    if (!left) break;
+    const found = match(i, true);
+    if (!found) break;
+    const { j: left, answered } = found;
     if (left >= right || time(web[i]) >= time(web[i + 1])) return;
     if (left + 1 < right) {
       if (gap) return;
       gap = { at: web[i + 1].start, rows: nativeMessages.slice(native[left + 1].start, native[right].start) };
       run = 0;
     }
-    run++;
+    if (answered) run++;
     right = left;
   }
   if (run < 2) return;
@@ -107,6 +111,11 @@ function recoverSwitchedHistory(webMessages, nativeMessages) {
   const tail = nativeMessages.slice(native[end + 1]?.start ?? nativeMessages.length);
   return { prefix, tail, gap: gap?.rows };
 }
+function matchesUserTurn(saved, actual, { attachmentPath, verifyPrompt }) {
+  if (!saved.user || !actual.user) return saved.user === actual.user;
+  const expected = nativeUserPrompt(saved.user, attachmentPath);
+  return expected !== void 0 && (expected.trim() === actual.user.text.trim() || verifyPrompt?.(actual.start, expected));
+}
 function compareNativeHistory(webMessages, nativeMessages, { attachmentPath, verifyPrompt, exact = false } = {}) {
   if (!nativeMessages.length) return { status: "current" };
   const web = turns(webMessages);
@@ -114,11 +123,7 @@ function compareNativeHistory(webMessages, nativeMessages, { attachmentPath, ver
   if (!web || !native) return { status: "conflict" };
   if (exact && web.length !== native.length) return { status: "conflict" };
   let candidate = 0;
-  function matchesUser(saved, actual) {
-    if (!saved.user || !actual.user) return saved.user === actual.user;
-    const expected = nativeUserPrompt(saved.user, attachmentPath);
-    return expected !== void 0 && (expected.trim() === actual.user.text.trim() || verifyPrompt?.(actual.start, expected));
-  }
+  const matchesUser = (saved, actual) => matchesUserTurn(saved, actual, { attachmentPath, verifyPrompt });
   for (let index = 0; index < Math.min(web.length, native.length); index++) {
     if (!matchesUser(web[index], native[index])) return { status: "conflict" };
     const savedReply = reply(web[index]);
@@ -159,6 +164,44 @@ function compareNativeTail(previousMessages, nativeMessages) {
   if (native.length < previous.length || isDeepStrictEqual(previousMessages, nativeMessages)) return { status: "current" };
   return { status: "synced", additions: nativeMessages };
 }
+function recoverInterruptedWebTurn(webMessages, nativeMessages, options) {
+  const web = turns(webMessages);
+  const native = turns(nativeMessages);
+  if (!web || !native || web.length < 2 || native.length < web.length) return;
+  const last = web.length - 1;
+  if (web[last].start === 0 !== (native[last].start === 0)) return;
+  if (web[last].start > 0 && compareNativeHistory(
+    webMessages.slice(0, web[last].start),
+    nativeMessages.slice(0, native[last].start),
+    { ...options, exact: true }
+  ).status !== "current") return;
+  const webTurn = web[last], nativeTurn = native[last];
+  if (!matchesUserTurn(webTurn, nativeTurn, options)) return;
+  const webTime = webTurn.user?.timestamp, nativeTime = nativeTurn.user?.timestamp;
+  if (webTime && nativeTime && Math.abs(webTime - nativeTime) > 2e3) return;
+  const savedReply = reply(webTurn), nativeReply = reply(nativeTurn);
+  if (!nativeReply.length || sameReply(savedReply, nativeReply) || !replyPrefix(savedReply, nativeReply)) return;
+  if (!retainsTools(webTurn, nativeTurn)) return;
+  if (native.length > web.length && webTime && nativeTime && nativeTime < webTime) {
+    for (let j = last + 1; j < native.length; j++) {
+      const laterTime = native[j].user?.timestamp ?? NaN;
+      if (laterTime > webTime + 2e3) break;
+      if (laterTime >= webTime - 2e3 && matchesUserTurn(webTurn, native[j], options) && sameReply(savedReply, reply(native[j]))) return;
+    }
+  }
+  for (let j = last + 1; j < native.length; j++) {
+    const prevTime = native[j - 1].user?.timestamp, nextTime = native[j].user?.timestamp;
+    if (prevTime && nextTime && nextTime < prevTime) return;
+  }
+  const nextStart = native[last + 1]?.start ?? nativeMessages.length;
+  const completedAssistant = nativeMessages.slice(nativeTurn.start + 1, nextStart);
+  const tail = nativeMessages.slice(nextStart);
+  if (options.blocked.has(nativeMessages[nativeTurn.start]) || completedAssistant.some((row) => options.blocked.has(row)) || tail.some((row) => options.blocked.has(row))) return;
+  return {
+    prefix: [...webMessages.slice(0, webTurn.start + 1), ...completedAssistant],
+    tail
+  };
+}
 function planNativeMerge(web, native, options) {
   const { nativeTailStart, verified, switched, attachmentPath, verifyPrompt } = options;
   const start = nativeTailStart ?? web.length;
@@ -167,6 +210,14 @@ function planNativeMerge(web, native, options) {
   let prefix = start === web.length ? web : web.slice(0, start);
   let result = compareNativeHistory(verified ? prefix.slice(verified) : prefix, native, { attachmentPath, verifyPrompt });
   if (!verified && result.status === "conflict") {
+    const interrupted = nativeTailStart == null ? recoverInterruptedWebTurn(prefix, native, { attachmentPath, verifyPrompt, blocked }) : void 0;
+    if (interrupted) {
+      return {
+        status: "synced",
+        messages: [...interrupted.prefix, ...interrupted.tail],
+        nativeTailStart: interrupted.tail.length ? interrupted.prefix.length : void 0
+      };
+    }
     const recovered = recoverSwitchedHistory(prefix, native);
     if (recovered && (switched || recovered.gap && compareNativeHistory(
       recovered.prefix,

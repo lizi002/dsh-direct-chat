@@ -19,7 +19,7 @@ export type TerminalBodyProps = {
 export type TerminalHost = { getTheme(): Theme | undefined; subscribeTheme(listener: () => void): () => void }
 export const TerminalHostContext = createContext<TerminalHost | null>(null)
 type TerminalProps = {
-  id: string; termId: string; initialCwd: string; onTitle(title: string): void; onReplaceTerminal(): void
+  id: string; termId: string; initialCwd: string; closing?: boolean; onTitle(title: string): void; onReplaceTerminal(): void
   t(key: string, params?: Record<string, string>): string
   terminalHost: TerminalHost
 }
@@ -73,7 +73,7 @@ export function useNativeTerminalTheme(terminalHost: TerminalHost | null): Termi
   return selector => selector(useSyncExternalStore(subscribe, readThemeSnapshot, readThemeSnapshot))
 }
 
-export function RightbarTerminal({ id, termId, initialCwd, terminalHost, onTitle, onReplaceTerminal, t }: TerminalProps) {
+export function RightbarTerminal({ id, termId, initialCwd, closing = false, terminalHost, onTitle, onReplaceTerminal, t }: TerminalProps) {
   const terminalTitle = useRef(onTitle)
   terminalTitle.current = onTitle
   const model = useMemo(() => createPtyTerminalModel(id, termId, initialCwd, title => terminalTitle.current(title)), [id, termId, initialCwd])
@@ -113,6 +113,9 @@ export function RightbarTerminal({ id, termId, initialCwd, terminalHost, onTitle
     }
   }, [t])
 
+  if (closing) {
+    return <p className="dchat-preview-status" role="status"><StateDot state="ongoing" />{t('guide.terminalClosing')}</p>
+  }
   if (loadError) return <p className="dchat-preview-status" role="alert">{loadError}</p>
   if (!NativeTerminalBody) {
     return <p className="dchat-preview-status" role="status"><StateDot state="ongoing" />{t('connecting')}</p>

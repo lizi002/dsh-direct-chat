@@ -8,11 +8,14 @@ import { readGlobalInstructionsApi, scanSharedAssetsApi } from './chat-api.mts'
 import type { createEngineCatalog } from './engine-catalog.mts'
 import type { createSidebarHistory } from './sidebar-history.mts'
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
+import type { RenderDirectChatSettingsSlot } from './public-slots.ts'
 
 type Props = {
   engineSource: ReturnType<typeof createEngineCatalog>; history: ReturnType<typeof createSidebarHistory>
   navigation?: React.ComponentProps<typeof ArchiveSettings>['navigation']; focusedEngine?: string
-  initialTab?: 'engines' | 'session-configs' | 'archive' | 'skills' | 'instructions' | 'sync'; t: Translate
+  initialTab?: 'engines' | 'session-configs' | 'archive' | 'skills' | 'instructions' | 'sync'
+  renderSlot?: RenderDirectChatSettingsSlot
+  t: Translate
 }
 
 export const directChatSettingsCopy = {
@@ -104,7 +107,7 @@ export const directChatSettingsCopy = {
   },
 }
 
-export function DirectChatSettings({ engineSource, history, navigation, focusedEngine, initialTab = 'engines', t }: Props) {
+export function DirectChatSettings({ engineSource, history, navigation, focusedEngine, initialTab = 'engines', renderSlot, t }: Props) {
   const baseId = useId()
   const normalizedInitial = initialTab === 'sync' ? 'skills' : initialTab
   const [tab, setTab] = useState(focusedEngine ? 'engines' : normalizedInitial)
@@ -230,7 +233,7 @@ export function DirectChatSettings({ engineSource, history, navigation, focusedE
     >
       {tab === 'engines' && <div className="dchat-settings-stack">
         <HistoryMigrationBanner report={report} onReportChange={publishReport} engineSource={engineSource} history={history} t={t} />
-        <EngineSettings embedded engineSource={engineSource} focusedEngine={focusedEngine} t={t} />
+        <EngineSettings embedded engineSource={engineSource} focusedEngine={focusedEngine} renderSlot={renderSlot} t={t} />
       </div>}
       {tab === 'skills' && <SkillsManager
         report={report}

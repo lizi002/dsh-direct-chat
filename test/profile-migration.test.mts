@@ -9,7 +9,7 @@ import { ensureSharedDirLink } from '../server/profile-files.mjs'
 import { ensureSharedJsonlLink } from '../server/profile-jsonl.mjs'
 import { ensureSharedSqliteLink } from '../server/profile-sqlite.mjs'
 import { prepareCodexLaunch } from '../server/cli-launch.mjs'
-import { codexPaths } from '../engines/codex-environment.mjs'
+import { codexPaths } from '../engines/codex/environment.mjs'
 import {
   linkPortableEngineAssets,
   migrateClaudeSharedHistory,

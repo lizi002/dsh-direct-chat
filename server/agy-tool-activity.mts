@@ -1,5 +1,5 @@
 import { commandExecution, completeExecution } from './command-execution.mjs'
-import { activity, toolLocations } from './tool-preview.mjs'
+import { activity, toolLocations, toolRead, toolSearch } from './tool-preview.mjs'
 import { resultText } from './tool-result-text.mjs'
 
 type Row = Record<string, unknown>
@@ -59,13 +59,95 @@ const agyKinds = new Map(Object.entries({
   read_url_content: 'fetch', browser_subagent: 'fetch',
 }))
 
+const agySearchTools = new Set(['search_web', 'grep_search', 'find_by_name', 'list_dir', 'list_directory'])
+
+function firstText(...values: unknown[]) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return undefined
+}
+
+export function agyToolTitle(name: string, args?: Row, fallback?: unknown): string | undefined {
+  const existing = typeof fallback === 'string' && fallback.trim() ? fallback.trim() : undefined
+  if (name === 'search_web') {
+    if (existing && /^(?:Web search|WebSearch):\s*\S/.test(existing)) return existing
+    const query = firstText(args?.query, args?.Query)
+    return query ? `Web search: ${query}` : 'Web search'
+  }
+  if (name === 'grep_search') {
+    if (existing && /^grep_search:\s*\S/.test(existing)) return existing
+    const query = firstText(args?.Query, args?.query, args?.pattern)
+    return query ? `grep_search: ${query}` : existing
+  }
+  if (name === 'find_by_name') {
+    if (existing && /^find_by_name:\s*\S/.test(existing)) return existing
+    const pattern = firstText(args?.Pattern, args?.pattern)
+    return pattern ? `find_by_name: ${pattern}` : existing
+  }
+  if (name === 'read_url_content') {
+    if (existing && /^read_url_content:\s*\S/.test(existing)) return existing
+    const url = firstText(args?.Url, args?.url)
+    return url ? `read_url_content: ${url}` : existing
+  }
+  return existing
+}
+
+export function agySearchPreview(name: string, args?: Row, rawOutput?: unknown, content?: unknown) {
+  if (!agySearchTools.has(name)) return undefined
+  const raw = rawOutput as Row | null | undefined
+  const text = resultText(raw?.output ?? raw?.Output ?? raw?.summary ?? raw) ??
+    resultText(Array.isArray(content) ? content.filter(item => item?.type === 'content').map(item => item.content) : content)
+  if (!text) return undefined
+  const cleaned = text.replace(new RegExp(`^(?:${agyTimestamp})+`), '').trim()
+  if (!cleaned) return undefined
+  if (name === 'search_web') {
+    const lines = cleaned.split(/\r?\n/)
+    const label = firstText(args?.query, args?.Query) ?? 'Web search'
+    const read = toolRead({
+      label,
+      lines: lines.map((line, index) => ({ number: index + 1, text: line })),
+      totalLines: lines.length,
+    }, true)
+    return read ? { read } : undefined
+  }
+  if (name === 'grep_search') {
+    const byFile = new Map<string, { lineNumber: number; line: string }[]>()
+    for (const rawLine of cleaned.split(/\r?\n/)) {
+      const match = /^([^:\s][^:]*):(\d+):(.*)$/.exec(rawLine)
+      if (!match) continue
+      const [, filePath, lineNo, contentLine] = match
+      const lineNumber = Number(lineNo)
+      if (!Number.isSafeInteger(lineNumber) || lineNumber < 1) continue
+      const list = byFile.get(filePath) ?? []
+      list.push({ lineNumber, line: contentLine })
+      byFile.set(filePath, list)
+    }
+    if (byFile.size) {
+      const search = toolSearch({
+        kind: 'matches',
+        files: [...byFile.entries()].map(([path, matches]) => ({ path, matches })),
+      }, true)
+      if (search) return { search }
+    }
+  }
+  if (name === 'find_by_name' || name === 'list_dir' || name === 'list_directory') {
+    const paths = cleaned.split(/\r?\n/).map(line => line.trim()).filter(line => line && !/^Found \d+/.test(line))
+    if (paths.length) {
+      const search = toolSearch({ kind: 'paths', paths }, true)
+      if (search) return { search }
+    }
+  }
+  return undefined
+}
+
 export function agyToolActivity(name: string, args?: Row, nativeKind?: string, nativeLocations?: unknown) {
   const namedKind = agyKinds.get(name)
   const kind = namedKind === 'write' || !toolKinds.has(nativeKind ?? '') || nativeKind === 'other' ? namedKind ?? 'other' : nativeKind!
   const locations = toolLocations(nativeLocations)
   if (locations.length) return { kind, locations }
   if (!['read', 'write', 'edit', 'delete', 'move', 'search'].includes(kind)) return { kind }
-  const path = args?.Path ?? args?.AbsolutePath ?? args?.TargetFile ?? args?.SearchPath ?? args?.path
+  const path = args?.Path ?? args?.AbsolutePath ?? args?.TargetFile ?? args?.SearchPath ?? args?.SearchDirectory ?? args?.DirectoryPath ?? args?.path
   const line = args?.StartLine ?? args?.StartLineNumber ?? args?.start_line
   const paths: { path: unknown; line?: unknown }[] = [{ path, line }]
   if (kind === 'move') paths.push({ path: args?.DestinationPath })

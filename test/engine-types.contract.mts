@@ -1,6 +1,6 @@
 import type { EngineDefinition, EngineEmit, EngineSession, PermissionEngineDefinition } from 'dsh-direct-chat/engine-types'
-import type { engine as claude } from '../engines/claude.mjs'
-import type { engine as codex } from '../engines/codex.mjs'
+import type { engine as claude } from '../engines/claude/engine.mjs'
+import type { engine as codex } from '../engines/codex/engine.mjs'
 
 declare const claudeAdapter: typeof claude
 claudeAdapter.start satisfies PermissionEngineDefinition['start']

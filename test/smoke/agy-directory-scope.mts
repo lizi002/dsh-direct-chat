@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { prepareAgyConfigDirectory } from '../../server/agy-config-directory.mjs'
-import { recoverAgyConfigurations } from '../../server/agy-config-recovery.mjs'
+import { recoverAgyConfigurations } from '../../engines/agy/config-recovery.mjs'
 
 // Linux only: node test/smoke/agy-roundtrip.mts --directory-scope
 assert.deepEqual(Object.keys(networkInterfaces()), ['lo'], 'Use a loopback-only network namespace')

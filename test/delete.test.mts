@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { nativeId } from '../server/native-history.mjs'
-import { engine as agy } from '../engines/agy.mjs'
+import { engine as agy } from '../engines/agy/engine.mjs'
 import { mount, type Apply } from './delete-fixture.mts'
 import { copyFixtureRuntime, fixtureHome } from './fixture-runtime.mts'
 import { writeCli } from './fixtures/node-cli.mts'
@@ -31,7 +31,7 @@ test('a custom CLI can verify deletion on confirmation even when the host CLI la
     if(help) console.log('delete --force')
   `, 'mjs')
   await writeFile(join(temp,'registry.mjs'),`
-    import {engine} from './engines/codex.mjs'
+    import {engine} from './engines/codex/engine.mjs'
     const provider={id:engine.id,label:engine.label,deleteSession:engine.deleteSession,
       checksDeleteOnLaunch:engine.checksDeleteOnLaunch,supportsDelete:()=>false}
     export const createEngineRegistry=()=>({ready:Promise.resolve(),has:id=>id===provider.id,get:id=>id===provider.id?provider:undefined,list:()=>[provider]})

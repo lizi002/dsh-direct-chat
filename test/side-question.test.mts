@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { codexSideQuestion } from '../server/codex-side-question.mjs'
+import { codexSideQuestion } from '../engines/codex/side-question.mjs'
 import { sideQuestionText } from '../shared/side-question.mjs'
 
 const settings = () => ({threadId:'main', cwd:'/work', model:'fixture', modelProvider:'local', chatTool:true})

@@ -11,8 +11,8 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { cleanHandoffTitle } from '../server/handoff.mjs'
-import codexEngine from '../engines/codex.mjs'
-import claudeEngine from '../engines/claude.mjs'
+import codexEngine from '../engines/codex/engine.mjs'
+import claudeEngine from '../engines/claude/engine.mjs'
 
 type FixtureRequest = Readable & { method: string; url: string; headers: { cookie: string } }
 type Dispatch = (req: FixtureRequest, res: FixtureResponse) => Promise<void>

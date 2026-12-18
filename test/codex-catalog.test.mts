@@ -8,7 +8,7 @@ import {
   codexCapabilities, codexCommandList, codexImageTypes, codexModes, codexOptions, codexPermissionMode,
   defaultCodexModel, inspectCodexModels, inspectCodexThread, readCodexAccountUsage, readCodexGoals, readCodexModels, readCodexSkills,
   consumeCodexResetCredit, renameCodexThread, setCodexArchived,
-} from '../server/codex-catalog.mts'
+} from '../engines/codex/catalog.mts'
 
 test('paginates models and publishes native or DSH options with a selected effort', async () => {
   const calls: unknown[] = []

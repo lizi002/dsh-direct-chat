@@ -1,4 +1,5 @@
 .bubble {
+  max-width: 100%;
   padding: 10px 14px;
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-module-platform);

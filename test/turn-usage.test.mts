@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import {
   codexUsageSnapshot, combinedTurnUsage, recordCodexTurnUsage, tokenCounts, turnUsage, zeroCodexUsage,
   type CodexTurnCounter,
-} from '../engines/turn-usage.mts'
+} from '../engines/common/turn-usage.mts'
 
 test('tokenCounts keeps only nonnegative safe integers, independently per field', () => {
   assert.deepEqual(tokenCounts(1, 2, 3, 4), { outputTokens: 1, cacheReadTokens: 2, cacheWriteTokens: 3, inputTokens: 4 })

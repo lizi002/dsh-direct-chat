@@ -3,9 +3,9 @@ import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { readCodexContinuation } from '../server/codex-continuation.mjs'
+import { readCodexContinuation } from '../engines/codex/continuation.mjs'
 import { inspectContinuation } from '../server/native-continuation.mjs'
-import { messages } from '../server/codex-transcript.mjs'
+import { messages } from '../engines/codex/transcript.mjs'
 
 const line = (type: string, payload: object, timestamp = 1800000000000) => JSON.stringify({ type, timestamp, payload }) + '\n'
 const header = line('session_meta', { id: 'test', padding: 'x'.repeat(1024 * 1024) })

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
-import { claudeCliAdmin, codexCliAdmin, resolveCliCommand } from '../engines/cli-admin.mjs'
+import { claudeCliAdmin, codexCliAdmin, resolveCliCommand } from '../engines/common/cli-admin.mjs'
 import { writeCli } from './fixtures/node-cli.mts'
 
 const windows = process.platform === 'win32'

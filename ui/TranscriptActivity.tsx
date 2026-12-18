@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   DiffBlock, DisclosureRow, IconApiOutlineRegular, IconBrowseOutlineRegular, IconChecklistOutlineRegular,
   IconChevronDownOutlineRegular, IconEditOutlineRegular, IconFolderOpenRegular, IconGlobeOutlineRegular, IconSearchOutlineRegular, IconSparkleRegular, IconThinkOutlineRegular,
@@ -27,6 +27,7 @@ type Step = { kind: 'tool'; tool: Tool } | { kind: 'thought'; text: string } |
 type ToolActions = {
   openFile(path: string, target: { line?: number }): void
   expandedTools?: ReadonlySet<string>; toggleExecution?(id: string): void
+  renderToolSlot?(tool: Tool): ReactNode
 }
 type ReasoningProps = Labels & {
   streaming?: boolean; markdown: Omit<React.ComponentProps<typeof MarkdownText>, 'text'>; settledReasoningPreview?: boolean
@@ -181,7 +182,7 @@ export function CommandDetails({ execution, exitCode, running, failed, stopped, 
   </>
 }
 
-function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, t }: ToolActions & Labels & { tool: Tool }) {
+function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, renderToolSlot, t }: ToolActions & Labels & { tool: Tool }) {
   const [localOpen, setLocalOpen] = useState(false)
   const { execution, locations, Icon, title, command, detailedCommand, summary } = describeTool(tool, t)
   const running = tool.status === 'in_progress' || tool.status === 'pending'
@@ -241,6 +242,7 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, t }: 
               : detailedCommand && <pre className="dchat-flow-command">{command}</pre>)}
     {locations.length > 1 && <ul className="dchat-flow-files">{locations.slice(1).map((location, index) =>
       <li key={index}><FileLocation location={location} openFile={openFile} t={t} /></li>)}</ul>}
+    {renderToolSlot?.(tool)}
   </DisclosureRow>
 }
 
@@ -396,7 +398,7 @@ export function SavedTranscriptActivity({ id, index, message, ...props }: SavedP
     : <SavedRows activity={message} {...props} />
 }
 
-export function TranscriptActivity({ activity, openFile, streaming, markdown, expandedTools, toggleExecution, settledReasoningPreview = true, t }: ActivityProps) {
+export function TranscriptActivity({ activity, openFile, streaming, markdown, expandedTools, toggleExecution, renderToolSlot, settledReasoningPreview = true, t }: ActivityProps) {
   const { thought, plan, tools, steps } = activity
   const hasSteps = steps && steps.length > 0
   if (!thought && !plan.length && !tools.length && !hasSteps) return null
@@ -409,7 +411,7 @@ export function TranscriptActivity({ activity, openFile, streaming, markdown, ex
       }
       if (step.kind === 'tool' && step.tool) {
         return <ToolActivityRow key={step.tool.toolCallId ?? `tool-${index}`} tool={step.tool} openFile={openFile}
-          expandedTools={expandedTools} toggleExecution={toggleExecution} t={t} />
+          expandedTools={expandedTools} toggleExecution={toggleExecution} renderToolSlot={renderToolSlot} t={t} />
       }
       if (step.kind === 'plan' && step.entries?.length) {
         return <PlanRow key={`plan-${index}`} plan={step.entries} t={t} />
@@ -422,7 +424,7 @@ export function TranscriptActivity({ activity, openFile, streaming, markdown, ex
       {thought && <ReasoningRow text={thought} streaming={streaming} markdown={markdown}
         settledReasoningPreview={settledReasoningPreview} t={t} />}
       {tools.map((tool, index) => <ToolActivityRow key={tool.toolCallId ?? index} tool={tool} openFile={openFile}
-        expandedTools={expandedTools} toggleExecution={toggleExecution} t={t} />)}
+        expandedTools={expandedTools} toggleExecution={toggleExecution} renderToolSlot={renderToolSlot} t={t} />)}
     </>}
     {plan.length > 0 && !steps?.some(step => step.kind === 'plan') && <PlanRow plan={plan} t={t} />}
   </div>

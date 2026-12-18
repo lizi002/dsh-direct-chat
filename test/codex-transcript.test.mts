@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { zstdCompressSync } from 'node:zlib'
-import { messages } from '../server/codex-transcript.mts'
+import { messages } from '../engines/codex/transcript.mts'
 
 const timestamp = '2026-10-04T08:04:02.345Z'
 const event = (type: string, fields: Record<string, unknown>, time?: string) =>

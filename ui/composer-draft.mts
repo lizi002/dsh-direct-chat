@@ -97,6 +97,9 @@ function createDraft(storage: DraftStorage, key: string) {
         update(accepted ? empty : { ...snapshot, sending: false, error })
       }
     },
+    clearError() {
+      if (!forgotten && snapshot.error) update({ ...snapshot, error: '' })
+    },
     forget() {
       forgotten = true
       update(empty)

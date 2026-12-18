@@ -8,8 +8,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { nativeCatalog } from '../server/native-history.mjs'
-import { engine } from '../engines/agy.mjs'
-import { writeAgyArchive, writeAgyTitle } from '../engines/agy-archive.mjs'
+import { engine } from '../engines/agy/engine.mjs'
+import { writeAgyArchive, writeAgyTitle } from '../engines/agy/archive.mjs'
 
 async function fixture(t: TestContext) {
   const home = await mkdtemp(join(tmpdir(), 'agy-archive-test-'))

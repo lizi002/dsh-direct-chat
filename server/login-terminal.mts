@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
-import { resolveCliCommand, windowsBatchArgs } from '../engines/cli-process.mjs'
+import { resolveCliCommand, windowsBatchArgs } from '../engines/common/cli-process.mjs'
 import { json, reject } from './http.mjs'
 import { terminalRuntime } from './terminal-runtime.mjs'
 

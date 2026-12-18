@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { EngineEvents } from '../engines/types.mjs'
-import { claudeShellTasks, claudeStream, type ClaudeStreamTurn, type ClaudeStreamUpdate } from '../server/claude-stream.mts'
+import { claudeShellTasks, claudeStream, type ClaudeStreamTurn, type ClaudeStreamUpdate } from '../engines/claude/stream.mts'
 import { claudeAgentEvents } from '../server/cli-agent-events.mts'
 
 type OnToolResult = Parameters<typeof claudeStream>[0]['onToolResult']

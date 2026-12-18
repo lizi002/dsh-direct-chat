@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { writeCli } from './fixtures/node-cli.mts'
-import { engine } from '../engines/claude.mjs'
+import { engine } from '../engines/claude/engine.mjs'
 import { planNativeMerge } from '../server/native-merge.mjs'
-import { forgetClaudeTranscript, list, localCommand } from '../server/claude-index.mjs'
-import { claudeAccountUsage, claudeCachedAccountUsage, claudeContextSummary } from '../server/claude-native.mjs'
+import { forgetClaudeTranscript, list, localCommand } from '../engines/claude/index.mjs'
+import { claudeAccountUsage, claudeCachedAccountUsage, claudeContextSummary } from '../engines/claude/native.mjs'
 
 interface ControlRequest {
   pid: number

@@ -2,7 +2,7 @@
 import { closeSync, lstatSync, mkdirSync, openSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { homedir } from "node:os";
-import { claudeExternalAuthEnvKeys } from "../engines/claude-cli-admin.mjs";
+import { claudeExternalAuthEnvKeys } from "../engines/claude/cli-admin.mjs";
 import { createSymlink } from "./profile-files.mjs";
 import { profileHistoryLayout, sharesNativeLayout } from "./session-history-layout.mjs";
 import { sessionHistoryEntries } from "./history-layout.mjs";
@@ -33,18 +33,20 @@ function linkMissing(source, destination, directory) {
   const target = statSync(source, { throwIfNoEntry: false });
   if (target && (directory ? target.isDirectory() : target.isFile())) createSymlink(source, destination, directory);
 }
-function createProfileDirectories(store, engineProfiles) {
+function createProfileDirectories(store, engineProfiles, registry) {
   function allEngineProfileLists() {
-    return {
-      agy: engineProfiles("agy").list,
-      codex: engineProfiles("codex").list,
-      claude: engineProfiles("claude").list
-    };
+    const ids = /* @__PURE__ */ new Set(["agy", "codex", "claude", ...registry?.engineIds?.() ?? []]);
+    const lists = {};
+    for (const id of ids) lists[id] = engineProfiles(id).list;
+    return lists;
   }
   function prepareProfileHome(engineId, profileId) {
     const dir = join(store, "profiles", engineId, profileId);
     mkdirSync(dir, { recursive: true, mode: 448 });
-    if (engineId === "agy") {
+    const isolation = registry?.getEngine?.(engineId)?.isolation;
+    if (isolation?.prepareHome) {
+      isolation.prepareHome(dir);
+    } else if (engineId === "agy") {
       const env = agyPrivateEnv(dir);
       for (const path of [env.XDG_CONFIG_HOME, env.APPDATA, env.LOCALAPPDATA]) {
         if (path) mkdirSync(path, { recursive: true, mode: 448 });
@@ -54,7 +56,8 @@ function createProfileDirectories(store, engineProfiles) {
   }
   function prepareProfileLinks(engineId, profileId) {
     const dir = prepareProfileHome(engineId, profileId);
-    const { nativeRoot, isoRoot, specs } = profileHistoryLayout(engineId, dir, homedir());
+    const isolation = registry?.getEngine?.(engineId)?.isolation;
+    const { nativeRoot, isoRoot, specs } = profileHistoryLayout(engineId, dir, homedir(), isolation);
     const history = sessionHistoryEntries(engineId);
     if (history && sharesNativeLayout(engineId, dir, history)) {
       mkdirSync(isoRoot, { recursive: true, mode: 448 });
@@ -93,6 +96,8 @@ function createProfileDirectories(store, engineProfiles) {
     }
     if (profile.kind !== "isolated") return void 0;
     const dir = join(store, "profiles", engineId, profile.id);
+    const isolation = registry?.getEngine?.(engineId)?.isolation;
+    if (isolation) return { ...isolation.env(dir) };
     if (engineId === "agy") return agyPrivateEnv(dir);
     if (engineId === "codex") {
       return {

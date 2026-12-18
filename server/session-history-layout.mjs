@@ -4,9 +4,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { agyDataDirectory } from "./agy-session-history.mjs";
 import { historyLayout } from "./history-layout.mjs";
-function profileHistoryLayout(engine, profileDir, home = homedir()) {
-  const nativeRoot = engine === "agy" ? agyDataDirectory(home) : engine === "codex" ? process.env.CODEX_HOME || join(home, ".codex") : engine === "claude" ? process.env.CLAUDE_CONFIG_DIR || join(home, ".claude") : join(home, "." + engine);
-  const isoRoot = engine === "agy" ? agyDataDirectory(profileDir) : profileDir;
+function profileHistoryLayout(engine, profileDir, home = homedir(), isolation) {
+  const nativeRoot = isolation?.nativeRoot ? isolation.nativeRoot(home) : engine === "agy" ? agyDataDirectory(home) : engine === "codex" ? process.env.CODEX_HOME || join(home, ".codex") : engine === "claude" ? process.env.CLAUDE_CONFIG_DIR || join(home, ".claude") : join(home, "." + engine);
+  const isoRoot = isolation?.isolatedRoot ? isolation.isolatedRoot(profileDir) : engine === "agy" ? agyDataDirectory(profileDir) : profileDir;
   return { nativeRoot, isoRoot, specs: historyLayout(engine) };
 }
 function sameHistoryInode(root, profile) {

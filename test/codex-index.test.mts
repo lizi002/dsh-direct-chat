@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { zstdCompressSync } from 'node:zlib'
 import { codexDirectory } from '../server/cli-directory.mts'
-import { list, persistedOptions, workspaceExists } from '../server/codex-index.mts'
+import { list, persistedOptions, workspaceExists } from '../engines/codex/index.mts'
 
 const rootId = '12345678-1234-1234-1234-111111111111'
 const childId = '12345678-1234-1234-1234-222222222222'

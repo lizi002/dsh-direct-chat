@@ -25,6 +25,7 @@ import { createSessionLaunch } from "./server/session-launch.mjs";
 import { createEngineLogins, profileLoginCommand } from "./server/engine-login.mjs";
 import { createEngineRegistry } from "./registry.mjs";
 import { createDshGateway, legacyClaudeDshBinding } from "./server/dsh-gateway.mjs";
+import { builtInDshClient, protocolWire } from "./server/dsh-native-protocols.mjs";
 import { resolveOfficialDeepSeekBalanceKey } from "./server/dsh-official-balance-key.mjs";
 import { createEngineAdmin } from "./server/engine-admin.mjs";
 import { createSessionWorkspaceHttp } from "./server/session-workspace-http.mjs";
@@ -151,7 +152,21 @@ function apply(ctx, config = {}) {
     const baseUrl = typeof override.baseUrl === "string" && override.baseUrl.trim() ? override.baseUrl.trim() : void 0;
     const authStyle = ["bearer", "x-api-key"].includes(override.authStyle ?? "") ? override.authStyle : void 0;
     return mode || baseUrl || authStyle ? { ...mode ? { mode } : {}, ...baseUrl ? { baseUrl } : {}, ...authStyle ? { authStyle } : {} } : void 0;
-  }, engines.dshClient);
+  }, (engineId) => {
+    const registered = typeof engines.dshClient === "function" ? engines.dshClient(engineId) : builtInDshClient(engineId);
+    if (registered) return registered;
+    const provider = engines.get(engineId);
+    if (!provider?.dshProtocol) return void 0;
+    let granted;
+    try {
+      granted = engineProfiles(engineId).dshGranted;
+    } catch {
+      return void 0;
+    }
+    if (granted !== provider.dshProtocol) return void 0;
+    const wire = protocolWire(granted);
+    return wire ? Object.freeze({ id: engineId, wire, external: true }) : void 0;
+  });
   const catalog = nativeCatalog({ registry: engines });
   const readImport = createImportReader(catalog);
   const viewDir = join(store, "workspace-state");
@@ -520,17 +535,17 @@ function apply(ctx, config = {}) {
     return title.slice(0, suffix.index) + (suffix[1] ? "(" + next + ")" : "\uFF08" + next + "\uFF09");
   }
   function canFork(record) {
-    if (shutdown.failedKeys.has(changeKey(record)) || !supportsSessionConfig(record, namedConfigs)) return false;
+    if (shutdown.failedKeys.has(changeKey(record)) || !supportsSessionConfig(record, namedConfigs, Boolean(engines.get(record.engine)?.sessionConfigAdapter))) return false;
     const definition = engines.get(record.engine);
     return Boolean(record.remoteId && !record.parentId && !record.nativeParent && record.resumable !== false && typeof definition?.fork === "function" && (definition.forkCapability !== "negotiated" || record.capabilitiesMedia?.fork));
   }
-  function agyForkUnavailable(record) {
-    return record.engine === "agy" && engines.get("agy")?.forkCapability === "negotiated" && !record.capabilitiesMedia?.fork;
+  function negotiatedForkUnavailable(record) {
+    return engines.get(record.engine)?.forkCapability === "negotiated" && !record.capabilitiesMedia?.fork;
   }
   const statusClients = /* @__PURE__ */ new Map();
   function pendingReviewArtifactsForStatus(s) {
     const r = s.record;
-    if (r.engine !== "agy" || r.resumable === false || isArchived(r) || s.unreadError) return [];
+    if (!engines.get(r.engine)?.reviewArtifacts || r.resumable === false || isArchived(r) || s.unreadError) return [];
     if (s.busy || s.opening || hasPendingTools(s)) return [];
     const artifacts = s.reviewArtifacts ??= reviewArtifacts(r);
     return artifacts.filter((item) => item?.pending === true);
@@ -582,8 +597,9 @@ function apply(ctx, config = {}) {
     }
     return items.sort((a, b) => b.updatedAt - a.updatedAt);
   }
+  const engineTranscriptVersion = (engine) => engines.get(engine)?.transcriptVersion ?? transcriptVersion(engine);
   function globalStatus() {
-    return { petEnabled: petEnabled(), sessions: sessionStatusSnapshot(), nativeHandoffs: nativeHandoffSnapshot(), nativeChatRequests: chatSend.nativeRequests() };
+    return { petEnabled: petEnabled(), engines: engines.list().map((e) => e.id), sessions: sessionStatusSnapshot(), nativeHandoffs: nativeHandoffSnapshot(), nativeChatRequests: chatSend.nativeRequests() };
   }
   function broadcastGlobalStatus(extra) {
     if (!statusClients.size) return;
@@ -594,7 +610,10 @@ function apply(ctx, config = {}) {
   const { readProfiles, writeProfiles, engineProfiles, rememberDshOption } = createProfileStore(store, () => {
     accountUsage = newUsageCache();
   });
-  const { allEngineProfileLists, prepareProfileHome, prepareProfileLinks, resolveProfileEnv } = createProfileDirectories(store, engineProfiles);
+  const { allEngineProfileLists, prepareProfileHome, prepareProfileLinks, resolveProfileEnv } = createProfileDirectories(store, engineProfiles, {
+    getEngine: (id) => engines.get(id),
+    engineIds: () => engines.list().map((e) => e.id)
+  });
   let profilesReadable = true;
   try {
     readProfiles();
@@ -1008,6 +1027,80 @@ function apply(ctx, config = {}) {
     });
     return s.nativeSync;
   }
+  async function adoptNativeHistory(s, entry) {
+    const r = s.record;
+    while (s.nativeSync) {
+      const account2 = sessionProfileId(r);
+      await s.nativeSync;
+      requirePresent(r.id, r);
+      if (sessionProfileId(r) !== account2) return "unavailable";
+    }
+    if (r.remoteId !== entry.remoteId) return "unavailable";
+    if (nativeSyncBusy(s) || r.queue.length) return "busy";
+    const { key: revision } = nativeRevision(entry);
+    const web = r.messages;
+    const length = web.length;
+    const updatedAt = r.updatedAt;
+    const account = sessionProfileId(r);
+    let status = "unavailable";
+    s.nativeSync = (async () => {
+      const [rawMessages, metrics] = await Promise.all([
+        catalog.messages(entry),
+        catalog.metrics(entry).catch(() => void 0)
+      ]);
+      requirePresent(r.id, r);
+      if (controller.signal.aborted || sessions.get(r.id) !== s || r.remoteId !== entry.remoteId || sessionProfileId(r) !== account) {
+        status = "unavailable";
+        return false;
+      }
+      if (nativeSyncBusy(s) || r.queue.length || r.messages !== web || web.length !== length || r.updatedAt !== updatedAt) {
+        status = "busy";
+        return false;
+      }
+      if (entry.file && nativeRevision(entry).key !== revision) {
+        status = "busy";
+        return false;
+      }
+      const messages = compactMessages(rawMessages);
+      if (!messages.length) {
+        status = "unavailable";
+        return false;
+      }
+      const next = {
+        ...r,
+        messages,
+        nativeTailStart: void 0,
+        claudeTerminalTail: void 0,
+        updatedAt: Math.max(updatedAt || 0, entry.updatedAt || 0, messages.at(-1)?.timestamp ?? 0),
+        ...entry.updatedAt ? { sourceModified: entry.updatedAt } : {},
+        transcriptVersion: engineTranscriptVersion(r.engine),
+        ...metrics ? { metrics } : {}
+      };
+      delete next.historyNotice;
+      save(s, next, true);
+      Object.assign(r, next);
+      delete r.historyNotice;
+      shutdown.release(s);
+      s.nativeConflict = false;
+      s.nativeReadUnavailable = false;
+      s.nativeCursor = void 0;
+      s.nativeMergeCheck = {
+        revision,
+        account,
+        web: r.messages,
+        length: r.messages.length,
+        updatedAt: r.updatedAt,
+        fileBacked: false
+      };
+      broadcast(s, "snapshot", snapshot(s));
+      status = "adopted";
+      return true;
+    })().finally(() => {
+      s.nativeSync = null;
+    });
+    await s.nativeSync;
+    return status;
+  }
   function isAgyChildTranscript(r) {
     return r.engine === "agy" && r.imported && r.parentId && !r.requestId && !r.hasWebTurns;
   }
@@ -1024,7 +1117,7 @@ function apply(ctx, config = {}) {
       return false;
     }
     const revision = importRevision(entry, s.importViewOnly);
-    const version = transcriptVersion(entry.engine);
+    const version = engineTranscriptVersion(entry.engine);
     if (!(entry.updatedAt > (r.sourceModified ?? r.updatedAt ?? 0)) && (r.transcriptVersion ?? 0) >= version && (revision === void 0 || revision === s.importedTranscriptRevision)) return false;
     if (s.nativeSync) return s.nativeSync;
     s.nativeSync = (async () => {
@@ -1066,7 +1159,7 @@ function apply(ctx, config = {}) {
     const { remoteId, parentId } = s.record;
     if (!remoteId || parentId && !isAgyChildTranscript(s.record)) return;
     let artifactsChanged = false;
-    if (s.record.engine === "agy") {
+    if (engines.get(s.record.engine)?.reviewArtifacts) {
       const documents = reviewArtifacts(s.record);
       if (JSON.stringify(documents) !== JSON.stringify(s.reviewArtifacts)) {
         s.reviewArtifacts = documents;
@@ -1085,7 +1178,7 @@ function apply(ctx, config = {}) {
     syncArchived(s.record, entry);
     const synced = await syncImportedFromEntry(s, entry);
     if (s.record.remoteId !== remoteId) return;
-    if (synced && s.record.engine === "agy") {
+    if (synced && engines.get(s.record.engine)?.reviewArtifacts) {
       const documents = reviewArtifacts(s.record);
       if (JSON.stringify(documents) !== JSON.stringify(s.reviewArtifacts)) {
         s.reviewArtifacts = documents;
@@ -1177,8 +1270,9 @@ function apply(ctx, config = {}) {
     const title = displayTitle(s.record);
     const view = s.adapter ? void 0 : s.view;
     const updates = Array.isArray(view?.commands) ? [...s.updates.filter((item) => item.update?.sessionUpdate !== "available_commands_update"), { update: { sessionUpdate: "available_commands_update", availableCommands: view.commands } }] : s.updates;
-    const waitingForAgyCatalog = engine === "agy" && !isDshProfile(engine, s.record.profileId) && !s.adapter && !isArchived(s.record) && s.record.resumable !== false;
-    let visibleOptions = waitingForAgyCatalog ? (options ?? []).filter((option) => !["model", "thought_level"].includes(option.category ?? option.id)) : modelRefresh.visible(s);
+    const dynamicCatalog = engines.get(engine)?.capabilities?.dynamicCatalog ?? engine === "agy";
+    const waitingForCatalog = Boolean(dynamicCatalog) && !isDshProfile(engine, s.record.profileId) && !s.adapter && !isArchived(s.record) && s.record.resumable !== false;
+    let visibleOptions = waitingForCatalog ? (options ?? []).filter((option) => !["model", "thought_level"].includes(option.category ?? option.id)) : modelRefresh.visible(s);
     if (!s.adapter && isDshProfile(engine, s.record.profileId)) {
       const profile = dshGateway.profiles(engine).find((item) => item.id === s.record.profileId);
       const currentValue = s.record.dshModel;
@@ -1199,7 +1293,8 @@ function apply(ctx, config = {}) {
       nativeConflict: Boolean(s.nativeConflict),
       options: visibleOptions,
       ...sessionBindings(s, false),
-      canFork: canFork(s.record) && !isArchived(s.record),
+      canFork: canFork(s.record) && !isArchived(s.record) && engines.has(engine),
+      ...engines.has(engine) ? {} : { engineDisabled: true },
       historyNotice: s.record.historyNotice,
       createdAt: s.record.createdAt,
       updatedAt: s.record.updatedAt,
@@ -1209,7 +1304,7 @@ function apply(ctx, config = {}) {
       parentId: s.record.parentId,
       observedAgentStatus: observedAgentStatus(s),
       forkTailIndex: forkTailIndex(messages),
-      ...agyForkUnavailable(s.record) ? { forkUnavailableReason: "agy-acp" } : s.nativeReadUnavailable ? { forkUnavailableReason: "native-history" } : {},
+      ...negotiatedForkUnavailable(s.record) ? { forkUnavailableReason: "agy-acp" } : s.nativeReadUnavailable ? { forkUnavailableReason: "native-history" } : {},
       configId: sessionConfigId(s.record),
       engineReady: Boolean(s.adapter),
       composerReady: Boolean(s.adapter || s.view),
@@ -1219,7 +1314,7 @@ function apply(ctx, config = {}) {
       ...s.record.manualHandoffs?.length ? { manualHandoffs: s.record.manualHandoffs.map(receiptView) } : {},
       ...s.record.handoffContext ? { handoffContext: s.record.handoffContext } : {},
       ...s.record.pendingHandoff ? { pendingHandoff: s.record.pendingHandoff } : {},
-      ...engine === "agy" ? { reviewArtifacts: s.reviewArtifacts ??= reviewArtifacts(s.record) } : {},
+      ...engines.get(engine)?.reviewArtifacts ? { reviewArtifacts: s.reviewArtifacts ??= reviewArtifacts(s.record) } : {},
       ...s.steering?.echo ? { steering: s.steering.echo } : {},
       ...s.openError ? { error: s.openError, ...s.openErrorCode ? { errorCode: s.openErrorCode } : {} } : s.record.lastError ? { error: s.record.lastError } : {},
       ...busy && s.retryNotice ? { retry: s.retryNotice } : {},
@@ -1653,6 +1748,7 @@ function apply(ctx, config = {}) {
       throw reject(409, "Restore the session or finish the archive operation before continuing");
     }
     if (s.record.resumable === false) throw reject(409, "Read-only subagent transcript");
+    if (!engines.has(s.record.engine)) throw reject(409, "This engine is not enabled");
     if (controller.signal.aborted) throw reject(503, "Direct Chat is shutting down");
   }
   async function discardHandoffDraft(s) {
@@ -1797,7 +1893,7 @@ function apply(ctx, config = {}) {
         ...group ? { sessionGroup: { id: group.id, name: group.name } } : {},
         ...related?.has(r.id) ? { related: true } : {},
         ...resumeCommand ? { resumeCommand } : {},
-        ...agyForkUnavailable(r) ? { forkUnavailableReason: "agy-acp" } : {},
+        ...negotiatedForkUnavailable(r) ? { forkUnavailableReason: "agy-acp" } : {},
         isChild: false,
         readOnly,
         actions: { delete: canDelete, rename: renaming !== "unsupported" },
@@ -1861,7 +1957,7 @@ function apply(ctx, config = {}) {
   async function repairHistory(session, entry) {
     const record = session.record;
     if (session.busy || session.opening || !supportsNativeSync(record.engine)) return;
-    const version = transcriptVersion(record.engine);
+    const version = engineTranscriptVersion(record.engine);
     if ((record.transcriptVersion ?? 0) >= version) return;
     if (!record.messages.length) return;
     const historyProfile2 = record.engine === "agy" ? agyHistoryProfileId(record) : void 0;
@@ -1884,7 +1980,7 @@ function apply(ctx, config = {}) {
       if (entry.engine === "codex" && record.imported && record.hasWebTurns && (record.transcriptVersion ?? 0) < 8) {
         restoreImportedCodexToolOrder(record.messages, native);
       }
-      if (record.engine === "agy") restoreAgySteeringOrder(record.messages, compactMessages(native));
+      if (engines.get(record.engine)?.capabilities?.deferredSteeringHistory ?? record.engine === "agy") restoreAgySteeringOrder(record.messages, compactMessages(native));
       restoreCommandExecutions(record.messages, native, record.engine);
       record.transcriptVersion = version;
       save(session);
@@ -1930,7 +2026,7 @@ function apply(ctx, config = {}) {
     const entry = existing ? await nativeEntryFor(existing.record, force) : (await catalog.list()).get(id) ?? (await catalog.list(true)).get(id);
     requirePresent(id, entry ?? existing?.record);
     if (!entry || existing && entry.remoteId !== existing.record.remoteId) return existing;
-    const version = transcriptVersion(entry.engine);
+    const version = engineTranscriptVersion(entry.engine);
     if (existing && (existing.record.hasWebTurns || existing.record.sourceModified !== void 0 && existing.record.sourceModified >= entry.updatedAt && existing.record.transcriptVersion === version)) {
       if (!await syncImportedFromEntry(existing, entry, check)) await repairHistory(existing, entry);
       await loadMissingMetrics(existing, entry);
@@ -2002,7 +2098,7 @@ function apply(ctx, config = {}) {
     const agyForkHelp = "Antigravity ACP has not reported fork support. Open the conversation in the Antigravity terminal and run /fork.";
     const sourceId = record.remoteId;
     const forkAdapter = definition?.fork?.bind(definition);
-    if (!definition || !canFork(record) || !sourceId || !forkAdapter) throw agyForkUnavailable(record) ? forkRejected("fork_agy_unsupported", agyForkHelp) : forkRejected("fork_unsupported", "This engine cannot fork this session");
+    if (!definition || !canFork(record) || !sourceId || !forkAdapter) throw negotiatedForkUnavailable(record) ? forkRejected("fork_agy_unsupported", agyForkHelp) : forkRejected("fork_unsupported", "This engine cannot fork this session");
     if (activeSession(source) || tail !== void 0 && (nativeSyncBusy(source) || record.queue.length)) {
       throw forkRejected("fork_busy", "Session is busy or has queued messages");
     }
@@ -2208,7 +2304,7 @@ function apply(ctx, config = {}) {
       dshSelection = dshDefaults(resolved, explicitModel);
     }
     const initialOptions = ["model", "thought_level", "mode"].filter((key) => (resolved.kind !== "dsh" || key === "mode") && typeof profiles.defaultOptions?.[key] === "string" && profiles.defaultOptions[key]).map((key) => ({ id: key, currentValue: profiles.defaultOptions[key] }));
-    if (input.engine === "agy" && dshSelection?.dshTitleModel) {
+    if ((engines.get(input.engine)?.capabilities?.titleModel ?? input.engine === "agy") && dshSelection?.dshTitleModel) {
       initialOptions.push({ id: "dsh_title_model", currentValue: "model:" + dshSelection.dshTitleModel });
     }
     return {
@@ -2221,7 +2317,7 @@ function apply(ctx, config = {}) {
       title: input.engine,
       createdAt: Date.now(),
       updatedAt: Date.now(),
-      transcriptVersion: transcriptVersion(input.engine),
+      transcriptVersion: engineTranscriptVersion(input.engine),
       messages: [],
       options: initialOptions
     };
@@ -2595,7 +2691,7 @@ function apply(ctx, config = {}) {
     if (!action && req.method === "DELETE") return json(res, 200, await deleteSession(id, await body(req), load));
     requirePresent(id);
     const cached = sessions.get(id) ?? sessionForNativeAlias(id);
-    if (cached && (["activity", "sync-native", "native-preview", "config", "attachment"].includes(action) || url.searchParams.has("attachment"))) {
+    if (cached && (["activity", "sync-native", "native-preview", "adopt-native", "config", "attachment"].includes(action) || url.searchParams.has("attachment"))) {
       await load(cached.record);
       requirePresent(cached.record.id, cached.record);
     }
@@ -2686,13 +2782,18 @@ function apply(ctx, config = {}) {
       const size = (dshContextSize && Number.isSafeInteger(dshContextSize) && dshContextSize > 0 ? dshContextSize : void 0) ?? report?.size ?? [existing, metrics].find((row) => row?.size && (!report?.model || !row.model || report.model === row.model))?.size;
       return json(res, 200, { ...report ?? { categories: [] }, ...size ? { size } : {} });
     }
-    if ((action === "sync-native" || action === "native-preview") && req.method === "POST") {
-      const s2 = sessions.get(id) ?? await lookup(id);
+    if ((action === "sync-native" || action === "native-preview" || action === "adopt-native") && req.method === "POST") {
+      const s2 = sessions.get(id) ?? sessionForNativeAlias(id) ?? await lookup(id);
       if (!s2) throw reject(404, "Unknown session");
       const r = s2.record;
       requirePresent(id, r);
       if (!supportsNativeSync(r.engine)) throw reject(400, "Unsupported engine");
-      if (action === "sync-native" && nativeSyncBusy(s2)) return json(res, 200, { status: "busy" });
+      if (action === "adopt-native" && (isArchived(r) || isChild(r) || isAgyChildTranscript(r))) {
+        throw reject(409, "Session cannot adopt CLI history");
+      }
+      if (action === "sync-native" && nativeSyncBusy(s2) || action === "adopt-native" && (nativeSyncBusy(s2) || r.queue.length)) {
+        return json(res, 200, { status: "busy" });
+      }
       const account = sessionProfileId(r);
       const entry = await nativeEntryFor(r, true);
       requirePresent(id, r);
@@ -2711,6 +2812,10 @@ function apply(ctx, config = {}) {
         if (account !== sessionProfileId(r) || entry.remoteId !== r.remoteId) throw reject(409, "Session changed");
         return json(res, 200, { messages });
       }
+      if (action === "adopt-native") {
+        const status = await adoptNativeHistory(s2, entry);
+        return json(res, 200, { status });
+      }
       const changed = await syncImportedFromEntry(s2, entry, "force");
       if (!changed || !isAgyChildTranscript(r)) broadcast(s2, "snapshot", snapshot(s2));
       return json(res, 200, { status: nativeSyncBusy(s2) ? "busy" : s2.nativeReadUnavailable ? "unavailable" : s2.nativeConflict ? "conflict" : changed ? "synced" : "current" });
@@ -2726,7 +2831,7 @@ function apply(ctx, config = {}) {
     }
     const forking = action === "fork" && req.method === "POST";
     const { tail: forkTail } = forking ? await body(req) : {};
-    const savedView = deferActivity && action === "events" && req.method === "GET" && cached && cached.record.remoteId && supportsNativeSync(cached.record.engine) && !isChild(cached.record) && (!cached.record.imported || cached.record.hasWebTurns) && messageCount(cached.record) && cached.record.transcriptVersion === transcriptVersion(cached.record.engine) ? cached : void 0;
+    const savedView = deferActivity && action === "events" && req.method === "GET" && cached && cached.record.remoteId && supportsNativeSync(cached.record.engine) && !isChild(cached.record) && (!cached.record.imported || cached.record.hasWebTurns) && messageCount(cached.record) && cached.record.transcriptVersion === engineTranscriptVersion(cached.record.engine) ? cached : void 0;
     if (savedView) await load(savedView.record);
     const s = savedView ?? await lookup(id, (action === "prompt" || action === "side-question") && req.method === "POST", forking ? forkTail === void 0 ? "session" : "footer" : void 0);
     if (!s) throw reject(404, "Unknown session");
@@ -2758,7 +2863,7 @@ function apply(ctx, config = {}) {
       const nextAt = Number.isFinite(requestedAt) && requestedAt > 0 ? requestedAt : Date.now();
       s.record.agyReviewDismissedAt = Math.max(Number(s.record.agyReviewDismissedAt) || 0, nextAt);
       s.unreadDone = false;
-      if (s.record.engine === "agy") s.reviewArtifacts = reviewArtifacts(s.record);
+      if (engines.get(s.record.engine)?.reviewArtifacts) s.reviewArtifacts = reviewArtifacts(s.record);
       if (!s.importViewOnly) save(s);
       broadcast(s, "snapshot", snapshot(s));
       broadcastGlobalStatus();
@@ -3023,6 +3128,16 @@ function apply(ctx, config = {}) {
         if (data.action === "remove") {
           replaceQueue(s, s.record.queue.filter((row) => row !== item));
           discardQueueFiles(s, item);
+          if (!s.record.queue.length) {
+            if (s.turn?.steerError) s.turn.steerError = void 0;
+            if (s.record.lastError) {
+              delete s.record.lastError;
+              try {
+                save(s);
+              } catch {
+              }
+            }
+          }
           broadcast(s, "snapshot", snapshot(s));
         } else if (data.action === "edit") {
           await editQueueItem(s, item, textField(data.text, "text"));
@@ -3089,9 +3204,47 @@ function apply(ctx, config = {}) {
         } else res.end();
       })
     });
+    const directChatService = {
+      registerEngine: (definition) => engines.register(definition),
+      hasEngine: (id) => engines.has(id),
+      listEngines: () => engines.list().map(({ id, label }) => ({ id, label })),
+      onEnginesChanged: (listener) => engines.subscribe?.(listener) ?? (() => {
+      })
+    };
+    const withdrawDirectChat = ctx.provide?.("directChat", directChatService);
+    const stopObservingEngines = engines.subscribe?.((event) => {
+      if (controller.signal.aborted) return;
+      if (event.kind === "registered") {
+        const provider = engines.get(event.id);
+        if (provider) {
+          void Promise.allSettled([
+            deletePolicy(provider),
+            ...provider.cliInfo || provider.checkUpdate || provider.authStatus ? [inspectEngineAdmin(provider, { remote: false })] : []
+          ]);
+        }
+        broadcastEngineAccountSnapshots(event.id);
+        broadcastGlobalStatus();
+        return;
+      }
+      engineAdmin.delete(event.id);
+      accountUsage = newUsageCache();
+      for (const s of sessions.values()) {
+        if (s.record.engine !== event.id) continue;
+        cancelIdleRelease(s);
+        const adapter = s.adapter;
+        if (adapter && s.busy) void Promise.resolve().then(() => adapter.cancel()).catch(() => {
+        });
+        void shutdown.release(s)?.catch(() => {
+        });
+      }
+      broadcastEngineAccountSnapshots(event.id);
+      broadcastGlobalStatus();
+    });
     const stopObservingPet = observePet(() => broadcastGlobalStatus());
     return () => {
       stopObservingPet();
+      stopObservingEngines?.();
+      withdrawDirectChat?.();
       stopObservingWorkspaces?.();
       disposeChatTool?.();
       disposeNativeHandoffs();

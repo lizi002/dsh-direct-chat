@@ -1,7 +1,10 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import type { DshProtocol } from '../engines/types.mjs'
 import { reject } from './http.mjs'
+
+const validDshProtocols = new Set<string>(['anthropic-messages', 'openai-responses', 'google-generative-ai'])
 
 export type StoredProfile = {
   id: string; kind: string; name?: string; autoNamed?: boolean; env?: Record<string, string>
@@ -17,6 +20,7 @@ export type ProfileSettings = {
   overrides?: Record<string, ProfileOverride>
   defaultOptions?: Record<string, string>
   defaultDshModels?: Record<string, DshDefaults>
+  dshGranted?: DshProtocol
 }
 type ProfileFile = Record<string, ProfileSettings>
 type ModelSelection = { engine: string; profileId: string; dshModel?: string; dshReasoningEffort?: string; options?: readonly Option[] }
@@ -57,7 +61,8 @@ function validSettings(value: unknown): value is ProfileFile {
     (entry.list === undefined || (Array.isArray(entry.list) && entry.list.every(validProfile))) &&
     (entry.overrides === undefined || (object(entry.overrides) && Object.values(entry.overrides).every(validOverride))) &&
     stringMap(entry.defaultOptions) &&
-    (entry.defaultDshModels === undefined || (object(entry.defaultDshModels) && Object.values(entry.defaultDshModels).every(validDefaults))))
+    (entry.defaultDshModels === undefined || (object(entry.defaultDshModels) && Object.values(entry.defaultDshModels).every(validDefaults))) &&
+    (entry.dshGranted === undefined || (typeof entry.dshGranted === 'string' && validDshProtocols.has(entry.dshGranted))))
 }
 
 export function savedTitleModel(options?: readonly Option[]) {
@@ -93,9 +98,9 @@ export function createProfileStore(store: string, invalidateUsage: () => void) {
     if (invalidateAccountUsage) invalidateUsage()
   }
 
-  function engineProfiles(engineId: string): Required<ProfileSettings> {
-    const { defaultProfileId = 'default', list = [], overrides = {}, defaultOptions = {}, defaultDshModels = {} } = readProfiles()[engineId] ?? {}
-    return { defaultProfileId, list, overrides, defaultOptions, defaultDshModels }
+  function engineProfiles(engineId: string): Required<Omit<ProfileSettings, 'dshGranted'>> & Pick<ProfileSettings, 'dshGranted'> {
+    const { defaultProfileId = 'default', list = [], overrides = {}, defaultOptions = {}, defaultDshModels = {}, dshGranted } = readProfiles()[engineId] ?? {}
+    return { defaultProfileId, list, overrides, defaultOptions, defaultDshModels, ...(dshGranted ? { dshGranted } : {}) }
   }
 
   function rememberDshOption(record: ModelSelection, id: string, value: string) {

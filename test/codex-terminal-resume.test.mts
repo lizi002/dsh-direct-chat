@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { prepareCodexTerminalResume } from '../server/codex-terminal-resume.mjs'
+import { prepareCodexTerminalResume } from '../engines/codex/terminal-resume.mjs'
 import { terminalResumeCommand } from '../server/terminal-resume.mjs'
 
 test('Codex selects the native standalone TUI only for a supported CLI; probing is shared across rows', async () => {

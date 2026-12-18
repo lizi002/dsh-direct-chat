@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { codexControlRequests } from '../server/codex-control-requests.mts'
+import { codexControlRequests } from '../engines/codex/control-requests.mts'
 
 type Options = Parameters<typeof codexControlRequests>[0]
 

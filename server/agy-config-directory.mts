@@ -1,8 +1,8 @@
 import { accessSync, constants, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
-import { installAgySkills, skillConflict } from './agy-skill-install.mjs'
-import { recoverAgyConfigurations, prepareAgyRecovery } from './agy-config-recovery.mjs'
+import { installAgySkills, skillConflict } from '../engines/agy/skill-install.mjs'
+import { recoverAgyConfigurations, prepareAgyRecovery } from '../engines/agy/config-recovery.mjs'
 
 interface AgyConfigDirectoryOptions {
   parent: string

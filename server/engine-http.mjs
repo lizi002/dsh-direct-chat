@@ -137,10 +137,12 @@ function createEngineHttp({
         if (authProfileId === defaultProfileId) {
           Object.assign(status, { authenticated, account, authLabel, loginCommand: activeLoginCommand });
         }
+        const dshGrantable = Boolean(provider.dshProtocol && !engines.dshClient?.(id));
         return {
           id,
           label,
           dshProtocol: dshGateway.protocol(id),
+          ...dshGrantable ? { dshGrantable: true, dshGranted: supportsDsh(id) } : {},
           ...meta ? { meta } : {},
           ...capabilities ? { capabilities } : {},
           canCheckUpdate: Boolean(checkUpdate || cliInfo),
@@ -279,6 +281,34 @@ function createEngineHttp({
     function persist() {
       all[engineId] = cur;
       writeProfiles(all);
+    }
+    if (action === "setDshAccess") {
+      if (typeof data.enabled !== "boolean") throw reject(400, "Expected a boolean DSH access state");
+      if (!provider.dshProtocol) throw reject(400, "This engine does not declare a DSH protocol");
+      if (engines.dshClient?.(engineId)) throw reject(409, "DSH access for this engine is managed by plugin configuration");
+      if (data.enabled) {
+        cur.dshGranted = provider.dshProtocol;
+        persist();
+        await dshGateway.refresh().catch(() => {
+        });
+      } else {
+        const dshProfileIds = /* @__PURE__ */ new Set();
+        for (const s of sessions.values()) {
+          if (s.record.engine !== engineId) continue;
+          const boundId = sessionProfileId(s.record);
+          if (!dshProfileId(boundId) && !(s.bindingChange?.profileId && dshProfileId(s.bindingChange.profileId))) continue;
+          if (adapterInUse(s) || s.record.queue.length || s.closing || s.terminalStarts?.size || s.terminals?.size) {
+            throw reject(409, "Close active DSH sessions before revoking DSH access");
+          }
+          if (dshProfileId(boundId)) dshProfileIds.add(boundId);
+        }
+        for (const id of dshProfileIds) closeIdleAdapters(engineId, id);
+        if (cur.defaultProfileId && dshProfileId(cur.defaultProfileId)) cur.defaultProfileId = "default";
+        delete cur.dshGranted;
+        persist();
+      }
+      broadcastEngineAccountSnapshots(engineId);
+      return json(res, 200, { profiles: await managedProfiles(provider), defaultProfileId: cur.defaultProfileId ?? "default" });
     }
     if (action === "create") {
       const name = textField(data.name, "name").trim().slice(0, 60);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { codexResult } from '../server/codex-result.mts'
+import { codexResult } from '../engines/codex/result.mts'
 
 type Dependencies = Parameters<typeof codexResult>[0]
 type Turn = Parameters<ReturnType<typeof codexResult>>[1]

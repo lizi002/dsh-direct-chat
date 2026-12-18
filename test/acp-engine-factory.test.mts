@@ -1,0 +1,458 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { createAcpEngine } from 'dsh-direct-chat/acp'
+import { createEngineRegistry } from 'dsh-direct-chat/registry'
+import type { EngineEvents } from 'dsh-direct-chat/engine-types'
+
+async function createFakeAcpScript(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-acp-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const script = join(dir, 'fake-acp.mjs')
+  await writeFile(script, `
+import readline from 'node:readline'
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+let currentModel = 'fast'
+let activePromptId = null
+const pendingApprovals = new Map()
+let seq = 100
+
+function send(msg) {
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n')
+}
+
+function configOptions() {
+  return [{
+    id: 'model',
+    name: 'Model',
+    type: 'select',
+    currentValue: currentModel,
+    options: [
+      { value: 'fast', name: 'Fast' },
+      { value: 'deep', name: 'Deep' },
+    ],
+  }]
+}
+
+rl.on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  const { id, method, params, result } = msg
+  if (!method && id != null && pendingApprovals.has(id)) {
+    const resolve = pendingApprovals.get(id)
+    pendingApprovals.delete(id)
+    resolve(result)
+    return
+  }
+  if (method === 'initialize') {
+    send({
+      id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          promptCapabilities: { image: true, audio: false },
+          loadSession: true,
+          sessionCapabilities: { fork: true, load: true },
+        },
+      },
+    })
+    return
+  }
+  if (method === 'session/new') {
+    send({ id, result: { sessionId: 'acp-session-1', configOptions: configOptions() } })
+    return
+  }
+  if (method === 'session/load') {
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'earlier question' } } } })
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'earlier answer' } } } })
+    send({ id, result: { sessionId: params.sessionId, configOptions: configOptions() } })
+    return
+  }
+  if (method === 'session/resume') {
+    send({ id, result: { sessionId: params.sessionId, configOptions: configOptions() } })
+    return
+  }
+  if (method === 'session/fork') {
+    send({ id, result: { sessionId: params.sessionId + '-fork', configOptions: configOptions() } })
+    return
+  }
+  if (method === 'session/set_config_option') {
+    if (params.configId === 'model') currentModel = params.value
+    send({ id, result: { configOptions: configOptions() } })
+    return
+  }
+  if (method === 'session/prompt') {
+    activePromptId = id
+    const text = params.prompt.filter(b => b.type === 'text').map(b => b.text).join('')
+    if (text.includes('ask-permission')) {
+      const permId = ++seq
+      pendingApprovals.set(permId, outcome => {
+        const selected = outcome?.outcome?.optionId ?? 'cancelled'
+        send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'approved:' + selected } } } })
+        send({ id, result: { stopReason: 'end_turn' } })
+        activePromptId = null
+      })
+      send({
+        id: permId,
+        method: 'session/request_permission',
+        params: {
+          sessionId: params.sessionId,
+          toolCall: { toolCallId: 'tool-1', title: 'Run check', kind: 'execute', status: 'pending' },
+          options: [
+            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+          ],
+        },
+      })
+      return
+    }
+    if (text.includes('wait-cancel')) {
+      return
+    }
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking...' } } } })
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '[' + currentModel + '] ' + text } } } })
+    send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 120, outputTokens: 30, cachedReadTokens: 20 } } })
+    activePromptId = null
+    return
+  }
+  if (method === 'session/cancel') {
+    if (activePromptId != null) {
+      const idToCancel = activePromptId
+      activePromptId = null
+      send({ id: idToCancel, result: { stopReason: 'cancelled' } })
+    }
+    return
+  }
+  if (method === 'session/close') {
+    send({ id, result: {} })
+    process.exit(0)
+  }
+})
+`)
+  return { dir, script }
+}
+
+test('createAcpEngine drives prompt, configure, permissions, cancel, replayHistory and fork over stdio ACP', async t => {
+  const { dir, script } = await createFakeAcpScript(t)
+  const engine = createAcpEngine({
+    id: 'fake-acp',
+    label: 'Fake ACP',
+    command: process.execPath,
+    args: [script],
+    forkCapability: 'negotiated',
+    replayHistory: true,
+    localArchive: true,
+  })
+
+  // Must pass strict registry validation cleanly.
+  const registry = createEngineRegistry({ engines: [] })
+  const unregister = registry.register(engine)
+  assert.equal(registry.has('fake-acp'), true)
+  unregister()
+
+  const controller = new AbortController()
+  const updates: EngineEvents['update'][] = []
+  const usages: EngineEvents['usage'][] = []
+  const turnUsages: EngineEvents['turn_usage'][] = []
+  let pendingPerm: EngineEvents['permission'] | undefined
+
+  const session = await engine.start({
+    cwd: dir,
+    engine: 'fake-acp',
+    replayHistory: false,
+    signal: controller.signal,
+    emit(event, payload) {
+      if (event === 'update') updates.push(payload)
+      else if (event === 'usage') usages.push(payload)
+      else if (event === 'turn_usage') turnUsages.push(payload)
+      else if (event === 'permission') pendingPerm = payload
+    },
+  })
+
+  try {
+    assert.equal(session.id, 'acp-session-1')
+    assert.equal(session.capabilities?.image, true)
+    assert.equal(session.capabilities?.fork, true)
+    assert.equal(session.options[0]?.currentValue, 'fast')
+
+    const configured = await session.configure('model', 'deep')
+    assert.equal(configured[0]?.currentValue, 'deep')
+
+    const first = await session.prompt('hello acp', [])
+    assert.deepEqual(first, { stopReason: 'end_turn' })
+    assert.ok(updates.some(u => u.update.sessionUpdate === 'agent_message_chunk' && u.update.content.text === '[deep] hello acp'))
+    assert.equal(usages[0]?.inputTokens, 140)
+    assert.equal(usages[0]?.outputTokens, 30)
+    assert.equal(turnUsages[0]?.totalTokens, 170)
+
+    // Interactive permission flow.
+    const permPrompt = session.prompt('please ask-permission', [])
+    for (let i = 0; i < 40 && !pendingPerm; i++) await new Promise(r => setTimeout(r, 10))
+    assert.equal(pendingPerm?.toolCall.toolCallId, 'tool-1')
+    await session.approve('tool-1', 'allow')
+    await permPrompt
+    assert.ok(updates.some(u => u.update.sessionUpdate === 'agent_message_chunk' && u.update.content.text === 'approved:allow'))
+
+    // Cancel flow.
+    const cancelPrompt = session.prompt('wait-cancel', [])
+    await new Promise(r => setTimeout(r, 30))
+    await session.cancel()
+    assert.deepEqual(await cancelPrompt, { stopReason: 'cancelled' })
+  } finally {
+    await session.close()
+  }
+
+  // History replay via session/load.
+  const replayed: EngineEvents['history'][] = []
+  const loaded = await engine.start({
+    cwd: dir,
+    engine: 'fake-acp',
+    resumeId: 'acp-session-1',
+    replayHistory: true,
+    signal: controller.signal,
+    emit(event, payload) {
+      if (event === 'history') replayed.push(payload)
+    },
+  })
+  try {
+    assert.equal(loaded.id, 'acp-session-1')
+    assert.deepEqual(replayed[0]?.messages, [
+      { role: 'user', text: 'earlier question' },
+      { role: 'assistant', text: 'earlier answer' },
+    ])
+  } finally {
+    await loaded.close()
+  }
+
+  // Fork flow.
+  assert.ok(engine.fork)
+  const forked = await engine.fork({
+    cwd: dir,
+    sourceId: 'acp-session-1',
+    signal: controller.signal,
+    emit() {},
+  })
+  try {
+    assert.equal(forked.id, 'acp-session-1-fork')
+  } finally {
+    await forked.close()
+  }
+})
+
+test('createAcpEngine auto-integrates context.dsh controls, legacy models/modes, and ACP session/list history', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-acp-auto-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const script = join(dir, 'legacy-and-list-acp.mjs')
+  await writeFile(script, `
+import readline from 'node:readline'
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+let currentModel = 'legacy-a'
+let currentMode = 'build'
+const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n')
+
+rl.on('line', line => {
+  if (!line.trim()) return
+  const { id, method, params } = JSON.parse(line)
+  if (method === 'initialize') {
+    send({
+      id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          promptCapabilities: { image: true },
+          loadSession: true,
+          sessionCapabilities: { list: {}, fork: {} },
+        },
+      },
+    })
+    return
+  }
+  if (method === 'session/list') {
+    send({
+      id,
+      result: {
+        sessions: [
+          { sessionId: 'draft-empty', cwd: ${JSON.stringify(dir)}, title: 'New session - 2026-12-18T08:05:00.000Z', updatedAt: '2026-12-18T08:05:00.000Z' },
+          { sessionId: 'hist-1', cwd: ${JSON.stringify(dir)}, title: 'Saved ACP chat', updatedAt: '2026-12-18T08:00:00.000Z' },
+        ],
+      },
+    })
+    return
+  }
+  if (method === 'session/new') {
+    send({
+      id,
+      result: {
+        sessionId: 'legacy-1',
+        models: {
+          currentModelId: currentModel,
+          availableModels: [
+            { modelId: 'legacy-a', name: 'Legacy A' },
+            { modelId: 'legacy-b', name: 'Legacy B' },
+          ],
+        },
+        modes: {
+          currentModeId: currentMode,
+          availableModes: [
+            { id: 'build', name: 'Build' },
+            { id: 'plan', name: 'Plan' },
+          ],
+        },
+      },
+    })
+    return
+  }
+  if (method === 'session/set_model') {
+    currentModel = params.modelId
+    send({ id, result: {} })
+    return
+  }
+  if (method === 'session/set_mode') {
+    currentMode = params.modeId
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: currentMode } } })
+    send({ id, result: {} })
+    return
+  }
+  if (method === 'session/load') {
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'saved prompt' } } } })
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'saved thought' } } } })
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'saved answer' } } } })
+    send({ id, result: {} })
+    return
+  }
+  if (method === 'session/prompt') {
+    send({
+      method: 'session/update',
+      params: {
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'exec-1',
+          kind: 'execute',
+          status: 'completed',
+          title: 'echo ok',
+          rawInput: { command: 'echo ok' },
+          rawOutput: { output: 'ok\\n', metadata: { exit: 0 } },
+        },
+      },
+    })
+    send({
+      method: 'session/update',
+      params: {
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: JSON.stringify({ model: currentModel, mode: currentMode, baseUrl: process.env.OPENAI_BASE_URL ?? null, key: process.env.OPENAI_API_KEY ?? null }) },
+        },
+      },
+    })
+    send({ id, result: { stopReason: 'end_turn' } })
+  }
+})
+`)
+
+  // Minimal createAcpEngine call relies on automatic defaults (fork, replay, archive, acpHistory).
+  const engine = createAcpEngine({
+    id: 'auto-acp',
+    label: 'Auto ACP',
+    command: process.execPath,
+    args: [script],
+    dshProtocol: 'openai-responses',
+  })
+  assert.equal(engine.forkCapability, 'negotiated')
+  assert.equal(engine.replayHistory, true)
+  assert.equal(engine.localArchive, true)
+  assert.ok(engine.history)
+
+  // 1) Automatic ACP session/list + session/load history discovery (filters empty placeholder drafts).
+  const listed = await engine.history.list({ home: dir, directory: dir })
+  assert.equal(listed.length, 1)
+  assert.equal(listed[0]?.remoteId, 'hist-1')
+  assert.equal(listed[0]?.title, 'Saved ACP chat')
+  const replayed = await engine.history.messages(listed[0]!)
+  assert.deepEqual(replayed, [
+    { role: 'user', text: 'saved prompt' },
+    { role: 'assistant', text: 'saved answer', thought: 'saved thought' },
+  ])
+
+  // 2) Legacy models/modes without DSH.
+  const controller = new AbortController()
+  const plain = await engine.start({ cwd: dir, engine: 'auto-acp', replayHistory: false, signal: controller.signal, emit() {} })
+  try {
+    assert.deepEqual(plain.options.map(o => [o.id, o.currentValue]), [['model', 'legacy-a'], ['mode', 'build']])
+    const afterModel = await plain.configure('model', 'legacy-b')
+    assert.equal(afterModel.find(o => o.id === 'model')?.currentValue, 'legacy-b')
+    const afterMode = await plain.configure('mode', 'plan')
+    assert.equal(afterMode.find(o => o.id === 'mode')?.currentValue, 'plan')
+  } finally {
+    await plain.close()
+  }
+
+  // 3) Automatic context.dsh takeover + default OPENAI_BASE_URL / OPENAI_API_KEY env injection.
+  let dshModel = 'deepseek-chat'
+  let dshEffort = 'medium'
+  const dshUpdates: EngineEvents['update'][] = []
+  const withDsh = await engine.start({
+    cwd: dir,
+    engine: 'auto-acp',
+    replayHistory: false,
+    signal: controller.signal,
+    dsh: {
+      protocol: 'openai-responses',
+      baseUrl: 'http://127.0.0.1:43210',
+      token: 'dsh-ephemeral-token',
+      controls: {
+        get model() { return dshModel },
+        models: [
+          { id: 'deepseek-chat', name: 'DeepSeek Chat', routeMode: 'converted' },
+          { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', routeMode: 'converted' },
+        ],
+        imageMimeTypes: ['image/png', 'image/webp'],
+        get effort() {
+          return {
+            currentValue: dshEffort,
+            options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }],
+          }
+        },
+        async setModel(value) { dshModel = value },
+        setEffort(value) { dshEffort = value },
+        setTitleModel() {},
+      },
+    },
+    emit(event, payload) {
+      if (event === 'update') dshUpdates.push(payload)
+    },
+  })
+  try {
+    assert.deepEqual(withDsh.capabilities?.imageMimeTypes, ['image/png', 'image/webp'])
+    assert.deepEqual(withDsh.options.map(o => [o.id, o.category, o.currentValue]), [
+      ['model', 'model', 'deepseek-chat'],
+      ['reasoning_effort', 'thought_level', 'medium'],
+      ['mode', 'mode', 'build'],
+    ])
+    const afterDshModel = await withDsh.configure('model', 'deepseek-reasoner')
+    assert.equal(dshModel, 'deepseek-reasoner')
+    assert.equal(afterDshModel.find(o => o.id === 'model')?.currentValue, 'deepseek-reasoner')
+    const afterEffort = await withDsh.configure('reasoning_effort', 'high')
+    assert.equal(dshEffort, 'high')
+    assert.equal(afterEffort.find(o => o.id === 'reasoning_effort')?.currentValue, 'high')
+    const afterMode = await withDsh.configure('mode', 'plan')
+    assert.equal(afterMode.find(o => o.id === 'mode')?.currentValue, 'plan')
+
+    await withDsh.prompt('check env', [])
+    const toolEvent = dshUpdates.find(u => u.update.sessionUpdate === 'tool_call_update')
+    assert.ok(toolEvent && toolEvent.update.sessionUpdate === 'tool_call_update')
+    assert.deepEqual((toolEvent.update as unknown as Record<string, unknown>).execution, { command: 'echo ok', output: 'ok\n', exitCode: 0 })
+    const chunk = dshUpdates.find(u => u.update.sessionUpdate === 'agent_message_chunk')
+    assert.ok(chunk && chunk.update.sessionUpdate === 'agent_message_chunk')
+    const observed = JSON.parse(chunk.update.content.text)
+    assert.equal(observed.baseUrl, 'http://127.0.0.1:43210/v1')
+    assert.equal(observed.key, 'dsh-ephemeral-token')
+    assert.equal(observed.mode, 'plan')
+  } finally {
+    await withDsh.close()
+  }
+})

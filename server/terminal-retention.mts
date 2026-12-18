@@ -176,7 +176,7 @@ export async function spawnTerminalProcess(ctx: TerminalContext, getDshRequire: 
     const args = ['bash', 'zsh'].includes(basename(shellPath)) ? ['-i'] : []
     const handle = await subprocess.spawnTerminal({
       argv: [shellPath, ...args], cwd, cols, rows, terminalType: 'xterm-256color',
-      env: { COLORTERM: 'truecolor' }, shellActivity: true, graceMs: 1_500, signal,
+      env: { COLORTERM: 'truecolor' }, shellActivity: true, graceMs: 250, signal,
     })
     const outcome = handle.done.then(
       ({ exitCode }) => ({ exitCode }),

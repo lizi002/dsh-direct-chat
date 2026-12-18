@@ -20,6 +20,7 @@ export type EngineProfileChange =
   | { action: 'create'; name: string; kind: 'env' | 'isolated' | 'snapshot'; env?: Record<string, string> }
   | { action: 'setDefault' | 'delete'; profileId: string }
   | { action: 'setDisabled'; profileId: string; disabled: boolean }
+  | { action: 'setDshAccess'; enabled: boolean }
   | { action: 'update'; profileId: string; name?: string; env?: Record<string, string>; baseUrl?: string
       routePolicy?: string; authStyle?: string }
 export type EngineAdminStatus = {
@@ -29,6 +30,8 @@ export type EngineAdminStatus = {
 }
 export type CatalogEngine = {
   dshProtocol?: DshProtocol
+  dshGrantable?: boolean
+  dshGranted?: boolean
   capabilities?: { commandDialogs?: readonly string[]; structuredUserReply?: boolean; cacheWriteOptional?: boolean; sideQuestion?: boolean }
   id: string; label: string; defaultProfileId?: string; profiles?: readonly EngineProfile[]
   meta?: { icon?: string; accentColor?: string }; status?: EngineAdminStatus

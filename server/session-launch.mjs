@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { claudeExternalAuthEnvKeys } from "../engines/claude-cli-admin.mjs";
+import { claudeExternalAuthEnvKeys } from "../engines/claude/cli-admin.mjs";
 import { agyDataDirectory } from "./agy-session-history.mjs";
 import { assertAgyFixedOAuthAvailable } from "./agy-config-auth.mjs";
 import { assertAgyConfigLayout } from "./agy-config-directory.mjs";
@@ -68,7 +68,7 @@ function createSessionLaunch({
   const nativeRoot = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
   const nativeMcpFile = join(process.env.CLAUDE_CONFIG_DIR || homedir(), ".claude.json");
   const namedConfigs = sessionConfigCatalog({ presets, file: join(store, "workspace-state", "session-configs.json"), home: homedir(), nativeRoot, nativeMcpFile });
-  const requireSessionConfig = (record) => checkSessionConfig(record, namedConfigs);
+  const requireSessionConfig = (record) => checkSessionConfig(record, namedConfigs, Boolean(capabilities(record.engine)?.sessionConfigAdapter));
   function allowsClaudeNamedLaunch(launch) {
     const conflicts = claudeExternalAuthEnvKeys.some((key) => !["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"].includes(key) && (launch.env?.[key] ?? process.env[key]));
     return !launch.dshProfile && !launch.isolatedProfile && Boolean(launch.env?.ANTHROPIC_API_KEY) && !conflicts && !Object.keys(launch.env ?? {}).some((key) => historyEnv.test(key));
@@ -110,6 +110,12 @@ function createSessionLaunch({
   function checkNamedLaunch(record, launch) {
     const id = requireSessionConfig(record);
     if (id === "default") return;
+    const customAdapter = capabilities(record.engine)?.sessionConfigAdapter;
+    if (customAdapter) {
+      if (launch.dshProfile) throw reject(409, "This configuration requires a compatible engine connection source");
+      const resolved = namedConfigs.resolve(id, "claude");
+      return { custom: { id, adapter: customAdapter, resolved } };
+    }
     if (record.engine === "agy") {
       const account = fixedAgyAccount(launch.isolatedProfile?.profileId, launch);
       return { fixedConfig: { accountHome: account.accountHome, sourceEnv: account.sourceEnv, parent: store, ...namedConfigs.resolve(id, "agy", account) } };
@@ -125,6 +131,34 @@ function createSessionLaunch({
       const { isolatedProfile, ...options } = launch;
       return start({ ...options, fixedConfig: selection.fixedConfig });
     }
+    if (selection?.custom) {
+      const { id, adapter: configAdapter, resolved } = selection.custom;
+      return startAccountAdapter(launch, sessionId, async (options) => {
+        const prepared = await configAdapter.prepareLaunch({
+          cwd: record.cwd,
+          configId: id,
+          skills: resolved.skills,
+          mcpServers: resolved.mcpServers,
+          env: options.env,
+          signal
+        });
+        try {
+          const started = await start({
+            ...options,
+            env: prepared.env ? { ...options.env, ...prepared.env } : options.env,
+            extraArgs: prepared.extraArgs ? [...options.extraArgs ?? [], ...prepared.extraArgs] : options.extraArgs
+          });
+          if (prepared.cleanup) closeOnce(started, () => {
+            void Promise.resolve(prepared.cleanup?.()).catch(() => {
+            });
+          });
+          return started;
+        } catch (error) {
+          await prepared.cleanup?.();
+          throw error;
+        }
+      });
+    }
     return startAccountAdapter(launch, sessionId, (options) => {
       return selection ? startWithClaudeConfig(
         { parent: store, nativeRoot, nativeMcpFile, cwd: record.cwd, ...selection.claude },
@@ -136,13 +170,18 @@ function createSessionLaunch({
   function supportsNamedSource(engine, item, overrides) {
     if (item.disabled || item.kind === "dsh") return false;
     const settings = profileSettings(item, overrides);
+    const customAdapter = capabilities(engine)?.sessionConfigAdapter;
+    if (customAdapter) {
+      return customAdapter.supportsSource({ profileId: item.id, kind: item.kind, env: settings.env, baseUrl: settings.baseUrl });
+    }
     if (engine === "agy") return item.kind === "isolated" && capabilities(engine)?.fixedOAuthConfigs === true && !settings.baseUrl && !Object.keys(settings.env).length;
     return engine === "claude" && item.kind !== "isolated" && allowsClaudeNamedLaunch(settings);
   }
   function profileConfigChoices(engine, item, overrides, configs) {
     if (!configs.length || !supportsNamedSource(engine, item, overrides)) return;
+    const customAdapter = capabilities(engine)?.sessionConfigAdapter;
     let account;
-    if (engine === "agy") {
+    if (engine === "agy" && !customAdapter) {
       try {
         account = fixedAgyAccount(item.id);
       } catch {
@@ -150,9 +189,9 @@ function createSessionLaunch({
       }
     }
     return configs.flatMap(({ id, name, readOnly }) => {
-      if (engine === "agy" && readOnly) return [];
+      if (engine === "agy" && !customAdapter && readOnly) return [];
       try {
-        namedConfigs.resolve(id, engine, account);
+        namedConfigs.resolve(id, customAdapter ? "claude" : engine, account);
         return [{ id, name }];
       } catch (error) {
         const detail = error && typeof error === "object" && "mcpName" in error && "origin" in error && typeof error.mcpName === "string" && typeof error.origin === "string" ? { mcpName: error.mcpName, origin: error.origin } : {};

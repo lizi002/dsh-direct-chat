@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { hasCliSearchOverride } from '../engines/cli-process.mjs'
+import { hasCliSearchOverride } from '../engines/common/cli-process.mjs'
 import type { createDshGateway } from './dsh-gateway.mjs'
 import { reject } from './http.mjs'
 import type { createProfileDirectories } from './profile-directories.mjs'

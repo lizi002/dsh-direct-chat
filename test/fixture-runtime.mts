@@ -40,15 +40,20 @@ export async function fixturePlugin<Handler>(entry = new URL('../index.mjs', imp
   return plugin
 }
 
+async function copyMjsTree(source: URL, target: string): Promise<void> {
+  await mkdir(target, { recursive: true })
+  const entries = await readdir(source, { withFileTypes: true })
+  await Promise.all(entries.map(async entry => {
+    if (entry.isDirectory()) return copyMjsTree(new URL(`${entry.name}/`, source), join(target, entry.name))
+    if (entry.isFile() && entry.name.endsWith('.mjs')) await copyFile(new URL(entry.name, source), join(target, entry.name))
+  }))
+}
+
 /** Stage deployed modules first. Each fixture then installs its fake registry and native services. */
 export async function copyFixtureRuntime(target: string): Promise<void> {
   await copyFile(new URL('../package.json', import.meta.url), join(target, 'package.json'))
   await copyFile(new URL('../index.mjs', import.meta.url), join(target, 'index.mjs'))
   for (const directory of ['engines', 'server', 'shared']) {
-    const source = new URL(`../${directory}/`, import.meta.url)
-    await mkdir(join(target, directory), { recursive: true })
-    const entries = await readdir(source, { withFileTypes: true })
-    await Promise.all(entries.filter(entry => entry.isFile() && entry.name.endsWith('.mjs')).map(entry =>
-      copyFile(new URL(entry.name, source), join(target, directory, entry.name))))
+    await copyMjsTree(new URL(`../${directory}/`, import.meta.url), join(target, directory))
   }
 }

@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { startAgy } from '../engines/agy/acp-adapter.mjs'
+import { matchesPromptEcho, newAgyToolUpdates, trackPromptEcho } from '../engines/agy/acp-replay.mjs'
+import { agySearchPreview, agyToolActivity, agyToolTitle } from '../server/agy-tool-activity.mjs'
+import { agyFixtureEnv } from './fixtures/node-cli.mts'
+
+test('AGY search tools populate query summaries, SearchDirectory locations, and expandable results', () => {
+  assert.equal(agyToolTitle('search_web', { query: 'Agent Client Protocol' }, 'search_web'), 'Web search: Agent Client Protocol')
+  assert.equal(agyToolTitle('grep_search', { Query: 'thought_level' }, 'grep_search'), 'grep_search: thought_level')
+  assert.equal(agyToolTitle('find_by_name', { Pattern: '*.mts' }, 'find_by_name'), 'find_by_name: *.mts')
+  assert.deepEqual(agyToolActivity('find_by_name', { SearchDirectory: '/repo/src', Pattern: '*.mts' }), {
+    kind: 'search',
+    locations: [{ path: '/repo/src' }],
+  })
+
+  const webPreview = agySearchPreview('search_web', { query: 'ACP spec' }, { output: 'Result 1\nResult 2' })
+  assert.equal(webPreview?.read?.label, 'ACP spec')
+  assert.equal(webPreview?.read?.lines.length, 2)
+
+  const grepPreview = agySearchPreview('grep_search', { Query: 'foo' }, 'src/a.ts:12:const foo = 1\nsrc/a.ts:20:return foo')
+  assert.equal(grepPreview?.search?.kind, 'matches')
+  assert.equal(grepPreview?.search?.kind === 'matches' ? grepPreview.search.files[0]?.matches.length : 0, 2)
+
+  // Live ACP sequence: tool_call carries name/args, later tool_call_update carries only rawOutput.
+  const normalize = newAgyToolUpdates(() => {})
+  const started = normalize({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'web-1',
+    toolName: 'search_web',
+    title: 'search_web',
+    status: 'in_progress',
+    rawInput: { query: 'Direct Chat ACP' },
+  })
+  assert.equal(started.kind, 'search')
+  assert.equal(started.title, 'Web search: Direct Chat ACP')
+
+  const finished = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'web-1',
+    status: 'completed',
+    rawOutput: { output: 'Summary line A\nSummary line B' },
+  })
+  assert.equal(finished.title, 'Web search: Direct Chat ACP')
+  assert.equal(finished.read?.label, 'Direct Chat ACP')
+  assert.equal(finished.read?.lines.length, 2)
+})
+
+test('matchesPromptEcho matches a steered USER_REQUEST inside concatenated AGY user chunks', () => {
+  const echo = trackPromptEcho([{ type: 'text', text: 'second follow-up' }])
+  const batched =
+    '<USER_REQUEST>\nfirst prompt\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>' +
+    '<USER_REQUEST>\nsecond follow-up\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlater\n</ADDITIONAL_METADATA>'
+  assert.equal(matchesPromptEcho(echo, { type: 'text', text: batched }), true)
+})
+
+test('AGY 1.6 turn-ownership handoff confirms consecutive steers and keeps the turn alive until final usage reply', { timeout: 5_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dchat-agy-handoff-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const mockAgy = String.raw`
+const { createReadStream, writeSync } = require('node:fs');
+const { createInterface } = require('node:readline');
+const send = msg => writeSync(1, JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+let activePromptId;
+let promptCount = 0;
+createInterface({ input: createReadStream(null, { fd: 0 }) }).on('line', line => {
+  const { id, method, params, result } = JSON.parse(line);
+  if (id === 'perm-after-steer') {
+    if (result?.outcome?.outcome === 'selected') {
+      send({ method: 'session/update', params: { sessionId: 'handoff-1', update: {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'STEERED_OK' }
+      } } });
+      send({ id: activePromptId, result: { stopReason: 'end_turn', usage: {
+        inputTokens: 100, outputTokens: 20, cachedReadTokens: 10, cachedWriteTokens: 0, thoughtTokens: 5
+      } } });
+    } else {
+      send({ id: activePromptId, result: { stopReason: 'cancelled' } });
+    }
+    activePromptId = undefined;
+    return;
+  }
+  switch (method) {
+    case 'initialize':
+      send({ id, result: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { image: true, audio: false },
+          _meta: { antigravity: { turnUsage: true } },
+        },
+      } });
+      break;
+    case 'session/new':
+      send({ id, result: { sessionId: 'handoff-1', configOptions: [
+        { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-4-neon',
+          options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }] },
+      ] } });
+      break;
+    case 'session/prompt':
+      promptCount++;
+      if (activePromptId !== undefined) {
+        // Real AGY 1.6 behavior: immediately end previous prompt RPC without usage, no user_message_chunk.
+        const prev = activePromptId;
+        activePromptId = id;
+        send({ id: prev, result: { stopReason: 'end_turn' } });
+        if (promptCount === 3) {
+          setTimeout(() => {
+            send({ id: 'perm-after-steer', method: 'session/request_permission', params: {
+              sessionId: 'handoff-1',
+              toolCall: { toolCallId: 'cmd-1', title: 'echo ok' },
+              options: [{ optionId: 'allow-once', kind: 'allow_once', name: 'Allow' }],
+            } });
+          }, 20);
+        }
+      } else {
+        activePromptId = id;
+      }
+      break;
+    case 'session/cancel':
+      if (activePromptId !== undefined) {
+        const cur = activePromptId;
+        activePromptId = undefined;
+        send({ id: cur, result: { stopReason: 'cancelled' } });
+      }
+      break;
+    case 'session/close':
+      send({ id, result: {} });
+      break;
+  }
+});
+`
+  const env = await agyFixtureEnv(dir, mockAgy)
+  const permission = Promise.withResolvers<{ toolCall: { toolCallId: string } }>()
+  const chunks: string[] = []
+  let usageSeen = false
+  let turnUsageSeen = false
+  const session = await startAgy({
+    cwd: dir, env, signal: t.signal,
+    emit(type, data) {
+      if (type === 'permission') permission.resolve(data)
+      if (type === 'update' && data.update.sessionUpdate === 'agent_message_chunk') {
+        chunks.push(String((data.update.content as { text?: string })?.text ?? ''))
+      }
+      if (type === 'usage') usageSeen = true
+      if (type === 'turn_usage') turnUsageSeen = true
+    },
+  })
+  t.after(() => session.close())
+
+  let turnDone = false
+  const turn = session.prompt('initial prompt').then(res => { turnDone = true; return res })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  let accepted = 0
+  await session.steer('steer 1', [], () => { accepted++ })
+  assert.equal(accepted, 1)
+  assert.equal(turnDone, false, 'Turn must remain active after AGY handoff to steer 1')
+
+  await session.steer('steer 2', [], () => { accepted++ })
+  assert.equal(accepted, 2)
+  assert.equal(turnDone, false, 'Turn must remain active after AGY handoff to steer 2')
+
+  const perm = await permission.promise
+  session.approve(perm.toolCall.toolCallId, 'allow-once')
+  const finalResult = await turn
+  assert.equal(finalResult.stopReason, 'end_turn')
+  assert.equal(chunks.join(''), 'STEERED_OK')
+  assert.equal(usageSeen, true)
+  assert.equal(turnUsageSeen, true)
+
+  // Cancellation after handoff cancels the handed-off prompt RPC cleanly.
+  const secondTurn = session.prompt('second turn')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  await session.steer('steer before cancel', [], () => { accepted++ })
+  assert.equal(accepted, 3)
+  session.cancel()
+  assert.equal((await secondTurn).stopReason, 'cancelled')
+})
