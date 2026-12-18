@@ -1,4 +1,4 @@
-import type { EngineEvents, EngineStartContext, PermissionEngineDefinition } from '../types.mjs'
+import type { EngineEvents, EngineSessionConfigAdapter, EngineStartContext, PermissionEngineDefinition } from '../types.mjs'
 
 export type AcpMcpServer =
   | {
@@ -15,6 +15,13 @@ export type AcpMcpServer =
     readonly headers?: readonly { readonly name: string; readonly value: string }[]
   }
 
+export type AcpSkillsDirConfig =
+  | {
+    readonly env: string
+    readonly subdir?: string
+  }
+  | ((context: { readonly dir: string; readonly skills: readonly { readonly name: string; readonly path: string }[] }) => Readonly<Record<string, string | undefined>>)
+
 type AcpStartContext = EngineStartContext<keyof EngineEvents>
 type AcpForkContext = Parameters<NonNullable<PermissionEngineDefinition['fork']>>[0]
 
@@ -25,6 +32,8 @@ export interface AcpEngineOptions {
   readonly args?: readonly string[] | ((context: AcpStartContext | AcpForkContext) => readonly string[])
   readonly env?: Readonly<Record<string, string | undefined>> | ((context: AcpStartContext | AcpForkContext) => NodeJS.ProcessEnv | undefined)
   readonly mcpServers?: readonly AcpMcpServer[] | ((context: AcpStartContext | AcpForkContext) => readonly AcpMcpServer[])
+  readonly skillsDir?: AcpSkillsDirConfig
+  readonly sessionConfigAdapter?: EngineSessionConfigAdapter
   readonly requestTimeoutMs?: number
   readonly meta?: PermissionEngineDefinition['meta']
   readonly capabilities?: PermissionEngineDefinition['capabilities']

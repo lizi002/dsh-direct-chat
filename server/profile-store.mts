@@ -1,5 +1,6 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { closeSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { basename, dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { DshProtocol } from '../engines/types.mjs'
 import { reject } from './http.mjs'
@@ -93,8 +94,22 @@ export function createProfileStore(store: string, invalidateUsage: () => void) {
   }
 
   function writeProfiles(data: ProfileFile, { invalidateAccountUsage = true } = {}) {
-    writeFileSync(file + '.tmp', JSON.stringify(data), { mode: 0o600 })
-    renameSync(file + '.tmp', file)
+    const temp = join(dirname(file), `.${basename(file)}.${randomUUID()}.tmp`)
+    let fd: number | undefined
+    try {
+      fd = openSync(temp, 'wx', 0o600)
+      writeFileSync(fd, JSON.stringify(data))
+      fsyncSync(fd)
+      closeSync(fd)
+      fd = undefined
+      renameSync(temp, file)
+    } catch (error) {
+      if (fd !== undefined) {
+        try { closeSync(fd) } catch {}
+      }
+      try { unlinkSync(temp) } catch {}
+      throw error
+    }
     if (invalidateAccountUsage) invalidateUsage()
   }
 

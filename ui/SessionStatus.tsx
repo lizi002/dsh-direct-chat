@@ -14,7 +14,7 @@ import { contextPercent, modelAccountWindows, sessionStatus, transcriptCounts, t
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
 
 type Status = ReturnType<typeof sessionStatus>
-type MetricTotals = Partial<Record<'total' | 'input' | 'output' | 'cacheRead' | 'reasoning', number>>
+type MetricTotals = Partial<Record<'total' | 'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'reasoning', number>>
 type Stat = 'summary' | 'activity' | 'context' | 'account' | 'usage'
 type Settings = {
   subscribe(listener: () => void): () => void
@@ -107,11 +107,24 @@ export function SessionStatus({ sessionId, engine, profileId, engineReady, engin
     ['status.speed', speed],
   ] satisfies StatRow[]).filter(([, value]) => value !== undefined)
   const totals = metrics?.sessionTokens
-  const totalRows = tokenRows([
-    ['status.totalTokens', totals?.total], ['status.input', totals?.input],
-    ['status.includedCacheRead', totals?.cacheRead], ['status.output', totals?.output],
-    ['status.includedReasoning', totals?.reasoning],
-  ], t)
+  const sessionTotal = totals?.total !== undefined && Number.isSafeInteger(totals.total) && totals.total > 0 ? totals.total : undefined
+  const sessionInput = totals?.input !== undefined && Number.isSafeInteger(totals.input) && totals.input >= 0 ? totals.input : undefined
+  const sessionCacheRead = totals?.cacheRead !== undefined && Number.isSafeInteger(totals.cacheRead) && totals.cacheRead >= 0 ? totals.cacheRead : undefined
+  const sessionCacheWrite = totals?.cacheWrite !== undefined && Number.isSafeInteger(totals.cacheWrite) && totals.cacheWrite > 0 ? totals.cacheWrite : undefined
+  const sessionCacheShare = sessionInput !== undefined && sessionInput > 0 && sessionCacheRead !== undefined && sessionCacheRead <= sessionInput
+    ? formatCacheHitPercent(sessionCacheRead, sessionInput, 1) : null
+  const sessionCache = sessionCacheShare === null ? undefined : `${sessionCacheShare}%`
+  const sessionCacheSummary = sessionCache && t('status.cacheSummary', { value: sessionCache })
+  const totalRows: StatRow[] = [
+    ...(sessionCache ? [['status.cacheHit', sessionCache] as StatRow] : []),
+    ...tokenRows([
+      ['status.totalTokens', totals?.total], ['status.input', totals?.input],
+      ['status.includedCacheRead', totals?.cacheRead],
+      ['status.cacheWrite', sessionCacheWrite],
+      ['status.output', totals?.output],
+      ['status.includedReasoning', totals?.reasoning],
+    ], t),
+  ]
   const activityReadings = isCompact ? [speed ?? counts] : [counts, speed ?? (!counts && status.turnMs !== undefined ? formatDuration(status.turnMs, t) : undefined)]
   const cacheShare = status.cacheHit === undefined || status.cacheRead === undefined || status.input === undefined
     ? null : formatCacheHitPercent(status.cacheRead, status.input, 1)
@@ -121,10 +134,15 @@ export function SessionStatus({ sessionId, engine, profileId, engineReady, engin
   const tokenSummary = status.total !== undefined ? t('status.tokens', { value: formatTokens(status.total, t) })
     : status.output !== undefined ? t('status.outputSummary', { value: formatTokens(status.output, t) })
       : status.input !== undefined ? t('status.inputSummary', { value: formatTokens(status.input, t) }) : t('status.usage')
-  const cumulativeSummary = totalRows.length && totals?.total !== undefined && Number.isSafeInteger(totals.total)
-    ? t('status.cumulativeSummary', { value: formatTokens(totals.total, t) }) : t('status.usage')
-  const usageReadings = hasUsage ? (isCompact ? [cacheSummary ?? tokenSummary] : [tokenSummary, cacheSummary])
+  const cumulativeSummary = sessionTotal !== undefined
+    ? t('status.tokens', { value: formatTokens(sessionTotal, t) }) : t('status.usage')
+  const primaryTokenSummary = sessionTotal !== undefined ? cumulativeSummary : tokenSummary
+  const primaryCacheSummary = sessionTotal !== undefined ? (sessionCacheSummary ?? cacheSummary) : cacheSummary
+  const usageReadings = (sessionTotal !== undefined || hasUsage)
+    ? (isCompact ? [primaryCacheSummary ?? primaryTokenSummary] : [primaryTokenSummary, primaryCacheSummary])
     : totalRows.length ? [cumulativeSummary] : []
+  const usageTitleValue = sessionTotal !== undefined ? exact(sessionTotal, t)
+    : status.total !== undefined ? exact(status.total, t) : undefined
   const hasActivity = activityReadings.some(Boolean)
   const showUsage = usageReadings.some(Boolean)
   const showContext = status.context !== undefined || Boolean(sessionId)
@@ -167,8 +185,8 @@ export function SessionStatus({ sessionId, engine, profileId, engineReady, engin
       <div className="dchat-mobile-stat-details">
         {timeRows.length > 0 && <section><h3>{t('status.time')}</h3><StatDetails rows={timeRows} t={t} /></section>}
         {showUsage && <section><h3>{t('status.usage')}</h3>
-          {hasUsage && <UsageDetails status={status} cache={cache} t={t} />}
           {totalRows.length > 0 && <><h4>{t('status.cumulativeUsage')}</h4><StatDetails rows={totalRows} t={t} /></>}
+          {hasUsage && <UsageDetails status={status} cache={cache} t={t} />}
         </section>}
         {showContext && <section><h3>{t('status.context')}</h3><ContextDetails context={status.context} report={contextReport} t={t} /></section>}
         {showAccount && <section><h3>{accountHeading}</h3><AccountReport account={account} t={t} /></section>}
@@ -182,13 +200,13 @@ export function SessionStatus({ sessionId, engine, profileId, engineReady, engin
       {nativeUsage ? <span className="dchat-native-usage" data-dchat-stat="usage" onClickCapture={() => setOpen(null)}>
         <TurnUsagePanel usage={nativeUsage} t={(key, params) => turnUsageTranslate(t, cacheSummary, key, params)} />
       </span> : showUsage && <StatusPill stat="usage" icon={<IconDatabaseOutlineRegular />} readings={usageReadings}
-        heading={t('status.usage')} titleValue={status.total === undefined ? undefined : exact(status.total, t)} t={t} {...select('usage')}>
+        heading={t('status.usage')} titleValue={usageTitleValue} t={t} {...select('usage')}>
         {usageDialog && <>
-          {hasUsage && <UsageDetails status={status} cache={cache} t={t} />}
           {totalRows.length > 0 && <>
             <h3 className="dchat-stat-subheading">{t('status.cumulativeUsage')}</h3>
             <StatDetails rows={totalRows} t={t} />
           </>}
+          {hasUsage && <UsageDetails status={status} cache={cache} t={t} />}
         </>}
       </StatusPill>}
       {showContext && <ContextPill context={status.context} report={contextReport} {...select('context')} t={t} />}

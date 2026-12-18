@@ -126,3 +126,60 @@ test(`Codex validates the start acknowledgement against the stream: ${scenario}`
   assert.equal(getTurn(), undefined)
 })
 }
+
+test('Codex exposes model serviceTiers (Fast / Ultra Fast) and passes selected serviceTier on turn/start', async () => {
+  const turnStarts: Record<string, unknown>[] = []
+  let getTurn: () => CliTurn | undefined = () => undefined
+  const wire = {
+    async request(method: string, params?: unknown) {
+      if (method === 'initialize') return {}
+      if (method === 'thread/start') return { thread: { id: 'thread-fast' }, model: 'gpt-5-codex', serviceTier: null }
+      if (method === 'model/list') {
+        return {
+          data: [
+            {
+              model: 'gpt-5-codex',
+              displayName: 'GPT-5 Codex',
+              supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }],
+              defaultReasoningEffort: 'medium',
+              serviceTiers: [
+                { id: 'fast', name: 'Fast', description: 'Faster output speed.' },
+                { id: 'ultrafast', name: 'Ultra Fast', description: 'Maximum speed.' },
+              ],
+              defaultServiceTier: 'default',
+              isDefault: true,
+            },
+          ],
+        }
+      }
+      if (method === 'turn/start') {
+        turnStarts.push(params as Record<string, unknown>)
+        return { turn: { id: 'turn-1' } }
+      }
+      return { data: [] }
+    },
+    send() {},
+    async close() {},
+  }
+  const driver = codexAdapter(wire, {
+    cwd: '/fixture', update() {}, publish() {}, emit() {}, getTurn: () => getTurn(),
+    approvals: approvalPrompt(() => {}), elicitations: elicitationPrompt(() => {}),
+  })
+  const session = cliTurnSession(driver, wire.close, () => {})
+  getTurn = session.getTurn
+  await driver.start()
+
+  const speed = driver.options().find(opt => opt.id === 'service_tier')
+  assert.ok(speed, 'Expected service_tier option when model advertises serviceTiers')
+  assert.equal(speed.currentValue, 'default')
+  assert.deepEqual(speed.options.map(o => o.value), ['default', 'fast', 'ultrafast'])
+
+  await session.commands.configure('service_tier', 'fast')
+  assert.equal(driver.options().find(opt => opt.id === 'service_tier')?.currentValue, 'fast')
+
+  const pending = session.commands.prompt('run fast')
+  await Promise.resolve()
+  driver.onMessage({ method: 'turn/completed', params: { threadId: 'thread-fast', turnId: 'turn-1', turn: { id: 'turn-1', status: 'completed' } } })
+  await pending
+  assert.equal(turnStarts[0]?.serviceTier, 'fast')
+})

@@ -5,8 +5,12 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
+  closeSync,
+  fsyncSync,
   readdirSync,
   readFileSync,
+  readSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -155,7 +159,15 @@ function parseSkillFrontmatter(skillDir: string) {
   const mdPath = join(skillDir, 'SKILL.md')
   if (!existsSync(mdPath)) return { name: basename(skillDir), description: '', hasSkillMd: false }
   try {
-    const raw = readFileSync(mdPath, 'utf8').slice(0, 8192)
+    let raw = ''
+    const fd = openSync(mdPath, 'r')
+    try {
+      const buffer = Buffer.alloc(8192)
+      const bytes = readSync(fd, buffer, 0, buffer.length, 0)
+      raw = buffer.subarray(0, bytes).toString('utf8')
+    } finally {
+      closeSync(fd)
+    }
     const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw)
     if (!fm) return { name: basename(skillDir), description: '', hasSkillMd: true }
     const block = fm[1]
@@ -949,6 +961,8 @@ function skillSource(row: SkillRow, sourceEngine: string | undefined, operation:
 }
 
 /** Read a skill's `SKILL.md` content and all its discovered source locations. */
+const MAX_SKILL_CONTENT_BYTES = 1024 * 1024
+
 export function readSkillContent({
   home = homedir(),
   dshHome = process.env.DSH_HOME || join(home, '.dsh'),
@@ -963,7 +977,14 @@ export function readSkillContent({
   const { chosen, sources } = skillSource(row, sourceEngine, 'read')
 
   const mdPath = join(chosen.path, 'SKILL.md')
-  const content = existsSync(mdPath) ? readFileSync(mdPath, 'utf8') : ''
+  let content = ''
+  if (existsSync(mdPath)) {
+    const stat = statSync(mdPath)
+    if (stat.size > MAX_SKILL_CONTENT_BYTES) {
+      throw Object.assign(new Error(`Skill "${safeName}" content exceeds the size limit`), { status: 413 })
+    }
+    content = readFileSync(mdPath, 'utf8')
+  }
   return {
     name: row.name,
     displayName: row.displayName,
@@ -1237,6 +1258,32 @@ export function readGlobalInstructions({
   }
 }
 
+function writeFileAtomic(filePath: string, content: string) {
+  const tempPath = join(dirname(filePath), `.${basename(filePath)}.${randomUUID()}.tmp`)
+  let fd: number | undefined
+  try {
+    fd = openSync(tempPath, 'wx', 0o644)
+    writeFileSync(fd, content)
+    fsyncSync(fd)
+    closeSync(fd)
+    fd = undefined
+    renameSync(tempPath, filePath)
+  } catch (error) {
+    if (fd !== undefined) {
+      try { closeSync(fd) } catch {}
+    }
+    try { unlinkSync(tempPath) } catch {}
+    throw error
+  }
+}
+
+function ensureCanonicalInstruction(filePath: string) {
+  const ls = lstatSync(filePath, { throwIfNoEntry: false })
+  if (ls && !ls.isSymbolicLink()) return
+  if (ls?.isSymbolicLink()) unlinkSync(filePath)
+  writeFileAtomic(filePath, '# Global Agent Instructions\n\n')
+}
+
 /**
  * Save the shared `~/.agents/AGENTS.md` and propagate it to every engine file that
  * embeds the shared block (`status === 'composed'`), preserving each engine's specific rules.
@@ -1255,11 +1302,10 @@ export function saveSharedInstruction({
   const canonicalPath = join(home, '.agents', 'AGENTS.md')
   mkdirSync(join(home, '.agents'), { recursive: true, mode: 0o700 })
   const normalized = content.endsWith('\n') || content === '' ? content : content + '\n'
-  writeFileSync(canonicalPath, normalized, { mode: 0o644 })
 
-  // Refresh composed engine files so their shared block stays in sync while preserving specific content
+  // Collect composed engine files before mutating shared instructions.
   const targets = instructionTargets(home, dshHome)
-  const updatedEngines = []
+  const composed: { engine: SkillEngine; targetPath: string; next: string }[] = []
   for (const engine of ALL_SKILL_ENGINES) {
     const targetPath = targets[engine]
     const ls = lstatSync(targetPath, { throwIfNoEntry: false })
@@ -1267,13 +1313,31 @@ export function saveSharedInstruction({
     const raw = readFileSync(targetPath, 'utf8')
     const parsed = parseComposedInstruction(raw)
     if (!parsed.includeShared) continue
-    const next = composeInstructionFile(normalized, parsed.specificPart)
-    writeFileSync(targetPath, next, { mode: 0o644 })
-    updatedEngines.push(engine)
+    composed.push({ engine, targetPath, next: composeInstructionFile(normalized, parsed.specificPart) })
   }
 
+  const canonicalLink = lstatSync(canonicalPath, { throwIfNoEntry: false })
+  const backupRoot = join(store, 'migration-backups', `instruction-shared-${migrationTag()}`)
+  let backupDir: string | undefined
+  const backupFile = (label: string, filePath: string, ls: { isFile(): boolean; isSymbolicLink(): boolean } | undefined) => {
+    if (!ls || ls.isSymbolicLink() || !ls.isFile()) return
+    const dir = join(backupRoot, label)
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    copyFileSync(filePath, join(dir, basename(filePath)))
+    backupDir = backupRoot
+  }
+  backupFile('shared', canonicalPath, canonicalLink)
+  for (const item of composed) {
+    backupFile(join('engines', item.engine), item.targetPath, lstatSync(item.targetPath, { throwIfNoEntry: false }))
+  }
+
+  if (canonicalLink?.isSymbolicLink()) unlinkSync(canonicalPath)
+  writeFileAtomic(canonicalPath, normalized)
+  for (const item of composed) writeFileAtomic(item.targetPath, item.next)
+  const updatedEngines = composed.map(item => item.engine)
+
   refreshIsolatedPortableLinks({ home, store, profilesByEngine, engines: ['agy', 'codex', 'claude'], logger })
-  return { ok: true, canonicalPath, updatedEngines }
+  return { ok: true, canonicalPath, updatedEngines, backupDir }
 }
 
 /**
@@ -1314,7 +1378,7 @@ export function saveEngineInstruction({
   let status
   if (includeShared && !specific) {
     mkdirSync(join(home, '.agents'), { recursive: true, mode: 0o700 })
-    if (!existsSync(canonicalPath)) writeFileSync(canonicalPath, '# Global Agent Instructions\n\n', { mode: 0o644 })
+    ensureCanonicalInstruction(canonicalPath)
     if (ls?.isSymbolicLink() && sameTarget(targetPath, canonicalPath)) {
       status = 'linked'
     } else {
@@ -1323,14 +1387,14 @@ export function saveEngineInstruction({
     }
   } else if (includeShared && specific) {
     mkdirSync(join(home, '.agents'), { recursive: true, mode: 0o700 })
-    if (!existsSync(canonicalPath)) writeFileSync(canonicalPath, '# Global Agent Instructions\n\n', { mode: 0o644 })
+    ensureCanonicalInstruction(canonicalPath)
     const sharedText = readFileSync(canonicalPath, 'utf8')
     if (ls?.isSymbolicLink()) unlinkSync(targetPath)
-    writeFileSync(targetPath, composeInstructionFile(sharedText, specific), { mode: 0o644 })
+    writeFileAtomic(targetPath, composeInstructionFile(sharedText, specific))
     status = 'composed'
   } else if (!includeShared && specific) {
     if (ls?.isSymbolicLink()) unlinkSync(targetPath)
-    writeFileSync(targetPath, specific + '\n', { mode: 0o644 })
+    writeFileAtomic(targetPath, specific + '\n')
     status = 'custom'
   } else {
     if (ls) unlinkSync(targetPath)
@@ -1357,9 +1421,7 @@ export function linkGlobalInstructions({
   const selected = new Set(engines)
   const canonical = join(home, '.agents', 'AGENTS.md')
   mkdirSync(join(home, '.agents'), { recursive: true, mode: 0o700 })
-  if (!existsSync(canonical)) {
-    writeFileSync(canonical, '# Global Agent Instructions\n\n', { mode: 0o644 })
-  }
+  ensureCanonicalInstruction(canonical)
 
   const targets = instructionTargets(home, dshHome)
   const results: Partial<Record<SkillEngine, 'linked' | 'skipped_custom' | 'created' | 'composed'>> = {}

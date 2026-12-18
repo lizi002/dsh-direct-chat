@@ -10,6 +10,7 @@ import {
   deleteSkill,
   linkGlobalInstructions,
   migrateProfileHistories,
+  composeInstructionFile,
   parseComposedInstruction,
   readGlobalInstructions,
   readSkillContent,
@@ -476,4 +477,165 @@ test('scanSkillsMatrix only flags real same-engine duplicates (not cross-engine 
     if (oldClaudeDir !== undefined) process.env.CLAUDE_CONFIG_DIR = oldClaudeDir
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('saveSharedInstruction detaches canonical symlinks, backs up composed instructions, and leaves no temp files', t => {
+  const { root, home, dshHome, store } = makeEnv()
+  const oldCodexHome = process.env.CODEX_HOME
+  const oldClaudeDir = process.env.CLAUDE_CONFIG_DIR
+  delete process.env.CODEX_HOME
+  delete process.env.CLAUDE_CONFIG_DIR
+  t.after(() => {
+    if (oldCodexHome !== undefined) process.env.CODEX_HOME = oldCodexHome
+    if (oldClaudeDir !== undefined) process.env.CLAUDE_CONFIG_DIR = oldClaudeDir
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  const outside = join(root, 'outside-agents.md')
+  writeFileSync(outside, 'outside original')
+  mkdirSync(join(home, '.agents'), { recursive: true })
+  symlinkSync(outside, join(home, '.agents', 'AGENTS.md'))
+  mkdirSync(join(home, '.claude'), { recursive: true })
+  const oldComposed = composeInstructionFile('old shared', 'claude specific')
+  writeFileSync(join(home, '.claude', 'CLAUDE.md'), oldComposed)
+
+  const options = { home, dshHome, store }
+  const saved = saveSharedInstruction({ ...options, content: '# New shared' })
+  assert.deepEqual(saved.updatedEngines, ['claude'])
+  assert.ok(saved.backupDir)
+  const canonical = join(home, '.agents', 'AGENTS.md')
+  assert.equal(lstatSync(canonical).isSymbolicLink(), false)
+  assert.equal(readFileSync(canonical, 'utf8'), '# New shared\n')
+  assert.equal(readFileSync(outside, 'utf8'), 'outside original')
+  assert.equal(lstatSync(join(home, '.claude', 'CLAUDE.md')).isSymbolicLink(), false)
+  assert.deepEqual(parseComposedInstruction(readFileSync(join(home, '.claude', 'CLAUDE.md'), 'utf8')), {
+    includeShared: true,
+    sharedPart: '# New shared',
+    specificPart: 'claude specific',
+  })
+  assert.equal(readFileSync(join(saved.backupDir, 'engines', 'claude', 'CLAUDE.md'), 'utf8'), oldComposed)
+  assert.equal(existsSync(join(saved.backupDir, 'shared')), false)
+  for (const dir of [join(home, '.agents'), join(home, '.claude')]) {
+    assert.equal(fs.readdirSync(dir).some(name => name.endsWith('.tmp')), false)
+  }
+})
+
+test('atomic instruction writes clean up temp files and preserve previous content on failure', t => {
+  const { root, home, dshHome, store } = makeEnv()
+  const oldCodexHome = process.env.CODEX_HOME
+  const oldClaudeDir = process.env.CLAUDE_CONFIG_DIR
+  delete process.env.CODEX_HOME
+  delete process.env.CLAUDE_CONFIG_DIR
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    if (oldCodexHome !== undefined) process.env.CODEX_HOME = oldCodexHome
+    if (oldClaudeDir !== undefined) process.env.CLAUDE_CONFIG_DIR = oldClaudeDir
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  const options = { home, dshHome, store }
+  const canonical = join(home, '.agents', 'AGENTS.md')
+  saveSharedInstruction({ ...options, content: 'shared before' })
+  const claude = join(home, '.claude', 'CLAUDE.md')
+  saveEngineInstruction({ ...options, engine: 'claude', includeShared: true, specificContent: 'claude rule' })
+
+  const originalRename = fs.renameSync
+  const renameMock = t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === canonical) throw new Error('rename failed')
+    return originalRename(from, to)
+  })
+  syncBuiltinESMExports()
+  assert.throws(() => saveSharedInstruction({ ...options, content: 'shared after' }), /rename failed/)
+  renameMock.mock.restore()
+  syncBuiltinESMExports()
+
+  assert.equal(readFileSync(canonical, 'utf8'), 'shared before\n')
+  assert.equal(readFileSync(claude, 'utf8').includes('shared before'), true)
+  assert.equal(fs.readdirSync(join(home, '.agents')).some(name => name.endsWith('.tmp')), false)
+
+  saveEngineInstruction({ ...options, engine: 'dsh', includeShared: false, specificContent: 'dsh custom' })
+  const dsh = join(dshHome, 'AGENTS.md')
+  assert.equal(readFileSync(dsh, 'utf8'), 'dsh custom\n')
+  for (const dir of [join(home, '.agents'), join(home, '.claude'), dshHome]) {
+    assert.equal(fs.readdirSync(dir).some(name => name.endsWith('.tmp')), false)
+  }
+})
+
+test('readSkillContent enforces the 1 MiB limit and parses frontmatter from a bounded prefix', t => {
+  const { root, home, dshHome } = makeEnv()
+  const oldCodexHome = process.env.CODEX_HOME
+  const oldClaudeDir = process.env.CLAUDE_CONFIG_DIR
+  delete process.env.CODEX_HOME
+  delete process.env.CLAUDE_CONFIG_DIR
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    if (oldCodexHome !== undefined) process.env.CODEX_HOME = oldCodexHome
+    if (oldClaudeDir !== undefined) process.env.CLAUDE_CONFIG_DIR = oldClaudeDir
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  const skillDir = join(home, '.codex', 'skills', 'limit-skill')
+  mkdirSync(skillDir, { recursive: true })
+  const skillMd = join(skillDir, 'SKILL.md')
+  const limit = 1024 * 1024
+  writeFileSync(skillMd, 'a'.repeat(limit))
+  assert.equal(readSkillContent({ home, dshHome, name: 'limit-skill' }).content.length, limit)
+  writeFileSync(skillMd, 'a'.repeat(limit + 1))
+  assert.throws(() => readSkillContent({ home, dshHome, name: 'limit-skill' }), {
+    status: 413,
+    message: 'Skill "limit-skill" content exceeds the size limit',
+  })
+
+  const prefix = '---\nname: prefixed\ndescription: parsed from prefix\n---\n\n'
+  writeFileSync(skillMd, prefix + 'x'.repeat(20_000))
+  const lengths: number[] = []
+  const originalReadSync = fs.readSync
+  t.mock.method(fs, 'readSync', (fd: number, buffer: NodeJS.ArrayBufferView, offset: number, length: number, position: number | bigint | null) => {
+    lengths.push(length)
+    return originalReadSync(fd, buffer, offset, length, position)
+  })
+  syncBuiltinESMExports()
+  const detail = readSkillContent({ home, dshHome, name: 'limit-skill' })
+  assert.equal(detail.displayName, 'prefixed')
+  assert.equal(detail.description, 'parsed from prefix')
+  assert.ok(lengths.includes(8192))
+  assert.equal(lengths.every(length => length <= 8192), true)
+})
+
+test('saveEngineInstruction and linkGlobalInstructions detach a symlinked canonical instruction path', t => {
+  const { root, home, dshHome, store } = makeEnv()
+  const oldCodexHome = process.env.CODEX_HOME
+  const oldClaudeDir = process.env.CLAUDE_CONFIG_DIR
+  delete process.env.CODEX_HOME
+  delete process.env.CLAUDE_CONFIG_DIR
+  t.after(() => {
+    if (oldCodexHome !== undefined) process.env.CODEX_HOME = oldCodexHome
+    if (oldClaudeDir !== undefined) process.env.CLAUDE_CONFIG_DIR = oldClaudeDir
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  const outside = join(root, 'external-instructions.md')
+  writeFileSync(outside, 'do not overwrite')
+  mkdirSync(join(home, '.agents'), { recursive: true })
+  const canonical = join(home, '.agents', 'AGENTS.md')
+  symlinkSync(outside, canonical)
+  const options = { home, dshHome, store }
+
+  const composed = saveEngineInstruction({ ...options, engine: 'claude', includeShared: true, specificContent: 'claude-only' })
+  assert.equal(composed.status, 'composed')
+  assert.equal(lstatSync(canonical).isSymbolicLink(), false)
+  assert.equal(readFileSync(outside, 'utf8'), 'do not overwrite')
+  assert.equal(readFileSync(canonical, 'utf8'), '# Global Agent Instructions\n\n')
+  assert.equal(readFileSync(join(home, '.claude', 'CLAUDE.md'), 'utf8').includes('claude-only'), true)
+
+  rmSync(canonical)
+  symlinkSync(outside, canonical)
+  const linked = linkGlobalInstructions({ ...options, engines: ['codex'] })
+  assert.equal(linked.results.codex, 'created')
+  assert.equal(lstatSync(canonical).isSymbolicLink(), false)
+  assert.equal(readFileSync(outside, 'utf8'), 'do not overwrite')
+  assert.equal(lstatSync(join(home, '.codex', 'AGENTS.md')).isSymbolicLink(), true)
+  assert.equal(existsSync(join(home, '.codex', 'AGENTS.md')), true)
 })

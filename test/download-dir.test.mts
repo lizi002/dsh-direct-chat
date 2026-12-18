@@ -194,3 +194,39 @@ test('native /api/direct-chat/native/download-dir serves directories confined to
   const unknown = await call('GET', '/api/direct-chat/native/download-dir?sessionId=does-not-exist')
   assert.equal(unknown.status, 404)
 })
+
+test('sendDirectoryDownload rejects archive limit violations with 413 before sending headers', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dchat-zip-limits-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const workspace = join(root, 'workspace')
+  await mkdir(join(workspace, 'a', 'b'), { recursive: true })
+  await writeFile(join(workspace, 'a', 'b', 'one.txt'), '12345')
+  await writeFile(join(workspace, 'a', 'two.txt'), '12')
+  await writeFile(join(workspace, 'three.txt'), '123')
+
+  const cases: { name: string; options: { maxFiles?: number; maxTotalBytes?: number; maxDepth?: number } }[] = [
+    { name: 'maxFiles', options: { maxFiles: 2 } },
+    { name: 'maxTotalBytes', options: { maxTotalBytes: 9 } },
+    { name: 'maxDepth', options: { maxDepth: 1 } },
+  ]
+  for (const { name, options } of cases) {
+    for (const headersOnly of [false, true]) {
+      const response = makeResponse()
+      await assert.rejects(sendDirectoryDownload(response, workspace, '', { ...options, headersOnly }), error => {
+        assert.equal((error as { status?: number }).status, 413, `${name} headersOnly=${headersOnly}`)
+        return true
+      })
+      assert.equal(response.status, 0, `${name} headersOnly=${headersOnly}`)
+      assert.equal(response.headersSent, false, `${name} headersOnly=${headersOnly}`)
+      assert.equal(response.data.length, 0, `${name} headersOnly=${headersOnly}`)
+      assert.equal(response.destroyed, false, `${name} headersOnly=${headersOnly}`)
+    }
+  }
+
+  for (const headersOnly of [false, true]) {
+    const response = makeResponse()
+    await sendDirectoryDownload(response, workspace, '', { maxFiles: 3, maxTotalBytes: 10, maxDepth: 2, headersOnly })
+    assert.equal(response.status, 200)
+    if (!headersOnly) assert.equal(Buffer.from(unzipSync(new Uint8Array(response.data))['three.txt']).toString(), '123')
+  }
+})

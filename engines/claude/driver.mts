@@ -5,7 +5,7 @@ import { startDriverSession } from '../../server/cli-driver-session.mjs'
 import { prepareClaudeLaunch } from '../../server/cli-launch.mjs'
 import type { CliPromptEmit } from '../../server/cli-prompts.mjs'
 import type { CliTurn } from '../../server/cli-turn-session.mjs'
-import { MODELS, EFFORT, MODE, cliDefaultMode, select, effortChoice } from '../../server/cli-options.mjs'
+import { MODELS, EFFORT, MODE, SERVICE_TIER, cliDefaultMode, select, effortChoice } from '../../server/cli-options.mjs'
 import { claudeAgentEvents } from '../../server/cli-agent-events.mjs'
 import { claudeLiveUsage } from './live-usage.mjs'
 import { claudeAccountUsage } from './native.mjs'
@@ -72,8 +72,10 @@ type McpServer = { name?: string; status?: string }
 type InitializeResponse = {
   current_permission_mode?: unknown
   claude_code_version?: string
+  fast_mode_state?: string
+  fast_mode_disabled_reason?: string | null
   commands?: Commands
-  models?: { value?: unknown; displayName?: string; description?: string; supportedEffortLevels?: string[]; supportsEffort?: boolean }[]
+  models?: { value?: unknown; displayName?: string; description?: string; supportedEffortLevels?: string[]; supportsEffort?: boolean; supportsFastMode?: boolean }[]
 }
 type TaskHandler = ReturnType<typeof claudeAgentEvents>['onTask']
 type ClaudeMessage = Parameters<ReturnType<typeof claudeControlRequests>>[0]
@@ -81,6 +83,7 @@ type ClaudeMessage = Parameters<ReturnType<typeof claudeControlRequests>>[0]
   & Parameters<ReturnType<typeof claudeLiveUsage>['finish']>[0] & Parameters<typeof settleClaudeResult>[0]
   & {
     session_id?: string; parent_tool_use_id?: string | null; permissionMode?: unknown; claude_code_version?: string
+    fast_mode_state?: string; fast_mode_disabled_reason?: string | null
     commands?: Commands; mcp_servers?: McpServer[]; terminal_slash_commands?: string[]
     retryAttempt?: unknown; maxRetries?: unknown; uuid?: unknown
   }
@@ -88,7 +91,7 @@ type UserContent = { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }
 
 export function claudeAdapter(wire: Wire, { id, cwd, env, claudeModel, claudeDsh, update, publish, approvals, elicitations, getTurn, beginContinuation, emit }: AdapterContext) {
-  const models = new Map<string, { choice: Choice; efforts?: string[] }>()
+  const models = new Map<string, { choice: Choice; efforts?: string[]; supportsFastMode?: boolean }>()
   const agentEvents = claudeAgentEvents(emit)
   const shellTasks = claudeShellTasks(publish)
   const stream = claudeStream({ update, publish, registerShell: shellTasks.register,
@@ -103,6 +106,8 @@ export function claudeAdapter(wire: Wire, { id, cwd, env, claudeModel, claudeDsh
   let model = claudeModel ?? 'default'
   let effort = DEFAULT_EFFORT
   let permissionMode: string = cliDefaultMode.value
+  let fastModeAvailable = false
+  let fastMode = false
   let mcpServers: McpServer[] = []
   const usage = claudeLiveUsage(() => wire.request('get_context_usage', { detail: 'summary' }, 1_000), emit)
   const effortLevels = () => models.get(model)?.efforts ?? []
@@ -112,11 +117,16 @@ export function claudeAdapter(wire: Wire, { id, cwd, env, claudeModel, claudeDsh
     } : undefined
     const modelChoices = claudeDsh ? claudeDsh.models.map(({ id, name, routeMode }) => ({ value: id, name, ...(routeMode ? {routeMode} : {}) }))
       : [...models.values()].map(entry => entry.choice)
+    const showFast = !claudeDsh && (fastModeAvailable || models.get(model)?.supportsFastMode === true)
     return [
       select(MODELS, 'Model', 'model', claudeDsh?.model ?? model, modelChoices),
       ...(reasoning ? [select(EFFORT, 'Reasoning effort', 'thought_level', reasoning.currentValue, reasoning.options)] : []),
       select(MODE, 'Permission', 'mode', permissionMode,
         permissionMode === cliDefaultMode.value ? [cliDefaultMode, ...claudeModes] : claudeModes),
+      ...(showFast ? [select(SERVICE_TIER, 'Speed', 'speed', fastMode ? 'fast' : 'default', [
+        { value: 'default', name: 'Standard', description: 'Standard response speed.' },
+        { value: 'fast', name: 'Fast', description: 'Faster output speed (higher usage).' },
+      ])] : []),
     ]
   }
 
@@ -146,11 +156,22 @@ export function claudeAdapter(wire: Wire, { id, cwd, env, claudeModel, claudeDsh
       if (message.subtype === 'api_error' && !message.parent_tool_use_id) retry.record(message, turn)
       if (message.subtype === 'commands_changed') publishCommands(message.commands)
       if (!message.parent_tool_use_id && (message.subtype === 'init' || message.subtype === 'status')) {
+        let changed = false
         const mode = nativePermissionMode(message.permissionMode)
         if (mode && mode !== permissionMode) {
           permissionMode = mode
-          publish({ sessionUpdate: 'config_option_update', configOptions: options() })
+          changed = true
         }
+        if (typeof message.fast_mode_state === 'string') {
+          const nextFast = message.fast_mode_state === 'on'
+          const nextAvailable = !message.fast_mode_disabled_reason
+          if (nextFast !== fastMode || nextAvailable !== fastModeAvailable) {
+            fastMode = nextFast
+            fastModeAvailable = nextAvailable
+            changed = true
+          }
+        }
+        if (changed) publish({ sessionUpdate: 'config_option_update', configOptions: options() })
       }
       if (message.subtype === 'init') {
         usage.enableSummary(message.claude_code_version ?? '')
@@ -233,6 +254,10 @@ export function claudeAdapter(wire: Wire, { id, cwd, env, claudeModel, claudeDsh
     async start() {
       const response = await wire.request('initialize') as InitializeResponse | undefined
       permissionMode = nativePermissionMode(response?.current_permission_mode) ?? permissionMode
+      if (typeof response?.fast_mode_state === 'string') {
+        fastMode = response.fast_mode_state === 'on'
+        fastModeAvailable = !response.fast_mode_disabled_reason
+      }
       usage.enableSummary(response?.claude_code_version ?? '')
       publishCommands(response?.commands)
       if (!claudeDsh) {
@@ -241,6 +266,7 @@ export function claudeAdapter(wire: Wire, { id, cwd, env, claudeModel, claudeDsh
           models.set(entry.value, {
             choice: { value: entry.value, name: entry.displayName ?? entry.value, description: entry.description },
             efforts: entry.supportedEffortLevels ?? (entry.supportsEffort ? ['low', 'medium', 'high'] : []),
+            supportsFastMode: entry.supportsFastMode === true,
           })
         }
         if (!models.has(model)) models.set(model, { choice: { value: model, name: 'Default' } })
@@ -252,6 +278,14 @@ export function claudeAdapter(wire: Wire, { id, cwd, env, claudeModel, claudeDsh
         if (claudeDsh) claudeDsh.setEffort(value)
         else await setEffort(value)
         usage.invalidate()
+      } else if (id === SERVICE_TIER) {
+        if (!claudeDsh && (value === 'default' || value === 'fast')) {
+          const next = value === 'fast'
+          if (next !== fastMode) {
+            await wire.request('apply_flag_settings', { settings: { fastMode: next } })
+            fastMode = next
+          }
+        }
       } else if (id === MODE) {
         if (value === permissionMode) return
         const wireMode = value === 'manual' ? 'default' : value

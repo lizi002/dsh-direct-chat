@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path'
 import type { EngineOption, EngineUpdate, ResetCreditRequest, ResetCreditOutcome } from '../types.d.mts'
 import { withCodexServer } from '../../server/cli-control.mjs'
-import { EFFORT, MODE, MODELS, cliDefaultMode, effortChoice, select } from '../../server/cli-options.mjs'
+import { EFFORT, MODE, MODELS, SERVICE_TIER, cliDefaultMode, effortChoice, select } from '../../server/cli-options.mjs'
 import type { connect } from '../../server/cli-wire.mjs'
 import { codexCommands } from './commands.mjs'
 import { codexRateLimits } from './usage.mjs'
@@ -18,6 +18,8 @@ type CodexModel = {
   choice: Choice
   efforts?: Choice[]
   defaultEffort?: string | null
+  serviceTiers?: Choice[]
+  defaultServiceTier?: string | null
   image?: boolean
   isDefault?: boolean
 }
@@ -142,10 +144,43 @@ export async function readCodexGoals(wire: Wire, threadId?: string): Promise<boo
   return false
 }
 
+type ModelServiceTier = { id?: unknown; name?: unknown; description?: unknown }
 type ModelEntry = {
   model?: unknown; hidden?: unknown; displayName?: string | null; description?: string
   supportedReasoningEfforts?: readonly { reasoningEffort: string; description?: string }[] | null
   defaultReasoningEffort?: string | null; inputModalities?: unknown; isDefault?: unknown
+  serviceTiers?: readonly ModelServiceTier[] | null
+  additionalSpeedTiers?: readonly unknown[] | null
+  defaultServiceTier?: string | null
+}
+
+function normalizeServiceTiers(entry: ModelEntry): Choice[] {
+  const tiers: Choice[] = []
+  const seen = new Set<string>()
+  const add = (value: string, name: string, description?: string) => {
+    if (!value || seen.has(value)) return
+    seen.add(value)
+    tiers.push({ value, name, ...(description ? { description } : {}) })
+  }
+  for (const tier of entry.serviceTiers ?? []) {
+    if (typeof tier?.id !== 'string' || !tier.id.trim()) continue
+    const id = tier.id.trim()
+    const name = typeof tier.name === 'string' && tier.name.trim() ? tier.name.trim() : effortChoice(id).name
+    const description = typeof tier.description === 'string' && tier.description.trim() ? tier.description.trim() : undefined
+    add(id, name, description)
+  }
+  if (!tiers.length && Array.isArray(entry.additionalSpeedTiers)) {
+    for (const raw of entry.additionalSpeedTiers) {
+      if (typeof raw !== 'string' || !raw.trim()) continue
+      const id = raw.trim()
+      add(id, effortChoice(id).name)
+    }
+  }
+  if (!tiers.length) return []
+  if (!seen.has('default')) {
+    tiers.unshift({ value: 'default', name: 'Standard', description: 'Standard response speed.' })
+  }
+  return tiers.length > 1 ? tiers : []
 }
 
 export async function readCodexModels(wire: Wire, modelProvider?: string | null,
@@ -158,10 +193,13 @@ export async function readCodexModels(wire: Wire, modelProvider?: string | null,
     if (requireComplete && !Array.isArray(page?.data)) throw new Error('Incomplete Codex model list')
     for (const entry of page?.data ?? []) {
       if (typeof entry.model !== 'string' || !entry.model.trim() || entry.hidden) continue
+      const serviceTiers = normalizeServiceTiers(entry)
       catalog.set(entry.model, {
         choice: { value: entry.model, name: entry.displayName ?? entry.model, description: entry.description },
         efforts: (entry.supportedReasoningEfforts ?? []).map(option => effortChoice(option.reasoningEffort, option.description)),
         defaultEffort: entry.defaultReasoningEffort,
+        ...(serviceTiers.length ? { serviceTiers } : {}),
+        defaultServiceTier: typeof entry.defaultServiceTier === 'string' && entry.defaultServiceTier.trim() ? entry.defaultServiceTier.trim() : null,
         image: Array.isArray(entry.inputModalities) && entry.inputModalities.includes('image'),
         isDefault: entry.isDefault === true,
       })
@@ -214,17 +252,27 @@ export function codexPermissionMode({ sandbox, approvalPolicy, approvalsReviewer
   return { value: 'custom', name, description: 'Use the active Codex sandbox and approval policy.' }
 }
 
-export function codexOptions(catalog: ReadonlyMap<string, CodexModel>, model: string | null | undefined, effort: string | undefined, mode: CodexMode, codexDsh?: DshOptions): CodexOption[] {
+export function codexOptions(
+  catalog: ReadonlyMap<string, CodexModel>,
+  model: string | null | undefined,
+  effort: string | undefined,
+  mode: CodexMode,
+  codexDsh?: DshOptions,
+  serviceTier?: string,
+): CodexOption[] {
   if (!model) return []
   const native = catalog.get(model)
   const dshEffort = codexDsh?.effort
   const selectedEffort = codexDsh ? dshEffort?.currentValue : effort
   const efforts = codexDsh ? dshEffort?.options ?? [] : native?.efforts ?? []
+  const tiers = codexDsh ? [] : native?.serviceTiers ?? []
+  const selectedTier = tiers.length ? (serviceTier && tiers.some(t => t.value === serviceTier) ? serviceTier : native?.defaultServiceTier ?? 'default') : undefined
   const models = codexDsh ? codexDsh.models.map(({ id, name, routeMode }) => ({ value: id, name, ...(routeMode ? { routeMode } : {}) })) : [...catalog.values()].map(entry => entry.choice)
   const choices = codexModes.includes(mode) ? codexModes : [mode, ...codexModes]
   return [select(MODELS, 'Model', 'model', model, models),
     ...efforts.length && selectedEffort ? [select(EFFORT, 'Reasoning effort', 'thought_level', selectedEffort, efforts)] : [],
     select(MODE, 'Permission', 'mode', mode.value, choices.map(({ value, name, description }) => ({ value, name, description }))),
+    ...tiers.length && selectedTier ? [select(SERVICE_TIER, 'Speed', 'speed', selectedTier, tiers)] : [],
   ]
 }
 
@@ -276,6 +324,9 @@ export async function inspectCodexThread({ remoteId, cwd, model: persistedModel,
       ?? savedModes.find((choice): choice is Choice => !!choice && typeof choice === 'object' && 'value' in choice &&
         typeof choice.value === 'string' && choice.value === savedMode?.currentValue && typeof choice.name === 'string')
       ?? cliDefaultMode
-    return { options: codexOptions(catalog, model, effort, mode), capabilities: codexCapabilities(catalog, model, goals), commands: codexCommandList(skills, goals) }
+    const savedTier = wanted.find(option => option?.id === SERVICE_TIER)?.currentValue
+    const serviceTier = [savedTier, modelInfo?.defaultServiceTier].find((value): value is string => value != null && Boolean(modelInfo?.serviceTiers?.some(choice => choice.value === value)))
+      ?? (modelInfo?.serviceTiers?.length ? 'default' : undefined)
+    return { options: codexOptions(catalog, model, effort, mode, undefined, serviceTier), capabilities: codexCapabilities(catalog, model, goals), commands: codexCommandList(skills, goals) }
   })
 }

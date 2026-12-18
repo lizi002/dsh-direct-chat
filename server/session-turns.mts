@@ -118,6 +118,28 @@ export function createSessionTurns({ attachments: { stageAttachments, stageQueue
     s.waitStartedAt = null
     s.waitMs = 0
     s.turnHasUsage = false
+    const existingTotals = s.record.metrics?.sessionTokens
+    if (existingTotals) {
+      s.turnBaselineTokens = { ...existingTotals }
+    } else {
+      let input = 0, output = 0, cacheRead = 0, cacheWrite = 0, reasoning = 0
+      let hasCacheRead = false, hasCacheWrite = false, hasReasoning = false
+      for (const msg of s.record.messages) {
+        const u = msg.turnUsage
+        if (!u) continue
+        input += u.uncachedInputTokens + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0)
+        output += u.outputTokens
+        if (u.cacheReadTokens !== undefined) { cacheRead += u.cacheReadTokens; hasCacheRead = true }
+        if (u.cacheWriteTokens !== undefined) { cacheWrite += u.cacheWriteTokens; hasCacheWrite = true }
+        if (u.reasoningTokens !== undefined) { reasoning += u.reasoningTokens; hasReasoning = true }
+      }
+      s.turnBaselineTokens = input + output > 0 ? {
+        input, output, total: input + output,
+        ...(hasCacheRead ? { cacheRead } : {}),
+        ...(hasCacheWrite ? { cacheWrite } : {}),
+        ...(hasReasoning ? { reasoning } : {}),
+      } : {}
+    }
     s.unreadDone = false
     s.unreadError = false
     s.retryNotice = null
@@ -143,7 +165,10 @@ export function createSessionTurns({ attachments: { stageAttachments, stageQueue
       s.record.metrics.turnMs = turnMs
       if (s.turnHasUsage && s.record.metrics.outputTokens !== undefined) {
         s.record.metrics.tps = Math.round(s.record.metrics.outputTokens / (genMs / 1000) * 10) / 10
+      } else if (!s.turnHasUsage) {
+        delete s.record.metrics.tps
       }
+      s.turnBaselineTokens = undefined
       broadcast(s,'metrics',s.record.metrics)
       s.startedAt = null
       s.turnStartedAt = null

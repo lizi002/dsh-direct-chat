@@ -217,3 +217,20 @@ test('Claude driver delegates DSH model and effort to the bridge and blocks thei
   assert.deepEqual(requests, [['initialize', undefined, undefined]])
   assert.deepEqual(frames, [])
 })
+
+test('Claude driver exposes Speed option when fast_mode_state is enabled and toggles via apply_flag_settings', async t => {
+  const { driver, commands, responses, requests } = fixture(t)
+  responses.set('initialize', {
+    models: [{ value: 'opus', displayName: 'Opus', supportsFastMode: true }],
+    fast_mode_state: 'off',
+    fast_mode_disabled_reason: null,
+  })
+  await driver.start()
+  const speed = driver.options().find(opt => opt.id === 'service_tier')
+  assert.ok(speed)
+  assert.equal(speed.currentValue, 'default')
+
+  await commands.configure('service_tier', 'fast')
+  assert.equal(driver.options().find(opt => opt.id === 'service_tier')?.currentValue, 'fast')
+  assert.ok(requests.some(([method, params]) => method === 'apply_flag_settings' && (params as { settings?: { fastMode?: boolean } })?.settings?.fastMode === true))
+})

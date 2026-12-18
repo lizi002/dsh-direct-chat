@@ -130,6 +130,52 @@ async function sendDirectoryDownload(response, cwd, requestedPath = "", {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff"
   };
+  let preflightFiles = 0;
+  let preflightBytes = 0;
+  async function preflight(dirAbs, depth) {
+    signal?.throwIfAborted();
+    if (depth > maxDepth) throw fail(413, "Directory nesting exceeds archive depth limit");
+    const opened = await openVerifiedDirectory(dirAbs, insideWorkspace);
+    const items = [];
+    try {
+      const listing = await opendir(opened.descriptor);
+      for await (const item of listing) {
+        signal?.throwIfAborted();
+        if (!item.isDirectory() && !item.isFile()) continue;
+        const childAbs = join(opened.actual, item.name);
+        if (canonicalPrivate && inside(canonicalPrivate, childAbs)) continue;
+        items.push({ directory: item.isDirectory(), path: childAbs });
+      }
+    } finally {
+      await opened.handle.close().catch(() => {
+      });
+    }
+    for (const item of items) {
+      signal?.throwIfAborted();
+      if (item.directory) {
+        const target = await realpath(item.path).catch((error) => {
+          if (["ENOENT", "ENOTDIR"].includes(errorCode(error))) throw fail(404, "Directory not found");
+          if (["ELOOP", "EACCES", "EPERM"].includes(errorCode(error))) throw fail(403, "Directory is not accessible");
+          throw error;
+        });
+        if (!insideWorkspace(target)) continue;
+        await preflight(item.path, depth + 1);
+        continue;
+      }
+      preflightFiles += 1;
+      if (preflightFiles > maxFiles) throw fail(413, "Directory exceeds archive file count limit");
+      const openedFile = await openVerifiedFile(item.path, insideWorkspace);
+      if (!openedFile) continue;
+      try {
+        preflightBytes += openedFile.size;
+        if (preflightBytes > maxTotalBytes) throw fail(413, "Directory exceeds archive size limit");
+      } finally {
+        await openedFile.handle.close().catch(() => {
+        });
+      }
+    }
+  }
+  await preflight(targetDir, 0);
   if (headersOnly) {
     response.writeHead(200, headers);
     response.end();

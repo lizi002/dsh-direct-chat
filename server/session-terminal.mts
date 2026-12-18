@@ -240,6 +240,9 @@ export async function handleTerminal({ctx, signal, session: s, requirePresent, s
     throw reject(409, 'Terminal input belongs to another connection')
   }
   if (payload?.action === 'write') {
+    if (typeof payload.data === 'string' && Buffer.byteLength(payload.data) > term.environment.maxInputBytes) {
+      throw reject(413, 'Terminal input exceeds the configured limit')
+    }
     if (typeof payload.data === 'string' && payload.data && term.info.state === 'running') {
       term.retention.invalidate()
       await term.ptyProcess.write(payload.data)

@@ -78,16 +78,48 @@ function createSessionEvents({
     }
     if (type === "usage") {
       if (s.startedAt == null) return;
+      const firstInTurn = !s.turnHasUsage;
       s.turnHasUsage = true;
       const metrics = s.record.metrics ??= {};
+      if (firstInTurn) {
+        delete metrics.inputTokens;
+        delete metrics.outputTokens;
+        delete metrics.cacheReadTokens;
+        delete metrics.cacheWriteTokens;
+        delete metrics.reasoningTokens;
+        delete metrics.tps;
+      }
       for (const key of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens", "contextUsed", "contextSize"]) {
         const value = data[key];
         if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) metrics[key] = value;
       }
       const totalsByKey = data.sessionTokens;
       if (totalsByKey) {
-        const totals = Object.fromEntries(["input", "output", "cacheRead", "reasoning", "total"].filter((key) => Number.isSafeInteger(totalsByKey[key]) && totalsByKey[key] >= 0).map((key) => [key, totalsByKey[key]]));
+        const totals = Object.fromEntries(["input", "output", "cacheRead", "cacheWrite", "reasoning", "total"].filter((key) => Number.isSafeInteger(totalsByKey[key]) && totalsByKey[key] >= 0).map((key) => [key, totalsByKey[key]]));
         if (Object.keys(totals).length) metrics.sessionTokens = totals;
+      } else if (metrics.inputTokens !== void 0 || metrics.outputTokens !== void 0) {
+        const base = s.turnBaselineTokens ?? {};
+        const input = (base.input ?? 0) + (metrics.inputTokens ?? 0);
+        const output = (base.output ?? 0) + (metrics.outputTokens ?? 0);
+        const cacheRead = base.cacheRead !== void 0 || metrics.cacheReadTokens !== void 0 ? (base.cacheRead ?? 0) + (metrics.cacheReadTokens ?? 0) : void 0;
+        const cacheWrite = base.cacheWrite !== void 0 || metrics.cacheWriteTokens !== void 0 ? (base.cacheWrite ?? 0) + (metrics.cacheWriteTokens ?? 0) : void 0;
+        const reasoning = base.reasoning !== void 0 || metrics.reasoningTokens !== void 0 ? (base.reasoning ?? 0) + (metrics.reasoningTokens ?? 0) : void 0;
+        const total = input + output;
+        if (Number.isSafeInteger(total) && total > 0) {
+          metrics.sessionTokens = {
+            input,
+            output,
+            total,
+            ...cacheRead !== void 0 ? { cacheRead } : {},
+            ...cacheWrite !== void 0 ? { cacheWrite } : {},
+            ...reasoning !== void 0 ? { reasoning } : {}
+          };
+        }
+      }
+      if (metrics.outputTokens !== void 0) {
+        const waitMs = (s.waitMs || 0) + (s.waitStartedAt != null ? Math.max(0, performance.now() - s.waitStartedAt) : 0);
+        const genMs = Math.max(1, performance.now() - s.startedAt - waitMs);
+        metrics.tps = Math.round(metrics.outputTokens / (genMs / 1e3) * 10) / 10;
       }
       broadcast(s, "metrics", metrics);
       return;
@@ -97,11 +129,22 @@ function createSessionEvents({
       const agents = s.record.nativeAgents ??= [];
       const id = "native:" + data.id;
       const existing = agents.find((agent2) => agent2.id === id);
-      const running = data.status === "running" || data.status === "in_progress";
-      const wasRunning = existing?.status === "running" || existing?.status === "in_progress";
+      const existingStatus = existing?.status;
+      const name = typeof data.name === "string" ? data.name : existing?.name ?? "";
+      const status = typeof data.status === "string" ? data.status : existingStatus ?? "";
+      const running = status === "running" || status === "in_progress";
+      const wasRunning = existingStatus === "running" || existingStatus === "in_progress";
       const reported = data.startedAt && Number.isSafeInteger(data.startedAt) && data.startedAt > 0 ? data.startedAt : void 0;
-      const startedAt = reported ?? (wasRunning ? existing.startedAt : Date.now());
-      const agent = existing ? Object.assign(existing, data, { id }) : { ...data, id, kind: "native" };
+      const startedAt = reported ?? (wasRunning ? existing?.startedAt : Date.now());
+      const detail = typeof data.detail === "string" ? data.detail : existing?.detail;
+      const fields = {
+        id,
+        name,
+        status,
+        ...detail !== void 0 ? { detail } : {},
+        ...startedAt ? { startedAt } : {}
+      };
+      const agent = existing ? Object.assign(existing, fields) : { ...fields, kind: "native" };
       if (!existing) agents.push(agent);
       if (running && startedAt) agent.startedAt = startedAt;
       else delete agent.startedAt;
@@ -146,8 +189,19 @@ function createSessionEvents({
       s.record.capabilities = [...(s.record.capabilities || []).filter((item) => item.update.sessionUpdate !== u.sessionUpdate), data];
       s.updates = s.updates.filter((item) => item.update.sessionUpdate !== u.sessionUpdate);
       s.updates.push(data);
-      if (u.sessionUpdate === "usage_update" && !s.busy && !s.importViewOnly && s.record.messages.length) {
-        scheduleSave(s);
+      if (u.sessionUpdate === "usage_update") {
+        const used = typeof u.used === "number" && Number.isSafeInteger(u.used) && u.used >= 0 ? u.used : void 0;
+        const size = typeof u.size === "number" && Number.isSafeInteger(u.size) && u.size > 0 ? u.size : void 0;
+        if (used !== void 0 || size !== void 0) {
+          const metrics = s.record.metrics ??= {};
+          if (used !== void 0) {
+            metrics.contextUsed = used;
+            delete metrics.contextEstimated;
+          }
+          if (size !== void 0) metrics.contextSize = size;
+          broadcast(s, "metrics", metrics);
+        }
+        if (!s.busy && !s.importViewOnly && s.record.messages.length) scheduleSave(s);
       }
     } else if (type === "update" && u) {
       let refreshIdleTools = function() {

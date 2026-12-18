@@ -44,13 +44,18 @@ class FixtureResponse<T> extends EventEmitter {
   status?: number
   headers?: Record<string,string | number>
   bytes?: Buffer
+  writableLength = 0
+  destroyed = false
+  writableEnded = false
   private json?: T
   writeHead(status: number,headers: Record<string,string | number>){Object.assign(this,{status,headers,headersSent:true})}
-  write(value: string){this.chunks.push(value)}
+  write(value: string){this.chunks.push(value); return true}
   end(value?: Buffer | string){
+    this.writableEnded = true
     if (Buffer.isBuffer(value)) this.bytes = value
     else if (value) this.json = JSON.parse(value)
   }
+  destroy(){ this.destroyed = true; this.emit('close') }
   get data(){assert(this.json !== undefined);return this.json}
 }
 
@@ -193,6 +198,26 @@ test('global status heartbeats stop on disconnect and plugin unload', async t =>
   const after = stream.chunks.length
   t.mock.timers.tick(60_000)
   assert.equal(stream.chunks.length, after)
+})
+
+test('global status disconnects slow clients on broadcast and heartbeat backpressure', async t => {
+  const { mount } = await fixture(t)
+  const app = mount()
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const slow = await app.call('GET', '/api/direct-chat/status')
+  const healthy = await app.call('GET', '/api/direct-chat/status')
+  const beforeSlow = slow.chunks.length
+  slow.writableLength = 2 * 1024 * 1024
+  const ack = await app.call('POST', '/api/direct-chat/status/ack', {})
+  assert.equal(ack.status, 200)
+  assert.equal(slow.destroyed, true)
+  assert.equal(slow.chunks.length, beforeSlow)
+  assert.ok(healthy.chunks.some(chunk => chunk.startsWith('data: ')))
+  const healthyBefore = healthy.chunks.length
+  t.mock.timers.tick(20_000)
+  assert.equal(slow.chunks.length, beforeSlow)
+  assert.equal(healthy.chunks.at(-1), 'event: heartbeat\ndata: {}\n\n')
+  assert.ok(healthy.chunks.length > healthyBefore)
 })
 
 test('global status follows two sessions across completion and a fresh subscription', async t => {

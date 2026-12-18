@@ -200,6 +200,11 @@ async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, appDataDi
       } else if (turn && ["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(update.sessionUpdate)) {
         turn.echo = void 0;
       }
+      if (update.sessionUpdate === "usage_update" && turn) {
+        const meta = update._meta;
+        const liveTurnUsage = meta?.antigravity?.turnUsage;
+        if (liveTurnUsage) emitTurnUsage(liveTurnUsage);
+      }
       if (update.sessionUpdate === "config_option_update") {
         if (!Array.isArray(update.configOptions)) return;
         options.replace(update.configOptions);
@@ -266,6 +271,26 @@ async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, appDataDi
       const message2 = typeof error.message === "string" ? error.message : "AGY ACP request failed";
       entry.reject(Object.assign(new Error(chatTool?.token ? message2.replaceAll(chatTool.token, "[redacted]") : message2), { rpcCode: error.code }));
     } else entry.resolve(result);
+  }
+  function normalizeAgyUsage(raw) {
+    const {
+      inputTokens: uncachedInput,
+      outputTokens,
+      cachedReadTokens: cacheReadTokens,
+      cachedWriteTokens: cacheWriteTokens,
+      thoughtTokens: reasoningTokens
+    } = raw ?? {};
+    const inputTokens = totalInput(uncachedInput, cacheReadTokens ?? 0, cacheWriteTokens ?? 0);
+    const counts = Object.entries({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens }).filter(([, count]) => metricCount(count));
+    return {
+      counts: counts.length ? Object.fromEntries(counts) : void 0,
+      footerUsage: turnUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens })
+    };
+  }
+  function emitTurnUsage(raw) {
+    const normalized = normalizeAgyUsage(raw);
+    if (normalized.counts) emit("usage", normalized.counts);
+    return normalized.footerUsage;
   }
   function requireOpen() {
     if (transportError) throw transportError;
@@ -363,19 +388,7 @@ async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, appDataDi
       if (!options.currentModelAvailable(dshModel)) {
         throw Object.assign(new Error("Select an AGY model available to this account before sending a message"), { status: 409 });
       }
-      const emitSegmentUsage = (raw) => {
-        const {
-          inputTokens: uncachedInput,
-          outputTokens,
-          cachedReadTokens: cacheReadTokens,
-          cachedWriteTokens: cacheWriteTokens,
-          thoughtTokens: reasoningTokens
-        } = raw ?? {};
-        const inputTokens = totalInput(uncachedInput, cacheReadTokens ?? 0, cacheWriteTokens ?? 0);
-        const counts = Object.entries({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens }).filter(([, count]) => metricCount(count));
-        if (counts.length) emit("usage", Object.fromEntries(counts));
-        return turnUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens });
-      };
+      const emitSegmentUsage = (raw) => emitTurnUsage(raw);
       turn.sent = true;
       let activeRpc = request("session/prompt", { sessionId, prompt: content }, 0);
       let result;

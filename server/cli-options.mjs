@@ -2,6 +2,7 @@
 const MODELS = "model";
 const EFFORT = "reasoning_effort";
 const MODE = "mode";
+const SERVICE_TIER = "service_tier";
 const cliDefaultMode = { value: "cli-default", name: "CLI default", description: "Use the agent\u2019s configured permissions." };
 function select(id, name, category, currentValue, options) {
   return { id, name, category, type: "select", currentValue, options };
@@ -13,6 +14,7 @@ export {
   EFFORT,
   MODE,
   MODELS,
+  SERVICE_TIER,
   cliDefaultMode,
   effortChoice,
   select

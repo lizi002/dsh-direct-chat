@@ -108,13 +108,15 @@ export function describeTool(tool: Tool, t: Translate) {
   const detailedCommand = Boolean(command && (shell || lines.length > 1 || command.length > 88))
   const prefixedDetail = webSearch ? webSearch[1]?.trim() || undefined : knownKind ? /^[A-Za-z_][A-Za-z0-9_-]*:\s+([\s\S]+)$/.exec(rawTitle)?.[1] : undefined
   const looseDetail = !prefixedDetail && !webSearch && (kind === 'search' || kind === 'fetch') && rawTitle
-    ? (/^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|read_url_content)$/i.test(rawTitle)
+    ? (/^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|http[ _-]?fetch|read_url_content)$/i.test(rawTitle)
       ? undefined
-      : rawTitle.replace(/^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|read_url_content)\s+/i, '').trim() || undefined)
+      : rawTitle.replace(/^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|http[ _-]?fetch|read_url_content)\s+/i, '').trim() || undefined)
     : undefined
+  const readFallback = kind === 'fetch' && tool.read?.label && !/^(?:fetch|web[ _-]?fetch|http[ _-]?fetch|read_url_content)$/i.test(tool.read.label.trim())
+    ? tool.read.label.trim() : undefined
   const summary = detailedCommand
     ? preview.slice(0, 84) + (preview.length > 84 || lines.length > 1 ? '…' : '')
-    : command || prefixedDetail || looseDetail || (knownKind ? '' : rawTitle)
+    : command || prefixedDetail || looseDetail || readFallback || (knownKind ? '' : rawTitle)
   return { execution, locations, Icon, title, command, detailedCommand, summary }
 }
 
@@ -214,6 +216,9 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
     : failed ? 'failed'
     : execution && tool.status === 'completed' ? 'completed' : undefined
   const firstErrorLine = errorText ? errorText.split('\n', 1)[0].trim() : ''
+  const errorSummary = firstErrorLine
+    ? (summary && summary !== title && !firstErrorLine.includes(summary) ? `${summary} · ${firstErrorLine}` : firstErrorLine)
+    : ''
   const showLocations = locations.length > 0 && !(tool.kind === 'execute' && summary)
   const slotContent = renderToolSlot?.(tool)
   const hasSlotContent = slotContent != null && slotContent !== false
@@ -227,7 +232,7 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
         <FileLocation location={locations[0]} openFile={openFile} t={t} />
         {diffStat && <span className="dchat-flow-diff-stat">{diffStat}</span>}
       </>
-        : (firstErrorLine ? <span className="dchat-flow-summary dchat-flow-error-summary" title={firstErrorLine}>{firstErrorLine}</span>
+        : (errorSummary ? <span className="dchat-flow-summary dchat-flow-error-summary" title={errorSummary}>{errorSummary}</span>
           : summary && summary !== title && <span className="dchat-flow-summary" title={summary}>{summary}</span>)}
       {showLocations && locations.length > 1 && <small className="dchat-flow-count">+{locations.length - 1}</small>}
       {exitCode !== undefined ? <Tag tone="neutral" className="dchat-flow-exit">

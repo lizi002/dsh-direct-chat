@@ -22406,21 +22406,35 @@ function SessionStatus({ sessionId, engine, profileId, engineReady, engineCapabi
     ["status.speed", speed]
   ].filter(([, value]) => value !== void 0);
   const totals = metrics?.sessionTokens;
-  const totalRows = tokenRows([
-    ["status.totalTokens", totals?.total],
-    ["status.input", totals?.input],
-    ["status.includedCacheRead", totals?.cacheRead],
-    ["status.output", totals?.output],
-    ["status.includedReasoning", totals?.reasoning]
-  ], t);
+  const sessionTotal = totals?.total !== void 0 && Number.isSafeInteger(totals.total) && totals.total > 0 ? totals.total : void 0;
+  const sessionInput = totals?.input !== void 0 && Number.isSafeInteger(totals.input) && totals.input >= 0 ? totals.input : void 0;
+  const sessionCacheRead = totals?.cacheRead !== void 0 && Number.isSafeInteger(totals.cacheRead) && totals.cacheRead >= 0 ? totals.cacheRead : void 0;
+  const sessionCacheWrite = totals?.cacheWrite !== void 0 && Number.isSafeInteger(totals.cacheWrite) && totals.cacheWrite > 0 ? totals.cacheWrite : void 0;
+  const sessionCacheShare = sessionInput !== void 0 && sessionInput > 0 && sessionCacheRead !== void 0 && sessionCacheRead <= sessionInput ? formatCacheHitPercent(sessionCacheRead, sessionInput, 1) : null;
+  const sessionCache = sessionCacheShare === null ? void 0 : `${sessionCacheShare}%`;
+  const sessionCacheSummary = sessionCache && t("status.cacheSummary", { value: sessionCache });
+  const totalRows = [
+    ...sessionCache ? [["status.cacheHit", sessionCache]] : [],
+    ...tokenRows([
+      ["status.totalTokens", totals?.total],
+      ["status.input", totals?.input],
+      ["status.includedCacheRead", totals?.cacheRead],
+      ["status.cacheWrite", sessionCacheWrite],
+      ["status.output", totals?.output],
+      ["status.includedReasoning", totals?.reasoning]
+    ], t)
+  ];
   const activityReadings = isCompact ? [speed ?? counts] : [counts, speed ?? (!counts && status.turnMs !== void 0 ? formatDuration(status.turnMs, t) : void 0)];
   const cacheShare = status.cacheHit === void 0 || status.cacheRead === void 0 || status.input === void 0 ? null : formatCacheHitPercent(status.cacheRead, status.input, 1);
   const cache = cacheShare === null ? void 0 : `${cacheShare}%`;
   const cacheSummary = cache && t("status.cacheSummary", { value: cache });
   const hasUsage = [status.input, status.output, status.cacheRead, status.cacheWrite, status.reasoning].some((value) => value !== void 0);
   const tokenSummary = status.total !== void 0 ? t("status.tokens", { value: formatTokens(status.total, t) }) : status.output !== void 0 ? t("status.outputSummary", { value: formatTokens(status.output, t) }) : status.input !== void 0 ? t("status.inputSummary", { value: formatTokens(status.input, t) }) : t("status.usage");
-  const cumulativeSummary = totalRows.length && totals?.total !== void 0 && Number.isSafeInteger(totals.total) ? t("status.cumulativeSummary", { value: formatTokens(totals.total, t) }) : t("status.usage");
-  const usageReadings = hasUsage ? isCompact ? [cacheSummary ?? tokenSummary] : [tokenSummary, cacheSummary] : totalRows.length ? [cumulativeSummary] : [];
+  const cumulativeSummary = sessionTotal !== void 0 ? t("status.tokens", { value: formatTokens(sessionTotal, t) }) : t("status.usage");
+  const primaryTokenSummary = sessionTotal !== void 0 ? cumulativeSummary : tokenSummary;
+  const primaryCacheSummary = sessionTotal !== void 0 ? sessionCacheSummary ?? cacheSummary : cacheSummary;
+  const usageReadings = sessionTotal !== void 0 || hasUsage ? isCompact ? [primaryCacheSummary ?? primaryTokenSummary] : [primaryTokenSummary, primaryCacheSummary] : totalRows.length ? [cumulativeSummary] : [];
+  const usageTitleValue = sessionTotal !== void 0 ? exact(sessionTotal, t) : status.total !== void 0 ? exact(status.total, t) : void 0;
   const hasActivity = activityReadings.some(Boolean);
   const showUsage = usageReadings.some(Boolean);
   const showContext = status.context !== void 0 || Boolean(sessionId);
@@ -22471,11 +22485,11 @@ function SessionStatus({ sessionId, engine, profileId, engineReady, engineCapabi
       ] }),
       showUsage && /* @__PURE__ */ (0, import_jsx_runtime43.jsxs)("section", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime43.jsx)("h3", { children: t("status.usage") }),
-        hasUsage && /* @__PURE__ */ (0, import_jsx_runtime43.jsx)(UsageDetails, { status, cache, t }),
         totalRows.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime43.jsxs)(import_jsx_runtime43.Fragment, { children: [
           /* @__PURE__ */ (0, import_jsx_runtime43.jsx)("h4", { children: t("status.cumulativeUsage") }),
           /* @__PURE__ */ (0, import_jsx_runtime43.jsx)(StatDetails, { rows: totalRows, t })
-        ] })
+        ] }),
+        hasUsage && /* @__PURE__ */ (0, import_jsx_runtime43.jsx)(UsageDetails, { status, cache, t })
       ] }),
       showContext && /* @__PURE__ */ (0, import_jsx_runtime43.jsxs)("section", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime43.jsx)("h3", { children: t("status.context") }),
@@ -22507,15 +22521,15 @@ function SessionStatus({ sessionId, engine, profileId, engineReady, engineCapabi
           icon: /* @__PURE__ */ (0, import_jsx_runtime43.jsx)(import_dsh_client_ui_primitives22.IconDatabaseOutlineRegular, {}),
           readings: usageReadings,
           heading: t("status.usage"),
-          titleValue: status.total === void 0 ? void 0 : exact(status.total, t),
+          titleValue: usageTitleValue,
           t,
           ...select("usage"),
           children: usageDialog && /* @__PURE__ */ (0, import_jsx_runtime43.jsxs)(import_jsx_runtime43.Fragment, { children: [
-            hasUsage && /* @__PURE__ */ (0, import_jsx_runtime43.jsx)(UsageDetails, { status, cache, t }),
             totalRows.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime43.jsxs)(import_jsx_runtime43.Fragment, { children: [
               /* @__PURE__ */ (0, import_jsx_runtime43.jsx)("h3", { className: "dchat-stat-subheading", children: t("status.cumulativeUsage") }),
               /* @__PURE__ */ (0, import_jsx_runtime43.jsx)(StatDetails, { rows: totalRows, t })
-            ] })
+            ] }),
+            hasUsage && /* @__PURE__ */ (0, import_jsx_runtime43.jsx)(UsageDetails, { status, cache, t })
           ] })
         }
       ),
@@ -26649,8 +26663,9 @@ function describeTool(tool, t) {
   const preview2 = lines.find((line2) => !/^(?:cd\s|[A-Za-z_][A-Za-z0-9_]*=)/.test(line2)) || lines[0] || "";
   const detailedCommand = Boolean(command && (shell || lines.length > 1 || command.length > 88));
   const prefixedDetail = webSearch ? webSearch[1]?.trim() || void 0 : knownKind ? /^[A-Za-z_][A-Za-z0-9_-]*:\s+([\s\S]+)$/.exec(rawTitle)?.[1] : void 0;
-  const looseDetail = !prefixedDetail && !webSearch && (kind === "search" || kind === "fetch") && rawTitle ? /^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|read_url_content)$/i.test(rawTitle) ? void 0 : rawTitle.replace(/^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|read_url_content)\s+/i, "").trim() || void 0 : void 0;
-  const summary = detailedCommand ? preview2.slice(0, 84) + (preview2.length > 84 || lines.length > 1 ? "\u2026" : "") : command || prefixedDetail || looseDetail || (knownKind ? "" : rawTitle);
+  const looseDetail = !prefixedDetail && !webSearch && (kind === "search" || kind === "fetch") && rawTitle ? /^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|http[ _-]?fetch|read_url_content)$/i.test(rawTitle) ? void 0 : rawTitle.replace(/^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|http[ _-]?fetch|read_url_content)\s+/i, "").trim() || void 0 : void 0;
+  const readFallback = kind === "fetch" && tool.read?.label && !/^(?:fetch|web[ _-]?fetch|http[ _-]?fetch|read_url_content)$/i.test(tool.read.label.trim()) ? tool.read.label.trim() : void 0;
+  const summary = detailedCommand ? preview2.slice(0, 84) + (preview2.length > 84 || lines.length > 1 ? "\u2026" : "") : command || prefixedDetail || looseDetail || readFallback || (knownKind ? "" : rawTitle);
   return { execution, locations, Icon, title, command, detailedCommand, summary };
 }
 function FileLocation({ location, openFile, t }) {
@@ -26762,6 +26777,7 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
   const open = sharedDisclosure ? expandedTools?.has(toolCallId) ?? false : localOpen;
   const status = running ? tool.status : stopped && execution ? "activity.stopped" : failed ? "failed" : execution && tool.status === "completed" ? "completed" : void 0;
   const firstErrorLine = errorText ? errorText.split("\n", 1)[0].trim() : "";
+  const errorSummary = firstErrorLine ? summary && summary !== title && !firstErrorLine.includes(summary) ? `${summary} \xB7 ${firstErrorLine}` : firstErrorLine : "";
   const showLocations = locations.length > 0 && !(tool.kind === "execute" && summary);
   const slotContent = renderToolSlot?.(tool);
   const hasSlotContent = slotContent != null && slotContent !== false;
@@ -26782,7 +26798,7 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
           /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("span", { className: "dchat-flow-separator", "aria-hidden": "true", "data-shimmer-decoration": true, children: "\xB7" }),
           /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(FileLocation, { location: locations[0], openFile, t }),
           diffStat && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("span", { className: "dchat-flow-diff-stat", children: diffStat })
-        ] }) : firstErrorLine ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("span", { className: "dchat-flow-summary dchat-flow-error-summary", title: firstErrorLine, children: firstErrorLine }) : summary && summary !== title && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("span", { className: "dchat-flow-summary", title: summary, children: summary }),
+        ] }) : errorSummary ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("span", { className: "dchat-flow-summary dchat-flow-error-summary", title: errorSummary, children: errorSummary }) : summary && summary !== title && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("span", { className: "dchat-flow-summary", title: summary, children: summary }),
         showLocations && locations.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime50.jsxs)("small", { className: "dchat-flow-count", children: [
           "+",
           locations.length - 1

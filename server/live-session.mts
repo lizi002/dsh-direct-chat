@@ -48,6 +48,7 @@ export type LiveSession = SessionTerminals & {
   cancelling?: Promise<void> | null; forking?: boolean; queuePaused: boolean; steering?: Steering | null
   starting?: { item?: QueueItem; cancelled: boolean } | null; turn?: Turn | null; turnStartedAt?: number | null
   startedAt?: number | null; waitStartedAt?: number | null; waitMs?: number; turnHasUsage?: boolean
+  turnBaselineTokens?: Partial<Record<'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'reasoning' | 'total', number>>
   lastText: SessionMessage | null; lastMessageId?: string; afterActivity?: boolean; retryNotice?: EngineEvents['retry'] | null
   permissions: Map<string, EngineEvents['permission']>; elicitations: Map<string, Elicitation>; pendingTools?: Set<string>
   backgroundTools?: Set<string>

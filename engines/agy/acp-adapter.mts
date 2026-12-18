@@ -240,6 +240,11 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
       } else if (turn && ['agent_message_chunk', 'agent_thought_chunk', 'tool_call'].includes(update.sessionUpdate)) {
         turn.echo = undefined;
       }
+      if (update.sessionUpdate === 'usage_update' && turn) {
+        const meta = (update as { _meta?: { antigravity?: { turnUsage?: TurnReply['usage'] } } })._meta
+        const liveTurnUsage = meta?.antigravity?.turnUsage
+        if (liveTurnUsage) emitTurnUsage(liveTurnUsage)
+      }
       if (update.sessionUpdate === 'config_option_update') {
         if (!Array.isArray(update.configOptions)) return;
         options.replace(update.configOptions);
@@ -307,6 +312,25 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
       const message = typeof error.message === 'string' ? error.message : 'AGY ACP request failed';
       entry.reject(Object.assign(new Error(chatTool?.token ? message.replaceAll(chatTool.token, '[redacted]') : message), { rpcCode: error.code }));
     } else entry.resolve(result);
+  }
+
+  function normalizeAgyUsage(raw: TurnReply['usage']) {
+    const { inputTokens: uncachedInput, outputTokens, cachedReadTokens: cacheReadTokens,
+      cachedWriteTokens: cacheWriteTokens, thoughtTokens: reasoningTokens } = raw ?? {};
+    // AGY reports cached input separately and includes thoughts in outputTokens.
+    const inputTokens = totalInput(uncachedInput, cacheReadTokens ?? 0, cacheWriteTokens ?? 0);
+    const counts = Object.entries({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens })
+      .filter(([, count]) => metricCount(count));
+    return {
+      counts: counts.length ? Object.fromEntries(counts) : undefined,
+      footerUsage: turnUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens }),
+    };
+  }
+
+  function emitTurnUsage(raw: TurnReply['usage']) {
+    const normalized = normalizeAgyUsage(raw);
+    if (normalized.counts) emit('usage', normalized.counts);
+    return normalized.footerUsage;
   }
 
   function requireOpen() {
@@ -411,16 +435,7 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
       if (!options.currentModelAvailable(dshModel)) {
         throw Object.assign(new Error('Select an AGY model available to this account before sending a message'), { status: 409 });
       }
-      const emitSegmentUsage = (raw: TurnReply['usage']) => {
-        const { inputTokens: uncachedInput, outputTokens, cachedReadTokens: cacheReadTokens,
-          cachedWriteTokens: cacheWriteTokens, thoughtTokens: reasoningTokens } = raw ?? {};
-        // AGY reports cached input separately and includes thoughts in outputTokens.
-        const inputTokens = totalInput(uncachedInput, cacheReadTokens ?? 0, cacheWriteTokens ?? 0);
-        const counts = Object.entries({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens })
-          .filter(([, count]) => metricCount(count));
-        if (counts.length) emit('usage', Object.fromEntries(counts));
-        return turnUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens });
-      };
+      const emitSegmentUsage = (raw: TurnReply['usage']) => emitTurnUsage(raw);
       turn.sent = true;
       let activeRpc = request('session/prompt', { sessionId, prompt: content }, 0);
       let result: TurnReply;

@@ -5,7 +5,7 @@ import { startDriverSession } from "../../server/cli-driver-session.mjs";
 import { prepareCodexLaunch, codexDshProvider } from "../../server/cli-launch.mjs";
 import { CANCELLED } from "../../server/cli-turn-session.mjs";
 import { initializeCodex } from "../../server/cli-control.mjs";
-import { cliDefaultMode, effortChoice, MODELS, MODE } from "../../server/cli-options.mjs";
+import { cliDefaultMode, effortChoice, MODELS, MODE, SERVICE_TIER } from "../../server/cli-options.mjs";
 import { codexAgentEvents } from "../../server/cli-agent-events.mjs";
 import { codexStream } from "./stream.mjs";
 import { codexSideQuestion } from "./side-question.mjs";
@@ -59,13 +59,15 @@ function codexAdapter(wire, { cwd, resumeId, forkFrom, modelProvider, codexDsh, 
   let model;
   let activeProvider;
   let effort;
+  let serviceTier;
   const side = codexSideQuestion(wire, () => ({ threadId, cwd, model, modelProvider: activeProvider, effort, chatTool: chatToolEnabled }));
   let mode = cliDefaultMode;
   let defaultMode = mode;
   let previousTurnId;
   const openingTokenNotes = /* @__PURE__ */ new Map();
   const effortOptions = () => catalog.get(model)?.efforts ?? [];
-  const options = () => codexOptions(catalog, codexDsh?.model ?? model, effort, mode, codexDsh);
+  const tierOptions = () => catalog.get(model)?.serviceTiers ?? [];
+  const options = () => codexOptions(catalog, codexDsh?.model ?? model, effort, mode, codexDsh, serviceTier);
   const allowsCompact = () => !codexDsh || codexDsh.routeMode !== "converted";
   const publishCommands = () => publish({ sessionUpdate: "available_commands_update", availableCommands: codexCommandList(skills, goals, allowsCompact()) });
   async function refreshSkills() {
@@ -144,10 +146,11 @@ function codexAdapter(wire, { cwd, resumeId, forkFrom, modelProvider, codexDsh, 
       return;
     }
     if (method === "thread/settings/updated" && params.threadSettings) {
-      const { sandboxPolicy, collaborationMode, ...settings } = params.threadSettings;
+      const { sandboxPolicy, collaborationMode, serviceTier: updatedTier, ...settings } = params.threadSettings;
       if (sandboxPolicy) defaultMode = codexPermissionMode({ ...settings, sandbox: sandboxPolicy });
       if (collaborationMode?.mode === "plan") mode = codexPermissionMode({ collaborationMode });
       else if (collaborationMode?.mode === "default" || !mode.collaborationMode) mode = defaultMode;
+      if (updatedTier !== void 0) serviceTier = updatedTier || "default";
       publish({ sessionUpdate: "config_option_update", configOptions: options() });
       return;
     }
@@ -237,6 +240,7 @@ function codexAdapter(wire, { cwd, resumeId, forkFrom, modelProvider, codexDsh, 
         input,
         model,
         effort,
+        ...!codexDsh && tierOptions().length && serviceTier ? { serviceTier } : {},
         ...mode.collaborationMode === "plan" ? { collaborationMode: collaboration("plan") } : {}
       }, void 0, signal);
       const id = response?.turn?.id;
@@ -339,6 +343,11 @@ function codexAdapter(wire, { cwd, resumeId, forkFrom, modelProvider, codexDsh, 
           if (useCatalog) effort = defaultEffort;
           else catalog.get(model).efforts = [...effortOptions(), effortChoice(effort)];
         }
+        const defaultTier = catalog.get(model)?.defaultServiceTier ?? (tierOptions().length ? "default" : void 0);
+        serviceTier = thread.serviceTier ?? defaultTier;
+        if (serviceTier && tierOptions().length && !tierOptions().some((choice) => choice.value === serviceTier)) {
+          serviceTier = defaultTier;
+        }
       }
       goals = await readCodexGoals(wire, threadId);
       await refreshSkills();
@@ -351,6 +360,17 @@ function codexAdapter(wire, { cwd, resumeId, forkFrom, modelProvider, codexDsh, 
         if (codexDsh) publishCommands();
         if (!codexDsh && !effortOptions().some((choice) => choice.value === effort)) {
           effort = catalog.get(model).defaultEffort ?? effortOptions()[0]?.value;
+        }
+        if (!codexDsh) {
+          const tiers = tierOptions();
+          if (!tiers.length) serviceTier = void 0;
+          else if (!serviceTier || !tiers.some((choice) => choice.value === serviceTier)) {
+            serviceTier = catalog.get(model)?.defaultServiceTier ?? "default";
+          }
+        }
+      } else if (id === SERVICE_TIER) {
+        if (!codexDsh && tierOptions().some((choice) => choice.value === value)) {
+          serviceTier = value;
         }
       } else if (id === MODE) {
         if (value === mode.value) return;

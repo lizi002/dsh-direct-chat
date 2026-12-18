@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { createAcpEngine } from 'dsh-direct-chat/acp'
-import { createAcpToolNormalizer } from '../engines/acp/client.mjs'
+import { createAcpToolNormalizer, normalizeAcpTurnUsage } from '../engines/acp/client.mjs'
 import { createEngineRegistry } from 'dsh-direct-chat/registry'
 import type { EngineEvents } from 'dsh-direct-chat/engine-types'
 
@@ -593,6 +593,57 @@ test('createAcpToolNormalizer populates search/fetch titles, previews, and faile
   assert.equal(winPreview?.files[0]?.matches[0]?.lineNumber, 42)
 })
 
+test('createAcpToolNormalizer refreshes recency on updates so active early tool metadata is not evicted', () => {
+  const normalize = createAcpToolNormalizer()
+  normalize({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'early',
+    kind: 'execute',
+    title: 'Early command',
+    rawInput: { command: 'echo early' },
+  })
+  for (let index = 0; index < 127; index += 1) {
+    normalize({
+      sessionUpdate: 'tool_call',
+      toolCallId: `tool-${index}`,
+      kind: 'read',
+      title: `Read ${index}`,
+    })
+  }
+  // Re-touch the early tool so it becomes most recently used before the next insertions.
+  const refreshed = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'early',
+    status: 'in_progress',
+    rawInput: { command: 'echo early', extra: 'updated' },
+  })
+  assert.equal(refreshed.kind, 'execute')
+  assert.deepEqual(refreshed.execution, { command: 'echo early' })
+
+  normalize({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'overflow-1',
+    kind: 'read',
+    title: 'Overflow read 1',
+  })
+  normalize({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'overflow-2',
+    kind: 'read',
+    title: 'Overflow read 2',
+  })
+  // The refreshed early tool must still retain its metadata after the 129th insertion.
+  const afterOverflow = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'early',
+    status: 'completed',
+    rawOutput: { stdout: 'done', exitCode: 0 },
+  })
+  assert.equal(afterOverflow.title, 'Early command')
+  assert.equal(afterOverflow.kind, 'execute')
+  assert.deepEqual(afterOverflow.execution, { command: 'echo early', stdout: 'done', exitCode: 0 })
+})
+
 test('ACP session handles dynamic DSH vision capabilities, session/load resume fallback, and fork DSH forwarding', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-acp-review-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -736,4 +787,183 @@ rl.on('line', line => {
   } finally {
     await forked.close()
   }
+})
+
+test('normalizeAcpTurnUsage handles both separate and inclusive thought/cache token conventions accurately', () => {
+  // OpenCode-style: inputTokens is uncached, thoughtTokens is separate from outputTokens (and > outputTokens).
+  const openCodeStyle = normalizeAcpTurnUsage({
+    inputTokens: 5661,
+    cachedReadTokens: 92416,
+    outputTokens: 213,
+    thoughtTokens: 438,
+    totalTokens: 98728,
+  })
+  assert.deepEqual(openCodeStyle?.counts, {
+    inputTokens: 98077,
+    outputTokens: 651,
+    cacheReadTokens: 92416,
+    reasoningTokens: 438,
+  })
+  assert.deepEqual(openCodeStyle?.footerUsage, {
+    totalTokens: 98728,
+    uncachedInputTokens: 5661,
+    outputTokens: 651,
+    cacheReadTokens: 92416,
+    reasoningTokens: 438,
+  })
+
+  // Inclusive ACP spec: inputTokens already includes cachedReadTokens + cachedWriteTokens, outputTokens includes thoughtTokens.
+  const inclusiveStyle = normalizeAcpTurnUsage({
+    inputTokens: 15743,
+    cachedReadTokens: 12500,
+    cachedWriteTokens: 3042,
+    outputTokens: 8193,
+    thoughtTokens: 1000,
+    totalTokens: 23936,
+  })
+  assert.deepEqual(inclusiveStyle?.counts, {
+    inputTokens: 15743,
+    outputTokens: 8193,
+    cacheReadTokens: 12500,
+    cacheWriteTokens: 3042,
+    reasoningTokens: 1000,
+  })
+  assert.deepEqual(inclusiveStyle?.footerUsage, {
+    totalTokens: 23936,
+    uncachedInputTokens: 201,
+    outputTokens: 8193,
+    cacheReadTokens: 12500,
+    cacheWriteTokens: 3042,
+    reasoningTokens: 1000,
+  })
+})
+
+test('createAcpToolNormalizer extracts fetch resource content, spaced titles, and structured errors', () => {
+  const normalize = createAcpToolNormalizer()
+  const started = normalize({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'fetch-res-1',
+    kind: 'fetch',
+    title: 'Web Fetch',
+    status: 'in_progress',
+    rawInput: { url: 'https://example.test/spec' },
+  })
+  assert.equal(started.title, 'Fetch: https://example.test/spec')
+
+  const done = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'fetch-res-1',
+    status: 'completed',
+    content: [{ type: 'content', content: { type: 'resource', resource: { uri: 'https://example.test/spec', text: 'ACP Spec Body' } } }],
+  })
+  assert.equal((done.read as { label: string; lines: Array<{ text: string }> })?.label, 'https://example.test/spec')
+  assert.equal((done.read as { lines: Array<{ text: string }> })?.lines[0]?.text, 'ACP Spec Body')
+
+  const failed = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'fetch-err-1',
+    kind: 'fetch',
+    title: 'webfetch',
+    status: 'failed',
+    rawInput: { url: 'https://down.test' },
+    rawOutput: { error: { message: 'ECONNREFUSED' } },
+  })
+  assert.equal(failed.title, 'webfetch: https://down.test')
+  assert.equal(failed.error, 'ECONNREFUSED')
+})
+
+test('createAcpEngine skillsDir mounts selected skills, forwards session MCP servers, and cleans up', async t => {
+  const { existsSync, lstatSync } = await import('node:fs')
+  const { mkdir } = await import('node:fs/promises')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-acp-skills-test-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const skillDir = join(dir, 'src-skills', 'my-skill')
+  await mkdir(skillDir, { recursive: true })
+  await writeFile(join(skillDir, 'SKILL.md'), '# My Skill\n')
+
+  const script = join(dir, 'skills-acp.mjs')
+  await writeFile(script, `
+import readline from 'node:readline'
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n')
+let seenMcp = []
+rl.on('line', line => {
+  if (!line.trim()) return
+  const { id, method, params } = JSON.parse(line)
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } })
+  } else if (method === 'session/new') {
+    seenMcp = params.mcpServers || []
+    send({ id, result: { sessionId: 'skills-1' } })
+  } else if (method === 'session/prompt') {
+    send({
+      method: 'session/update',
+      params: {
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: JSON.stringify({
+            cfgDir: process.env.TEST_ACP_CONFIG_DIR ?? null,
+            leakedInternal: '__DSH_ACP_SESSION_MCP_TOKEN__' in process.env,
+            mcpNames: seenMcp.map(s => s.name),
+          }) },
+        },
+      },
+    })
+    send({ id, result: { stopReason: 'end_turn' } })
+  }
+})
+`)
+
+  const engine = createAcpEngine({
+    id: 'skills-acp',
+    label: 'Skills ACP',
+    command: process.execPath,
+    args: [script],
+    acpHistory: false,
+    skillsDir: { env: 'TEST_ACP_CONFIG_DIR', subdir: 'agent/skills' },
+  })
+  assert.equal(engine.capabilities?.cacheWriteOptional, true)
+  assert.equal(engine.capabilities?.sessionConfig, true)
+  assert.ok(engine.sessionConfigAdapter)
+
+  const prepared = await engine.sessionConfigAdapter.prepareLaunch({
+    cwd: dir,
+    configId: 'cfg-1',
+    skills: [{ name: 'my-skill', path: skillDir }],
+    mcpServers: {
+      localTool: { command: 'node', args: ['-v'] },
+      remoteHttp: { type: 'http', url: 'https://mcp.example/rpc', headers: { Authorization: 'Bearer x' } },
+    },
+    signal: t.signal,
+  })
+  const mountedRoot = prepared.env?.TEST_ACP_CONFIG_DIR
+  assert.ok(mountedRoot)
+  const linkedSkill = join(mountedRoot, 'agent', 'skills', 'my-skill')
+  assert.ok(lstatSync(linkedSkill).isSymbolicLink())
+
+  let replyText = ''
+  const session = await engine.start({
+    cwd: dir,
+    engine: 'skills-acp',
+    env: Object.fromEntries(Object.entries(prepared.env ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+    replayHistory: false,
+    signal: t.signal,
+    emit(event, payload) {
+      if (event === 'update' && payload.update.sessionUpdate === 'agent_message_chunk') {
+        replyText += payload.update.content.text
+      }
+    },
+  })
+  try {
+    await session.prompt('inspect', [])
+    const observed = JSON.parse(replyText) as { cfgDir: string; leakedInternal: boolean; mcpNames: string[] }
+    assert.equal(observed.cfgDir, mountedRoot)
+    assert.equal(observed.leakedInternal, false)
+    assert.deepEqual(observed.mcpNames, ['localTool', 'remoteHttp'])
+  } finally {
+    await session.close()
+    await prepared.cleanup?.()
+  }
+  assert.equal(existsSync(mountedRoot), false)
 })

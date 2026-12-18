@@ -6,7 +6,7 @@ import { prepareCodexLaunch, codexDshProvider } from '../../server/cli-launch.mj
 import type { approvalPrompt, elicitationPrompt, NativePromptId, CliPromptEmit } from '../../server/cli-prompts.mjs'
 import { CANCELLED, type CliTurn } from '../../server/cli-turn-session.mjs'
 import { initializeCodex } from '../../server/cli-control.mjs'
-import { cliDefaultMode, effortChoice, MODELS, MODE } from '../../server/cli-options.mjs'
+import { cliDefaultMode, effortChoice, MODELS, MODE, SERVICE_TIER } from '../../server/cli-options.mjs'
 import { codexAgentEvents } from '../../server/cli-agent-events.mjs'
 import { codexStream } from './stream.mjs'
 import { codexSideQuestion } from './side-question.mjs'
@@ -30,11 +30,11 @@ type Turn = Parameters<ReturnType<typeof codexResult>>[1] & Pick<CliTurn, 'start
 }
 type StreamParams = Parameters<ReturnType<typeof codexStream>['content']>[1]
 type Permission = Parameters<typeof codexPermissionMode>[0]
-type ThreadResponse = Permission & { thread?: { id: string; cwd?: string; ephemeral?: boolean }; model?: string; modelProvider?: string; reasoningEffort?: string }
+type ThreadResponse = Permission & { thread?: { id: string; cwd?: string; ephemeral?: boolean }; model?: string; modelProvider?: string; reasoningEffort?: string; serviceTier?: string | null }
 type Frame = { method: string; id?: NativePromptId; params?: StreamParams & {
   threadId: string; threadName: string | null; turnId?: string; turn?: { id: string; status?: string; error?: unknown }
   item?: NonNullable<StreamParams['item']> & { changes?: { path: string }[] }
-  requestId: NativePromptId; threadSettings?: Permission & { sandboxPolicy?: Permission['sandbox'] }
+  requestId: NativePromptId; threadSettings?: Permission & { sandboxPolicy?: Permission['sandbox']; serviceTier?: string | null }
   tokenUsage?: Parameters<ReturnType<typeof codexLiveUsage>['observe']>[0]; willRetry?: boolean; error?: unknown
 } }
 type Dsh = NonNullable<Parameters<typeof codexOptions>[4]> & {
@@ -78,6 +78,7 @@ export function codexAdapter(wire: Wire, { cwd, resumeId, forkFrom, modelProvide
   let model: string
   let activeProvider: string | undefined
   let effort: string | undefined
+  let serviceTier: string | undefined
   const side = codexSideQuestion(wire, () => ({ threadId, cwd, model, modelProvider: activeProvider, effort, chatTool: chatToolEnabled }))
   let mode: ReturnType<typeof codexPermissionMode> = cliDefaultMode
   let defaultMode = mode
@@ -85,7 +86,8 @@ export function codexAdapter(wire: Wire, { cwd, resumeId, forkFrom, modelProvide
   const openingTokenNotes = new Map<string, Frame>()
 
   const effortOptions = () => catalog.get(model)?.efforts ?? []
-  const options = () => codexOptions(catalog, codexDsh?.model ?? model, effort, mode, codexDsh)
+  const tierOptions = () => catalog.get(model)?.serviceTiers ?? []
+  const options = () => codexOptions(catalog, codexDsh?.model ?? model, effort, mode, codexDsh, serviceTier)
   const allowsCompact = () => !codexDsh || codexDsh.routeMode !== 'converted'
   const publishCommands = () => publish({ sessionUpdate: 'available_commands_update', availableCommands: codexCommandList(skills, goals, allowsCompact()) })
 
@@ -160,10 +162,11 @@ export function codexAdapter(wire: Wire, { cwd, resumeId, forkFrom, modelProvide
       return
     }
     if (method === 'thread/settings/updated' && params.threadSettings) {
-      const { sandboxPolicy, collaborationMode, ...settings } = params.threadSettings
+      const { sandboxPolicy, collaborationMode, serviceTier: updatedTier, ...settings } = params.threadSettings
       if (sandboxPolicy) defaultMode = codexPermissionMode({ ...settings, sandbox: sandboxPolicy })
       if (collaborationMode?.mode === 'plan') mode = codexPermissionMode({ collaborationMode })
       else if (collaborationMode?.mode === 'default' || !mode.collaborationMode) mode = defaultMode
+      if (updatedTier !== undefined) serviceTier = updatedTier || 'default'
       publish({ sessionUpdate: 'config_option_update', configOptions: options() })
       return
     }
@@ -256,6 +259,7 @@ export function codexAdapter(wire: Wire, { cwd, resumeId, forkFrom, modelProvide
     try {
       const response = await wire.request('turn/start', {
         threadId, input, model, effort,
+        ...(!codexDsh && tierOptions().length && serviceTier ? { serviceTier } : {}),
         ...(mode.collaborationMode === 'plan' ? { collaborationMode: collaboration('plan') } : {}),
       }, undefined, signal) as { turn?: { id?: string } }
       const id = response?.turn?.id
@@ -351,6 +355,11 @@ export function codexAdapter(wire: Wire, { cwd, resumeId, forkFrom, modelProvide
           if (useCatalog) effort = defaultEffort
           else catalog.get(model)!.efforts = [...effortOptions(), effortChoice(effort)]
         }
+        const defaultTier = catalog.get(model)?.defaultServiceTier ?? (tierOptions().length ? 'default' : undefined)
+        serviceTier = thread.serviceTier ?? defaultTier
+        if (serviceTier && tierOptions().length && !tierOptions().some(choice => choice.value === serviceTier)) {
+          serviceTier = defaultTier
+        }
       }
       goals = await readCodexGoals(wire, threadId)
       await refreshSkills()
@@ -363,6 +372,17 @@ export function codexAdapter(wire: Wire, { cwd, resumeId, forkFrom, modelProvide
         if (codexDsh) publishCommands()
         if (!codexDsh && !effortOptions().some(choice => choice.value === effort)) {
           effort = catalog.get(model)!.defaultEffort ?? effortOptions()[0]?.value
+        }
+        if (!codexDsh) {
+          const tiers = tierOptions()
+          if (!tiers.length) serviceTier = undefined
+          else if (!serviceTier || !tiers.some(choice => choice.value === serviceTier)) {
+            serviceTier = catalog.get(model)?.defaultServiceTier ?? 'default'
+          }
+        }
+      } else if (id === SERVICE_TIER) {
+        if (!codexDsh && tierOptions().some(choice => choice.value === value)) {
+          serviceTier = value
         }
       } else if (id === MODE) {
         if (value === mode.value) return

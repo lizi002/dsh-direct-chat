@@ -60,7 +60,7 @@ type LegacyModes = {
 type SessionReply = { sessionId?: string; configOptions?: RawOption[]; models?: LegacyModels; modes?: LegacyModes }
 type TurnReply = {
   stopReason?: string
-  usage?: Partial<Record<'inputTokens' | 'outputTokens' | 'cachedReadTokens' | 'cachedWriteTokens' | 'thoughtTokens', number>>
+  usage?: Partial<Record<'totalTokens' | 'inputTokens' | 'outputTokens' | 'cachedReadTokens' | 'cachedWriteTokens' | 'thoughtTokens', number>>
 }
 type Replies = {
   initialize: {
@@ -251,10 +251,26 @@ function extractAcpContentText(content: unknown): string | undefined {
   if (!Array.isArray(content)) return resultText(content)
   const parts: string[] = []
   for (const item of content) {
-    if (isRecord(item) && item.type === 'content' && isRecord(item.content) && item.content.type === 'text' && typeof item.content.text === 'string') {
-      parts.push(item.content.text)
-    } else if (isRecord(item) && item.type === 'text' && typeof item.text === 'string') {
+    if (!isRecord(item)) continue
+    if (item.type === 'content' && isRecord(item.content)) {
+      const inner = item.content
+      if (inner.type === 'text' && typeof inner.text === 'string') {
+        parts.push(inner.text)
+      } else if (inner.type === 'resource' && isRecord(inner.resource)) {
+        const resText = firstNonEmptyString(inner.resource.text, inner.resource.uri)
+        if (resText) parts.push(resText)
+      } else if (inner.type === 'resource_link') {
+        const linkText = firstNonEmptyString(inner.description, inner.title, inner.uri)
+        if (linkText) parts.push(linkText)
+      }
+    } else if (item.type === 'text' && typeof item.text === 'string') {
       parts.push(item.text)
+    } else if (item.type === 'resource' && isRecord(item.resource)) {
+      const resText = firstNonEmptyString(item.resource.text, item.resource.uri)
+      if (resText) parts.push(resText)
+    } else if (item.type === 'resource_link') {
+      const linkText = firstNonEmptyString(item.description, item.title, item.uri)
+      if (linkText) parts.push(linkText)
     }
   }
   const joined = parts.join('\n').trim()
@@ -265,7 +281,8 @@ function extractAcpToolOutput(rawOutput: unknown, content: unknown): string | un
   if (typeof rawOutput === 'string') return rawOutput
   if (isRecord(rawOutput)) {
     const metadata = isRecord(rawOutput.metadata) ? rawOutput.metadata : undefined
-    const direct = rawOutput.output ?? metadata?.output ?? rawOutput.content ?? rawOutput.text ?? rawOutput.summary
+    const direct = rawOutput.output ?? metadata?.output ?? rawOutput.content ?? rawOutput.text ?? rawOutput.body
+      ?? rawOutput.markdown ?? rawOutput.result ?? rawOutput.response ?? rawOutput.summary
     if (typeof direct === 'string') return direct
     const fromDirect = resultText(direct)
     if (fromDirect) return fromDirect
@@ -280,13 +297,70 @@ function extractAcpToolOutput(rawOutput: unknown, content: unknown): string | un
 
 function extractAcpToolError(rawUpdate: Record<string, unknown>, rawOutput: unknown, content: unknown): string | undefined {
   if (typeof rawUpdate.error === 'string' && rawUpdate.error.trim()) return rawUpdate.error.trim()
+  if (isRecord(rawUpdate.error)) {
+    const nested = firstNonEmptyString(rawUpdate.error.message, rawUpdate.error.detail)
+    if (nested) return nested
+  }
   if (isRecord(rawOutput)) {
     const metadata = isRecord(rawOutput.metadata) ? rawOutput.metadata : undefined
-    const err = firstNonEmptyString(rawOutput.error, rawOutput.message, rawOutput.stderr, metadata?.error, metadata?.message, rawOutput.output)
+    const nestedErr = isRecord(rawOutput.error) ? firstNonEmptyString(rawOutput.error.message, rawOutput.error.detail) : rawOutput.error
+    const metaErr = isRecord(metadata?.error) ? firstNonEmptyString(metadata.error.message, metadata.error.detail) : metadata?.error
+    const err = firstNonEmptyString(nestedErr, rawOutput.message, rawOutput.stderr, metaErr, metadata?.message, rawOutput.output)
     if (err) return err
   }
   if (typeof rawOutput === 'string' && rawOutput.trim()) return rawOutput.trim()
   return extractAcpContentText(content)
+}
+
+export function normalizeAcpTurnUsage(raw: TurnReply['usage']) {
+  if (!raw || typeof raw !== 'object') return undefined
+  const rawInput = metricCount(raw.inputTokens) ? raw.inputTokens : undefined
+  const rawOutput = metricCount(raw.outputTokens) ? raw.outputTokens : undefined
+  const cacheReadTokens = metricCount(raw.cachedReadTokens) ? raw.cachedReadTokens : undefined
+  const cacheWriteTokens = metricCount(raw.cachedWriteTokens) ? raw.cachedWriteTokens : undefined
+  const reasoningTokens = metricCount(raw.thoughtTokens) ? raw.thoughtTokens : undefined
+  const reportedTotal = metricCount(raw.totalTokens) ? raw.totalTokens : undefined
+  const cacheSum = (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)
+
+  let inputTokens: number | undefined
+  if (rawInput !== undefined) {
+    if (reportedTotal !== undefined && rawOutput !== undefined) {
+      const inclusiveMatches = rawInput >= cacheSum && (
+        reportedTotal === rawInput + rawOutput ||
+        (reasoningTokens !== undefined && reportedTotal === rawInput + rawOutput + reasoningTokens)
+      )
+      const exclusiveMatches = (
+        reportedTotal === rawInput + cacheSum + rawOutput ||
+        (reasoningTokens !== undefined && reportedTotal === rawInput + cacheSum + rawOutput + reasoningTokens)
+      )
+      if (inclusiveMatches && !exclusiveMatches) inputTokens = rawInput
+      else if (exclusiveMatches) inputTokens = rawInput + cacheSum
+      else inputTokens = rawInput >= cacheSum ? rawInput : rawInput + cacheSum
+    } else {
+      inputTokens = totalInput(rawInput, cacheReadTokens ?? 0, cacheWriteTokens ?? 0)
+    }
+  }
+
+  let outputTokens = rawOutput
+  if (rawOutput !== undefined && reasoningTokens !== undefined) {
+    if (reportedTotal !== undefined && inputTokens !== undefined && reportedTotal === inputTokens + rawOutput + reasoningTokens) {
+      outputTokens = rawOutput + reasoningTokens
+    } else if (reportedTotal !== undefined && inputTokens !== undefined && reportedTotal === inputTokens + rawOutput) {
+      outputTokens = rawOutput
+    } else if (reasoningTokens > rawOutput) {
+      outputTokens = rawOutput + reasoningTokens
+    }
+  }
+
+  const counts = Object.fromEntries(
+    Object.entries({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens })
+      .filter(([, count]) => metricCount(count)),
+  )
+  if (!Object.keys(counts).length) return undefined
+  return {
+    counts,
+    footerUsage: turnUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens }),
+  }
 }
 
 function extractAcpDiffs(content: unknown) {
@@ -386,7 +460,7 @@ export function createAcpToolNormalizer() {
     } else if (kind === 'fetch') {
       const url = firstNonEmptyString(rawInput?.url, rawInput?.Url, rawInput?.uri)
       if (url) {
-        if (!resolvedTitle) resolvedTitle = `Fetch: ${url}`
+        if (!resolvedTitle || /^(?:web[ _-]fetch|http[ _-]fetch)$/i.test(resolvedTitle)) resolvedTitle = `Fetch: ${url}`
         else if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(resolvedTitle) && !resolvedTitle.includes(':')) resolvedTitle = `${resolvedTitle}: ${url}`
       }
     }
@@ -447,6 +521,7 @@ export function createAcpToolNormalizer() {
     }
 
     if (toolCallId) {
+      toolMeta.delete(toolCallId)
       toolMeta.set(toolCallId, {
         kind,
         title: resolvedTitle,
@@ -833,16 +908,13 @@ export async function startAcpSession({
     turn = { sent: true, cancelled: false }
     try {
       const result = await request('session/prompt', { sessionId, prompt: content }, 0)
-      const {
-        inputTokens: uncachedInput, outputTokens, cachedReadTokens: cacheReadTokens,
-        cachedWriteTokens: cacheWriteTokens, thoughtTokens: reasoningTokens,
-      } = result?.usage ?? {}
-      const inputTokens = totalInput(uncachedInput, cacheReadTokens ?? 0, cacheWriteTokens ?? 0)
-      const counts = Object.entries({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens })
-        .filter(([, count]) => metricCount(count))
-      if (counts.length) emit('usage', Object.fromEntries(counts))
-      const footerUsage = turnUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens })
-      if (result?.stopReason === 'end_turn' && !turn.cancelled && footerUsage) emit('turn_usage', footerUsage)
+      const normalizedUsage = normalizeAcpTurnUsage(result?.usage)
+      if (normalizedUsage) {
+        emit('usage', normalizedUsage.counts)
+        if (result?.stopReason === 'end_turn' && !turn.cancelled && normalizedUsage.footerUsage) {
+          emit('turn_usage', normalizedUsage.footerUsage)
+        }
+      }
       return { stopReason: result?.stopReason ?? 'end_turn' }
     } finally {
       clearTimeout(turn.timer)

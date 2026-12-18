@@ -54,6 +54,7 @@ import { createImportReader, historyLocation, historyProfile, importRevision, na
 import { titlePrefix } from './server/preview-text.mjs'
 import { agyAccountPrecheck, isResumeAdapterIdValid, knownNativeLayout, planSessionResume, shouldForkAfterProviderLock, switchedHistoryMetadata } from './server/session-resume-policy.mjs'
 import { normalizeCwdKey } from './shared/workspace-path.mjs'
+import { terminalBufferBytes } from './shared/terminal-buffer.mjs'
 import { supportsNativeSync } from './shared/native-sync.mjs'
 import { createSessionEvents } from './server/session-events.mjs'
 import { inspectContinuation, openingHandoffPrompt } from './server/native-continuation.mjs'
@@ -623,11 +624,28 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
   function globalStatus() {
     return {petEnabled:petEnabled(),engines:engines.list().map(e => e.id),sessions:sessionStatusSnapshot(),nativeHandoffs:nativeHandoffSnapshot(),nativeChatRequests:chatSend.nativeRequests()}
   }
+  function removeStatusClient(client: ServerResponse) {
+    const timer = statusClients.get(client)
+    if (timer) clearInterval(timer)
+    statusClients.delete(client)
+  }
+  function writeStatusFrame(client: ServerResponse, frame: string) {
+    if (streamClosed(client)) {
+      removeStatusClient(client)
+      return
+    }
+    if (client.writableLength + Buffer.byteLength(frame) > terminalBufferBytes) {
+      removeStatusClient(client)
+      client.destroy()
+      return
+    }
+    client.write(frame)
+  }
   function broadcastGlobalStatus(extra?: object) {
     if (!statusClients.size) return
     const payload = { ...globalStatus(), ...extra }
     const frame = 'data: ' + JSON.stringify(payload) + '\n\n'
-    for (const client of statusClients.keys()) client.write(frame)
+    for (const client of [...statusClients.keys()]) writeStatusFrame(client, frame)
   }
   const { readProfiles, writeProfiles, engineProfiles, rememberDshOption } = createProfileStore(store, () => {
     accountUsage = newUsageCache()
@@ -2254,9 +2272,9 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' })
       res.write(': connected\n\n')
       res.write('data: ' + JSON.stringify(globalStatus()) + '\n\n')
-      const timer = setInterval(() => res.write('event: heartbeat\ndata: {}\n\n'), 20_000)
+      const timer = setInterval(() => writeStatusFrame(res, 'event: heartbeat\ndata: {}\n\n'), 20_000)
       statusClients.set(res, timer)
-      res.once('close', () => { clearInterval(timer); statusClients.delete(res) })
+      res.once('close', () => removeStatusClient(res))
       return
     }
     if (path === '/api/direct-chat/status/ack' && req.method === 'POST') {
@@ -2502,7 +2520,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       const existing=normalizeContext(session?.updates.findLast(item=>item.update?.sessionUpdate==='usage_update')?.update)
       const metrics=normalizeContext({used:record.metrics?.contextUsed,size:record.metrics?.contextSize,estimated:record.metrics?.contextEstimated})
       requirePresent(id,record)
-      const report=live ?? stored ?? existing ?? metrics
+      const report = (live?.estimated && existing?.used !== undefined ? existing : live) ?? stored ?? existing ?? metrics
       const dshProfileId = isDshProfile(record.engine, sessionProfileId(record)) ? sessionProfileId(record) : undefined
       const dshContextSize = dshProfileId
         ? (session?.adapter?.getDshContextWindow?.() ?? dshGateway.contextWindow(dshProfileId, record.dshModel))

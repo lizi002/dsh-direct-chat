@@ -80,18 +80,53 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
     }
     if (type === 'usage') {
       if (s.startedAt == null) return
+      const firstInTurn = !s.turnHasUsage
       s.turnHasUsage = true
       const metrics = s.record.metrics ??= {}
+      if (firstInTurn) {
+        delete metrics.inputTokens
+        delete metrics.outputTokens
+        delete metrics.cacheReadTokens
+        delete metrics.cacheWriteTokens
+        delete metrics.reasoningTokens
+        delete metrics.tps
+      }
       for (const key of ['inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens','reasoningTokens','contextUsed','contextSize'] as const) {
         const value = data[key]
         if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) metrics[key] = value
       }
       const totalsByKey = data.sessionTokens
       if (totalsByKey) {
-        const totals = Object.fromEntries(['input','output','cacheRead','reasoning','total']
+        const totals = Object.fromEntries(['input','output','cacheRead','cacheWrite','reasoning','total']
           .filter(key => Number.isSafeInteger(totalsByKey[key]) && totalsByKey[key] >= 0)
           .map(key => [key, totalsByKey[key]]))
         if (Object.keys(totals).length) metrics.sessionTokens = totals
+      } else if (metrics.inputTokens !== undefined || metrics.outputTokens !== undefined) {
+        const base = s.turnBaselineTokens ?? {}
+        const input = (base.input ?? 0) + (metrics.inputTokens ?? 0)
+        const output = (base.output ?? 0) + (metrics.outputTokens ?? 0)
+        const cacheRead = (base.cacheRead !== undefined || metrics.cacheReadTokens !== undefined)
+          ? (base.cacheRead ?? 0) + (metrics.cacheReadTokens ?? 0) : undefined
+        const cacheWrite = (base.cacheWrite !== undefined || metrics.cacheWriteTokens !== undefined)
+          ? (base.cacheWrite ?? 0) + (metrics.cacheWriteTokens ?? 0) : undefined
+        const reasoning = (base.reasoning !== undefined || metrics.reasoningTokens !== undefined)
+          ? (base.reasoning ?? 0) + (metrics.reasoningTokens ?? 0) : undefined
+        const total = input + output
+        if (Number.isSafeInteger(total) && total > 0) {
+          metrics.sessionTokens = {
+            input,
+            output,
+            total,
+            ...(cacheRead !== undefined ? { cacheRead } : {}),
+            ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+            ...(reasoning !== undefined ? { reasoning } : {}),
+          }
+        }
+      }
+      if (metrics.outputTokens !== undefined) {
+        const waitMs = (s.waitMs || 0) + (s.waitStartedAt != null ? Math.max(0, performance.now() - s.waitStartedAt) : 0)
+        const genMs = Math.max(1, performance.now() - s.startedAt - waitMs)
+        metrics.tps = Math.round(metrics.outputTokens / (genMs / 1000) * 10) / 10
       }
       broadcast(s,'metrics',metrics)
       return
@@ -101,11 +136,22 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
       const agents = s.record.nativeAgents ??= []
       const id = 'native:' + data.id
       const existing = agents.find(agent => agent.id === id)
-      const running = data.status === 'running' || data.status === 'in_progress'
-      const wasRunning = existing?.status === 'running' || existing?.status === 'in_progress'
+      const existingStatus = existing?.status
+      const name = typeof data.name === 'string' ? data.name : existing?.name ?? ''
+      const status = typeof data.status === 'string' ? data.status : existingStatus ?? ''
+      const running = status === 'running' || status === 'in_progress'
+      const wasRunning = existingStatus === 'running' || existingStatus === 'in_progress'
       const reported = data.startedAt && Number.isSafeInteger(data.startedAt) && data.startedAt > 0 ? data.startedAt : undefined
-      const startedAt = reported ?? (wasRunning ? existing.startedAt : Date.now())
-      const agent = existing ? Object.assign(existing,data,{id}) : {...data,id,kind:'native' as const}
+      const startedAt = reported ?? (wasRunning ? existing?.startedAt : Date.now())
+      const detail = typeof data.detail === 'string' ? data.detail : existing?.detail
+      const fields = {
+        id,
+        name,
+        status,
+        ...(detail !== undefined ? { detail } : {}),
+        ...(startedAt ? { startedAt } : {}),
+      }
+      const agent = existing ? Object.assign(existing, fields) : { ...fields, kind: 'native' as const }
       if (!existing) agents.push(agent)
       if (running && startedAt) agent.startedAt = startedAt
       else delete agent.startedAt
@@ -150,8 +196,19 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
       s.record.capabilities = [...(s.record.capabilities || []).filter(item => item.update.sessionUpdate !== u.sessionUpdate),data]
       s.updates = s.updates.filter(item => item.update.sessionUpdate !== u.sessionUpdate)
       s.updates.push(data)
-      if (u.sessionUpdate==='usage_update' && !s.busy && !s.importViewOnly && s.record.messages.length) {
-        scheduleSave(s)
+      if (u.sessionUpdate === 'usage_update') {
+        const used = typeof u.used === 'number' && Number.isSafeInteger(u.used) && u.used >= 0 ? u.used : undefined
+        const size = typeof u.size === 'number' && Number.isSafeInteger(u.size) && u.size > 0 ? u.size : undefined
+        if (used !== undefined || size !== undefined) {
+          const metrics = s.record.metrics ??= {}
+          if (used !== undefined) {
+            metrics.contextUsed = used
+            delete metrics.contextEstimated
+          }
+          if (size !== undefined) metrics.contextSize = size
+          broadcast(s, 'metrics', metrics)
+        }
+        if (!s.busy && !s.importViewOnly && s.record.messages.length) scheduleSave(s)
       }
     } else if (type === 'update' && u) {
       const isTool = u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update'

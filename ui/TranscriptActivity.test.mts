@@ -100,4 +100,24 @@ test('web search detail keeps the localized globe row and stays out of workspace
   assert.ok(typeof slotRow.type === 'function')
   const slotView: Element = slotRow.type(slotRow.props)
   assert.equal(slotView.props.expandable, true)
+
+  // Bare fetch title falls back to read.label, and failed fetch preserves URL alongside error.
+  const bareFetch = describeTool({ kind: 'fetch', title: 'webfetch', read: { label: 'https://example.test/page', lines: [], totalLines: 1 } }, t)
+  assert.equal(bareFetch.summary, 'https://example.test/page')
+  const failedFetch = { kind: 'fetch', title: 'Fetch: https://example.test/fail', status: 'failed', error: 'HTTP 403 Forbidden' }
+  const failedRoot = TranscriptActivity({
+    activity: { plan: [], tools: [failedFetch], steps: [{ kind: 'tool', tool: failedFetch }] },
+    t,
+    openFile() {},
+    markdown,
+  }) as unknown as Element
+  const [[failedRow]] = failedRoot.props.children as [Element[]]
+  assert.ok(typeof failedRow.type === 'function')
+  const failedView: Element = failedRow.type(failedRow.props)
+  const [failedSummary] = (failedView.props.collapsedContent as Element).props.children as Element[]
+  assert.deepEqual(failedSummary, jsx('span', {
+    className: 'dchat-flow-summary dchat-flow-error-summary',
+    title: 'https://example.test/fail · HTTP 403 Forbidden',
+    children: 'https://example.test/fail · HTTP 403 Forbidden',
+  }))
 })
