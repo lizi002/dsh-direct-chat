@@ -796,6 +796,13 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       s.bindingChange && (s.bindingChange.profileId ?? sessionProfileId(s.record)) === id),
     async signedIn(provider, profileId, defaultAuth) {
       closeIdleAdapters(provider.id, profileId)
+      for (const s of sessions.values()) {
+        if (s.record.engine !== provider.id || sessionProfileId(s.record) !== profileId || adapterInUse(s)) continue
+        if (s.openError || s.openErrorCode) {
+          s.openError = undefined
+          s.openErrorCode = undefined
+        }
+      }
       accountUsage = newUsageCache()
       await inspectEngineAdmin(provider, { remote: false })
       if (defaultAuth) replaceDefaultAgyAuth(defaultAuth)

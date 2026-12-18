@@ -65,7 +65,7 @@ const agyKinds = new Map(Object.entries({
   read_url_content: "fetch",
   browser_subagent: "fetch"
 }));
-const agySearchTools = /* @__PURE__ */ new Set(["search_web", "grep_search", "find_by_name", "list_dir", "list_directory"]);
+const agySearchTools = /* @__PURE__ */ new Set(["search_web", "grep_search", "find_by_name", "list_dir", "list_directory", "read_url_content"]);
 function firstText(...values) {
   for (const value of values) {
     if (typeof value === "string" && value.trim()) return value.trim();
@@ -103,9 +103,9 @@ function agySearchPreview(name, args, rawOutput, content) {
   if (!text) return void 0;
   const cleaned = text.replace(new RegExp(`^(?:${agyTimestamp})+`), "").trim();
   if (!cleaned) return void 0;
-  if (name === "search_web") {
+  if (name === "search_web" || name === "read_url_content") {
     const lines = cleaned.split(/\r?\n/);
-    const label = firstText(args?.query, args?.Query) ?? "Web search";
+    const label = name === "read_url_content" ? firstText(args?.Url, args?.url) ?? "Fetch" : firstText(args?.query, args?.Query) ?? "Web search";
     const read = toolRead({
       label,
       lines: lines.map((line, index) => ({ number: index + 1, text: line })),
@@ -142,6 +142,14 @@ function agySearchPreview(name, args, rawOutput, content) {
   }
   return void 0;
 }
+function agyToolError(status, rawOutput, content) {
+  if (status !== "failed") return void 0;
+  const raw = rawOutput;
+  const text = firstText(raw?.error, raw?.Error, raw?.message, raw?.Message, raw?.stderr, raw?.Stderr) ?? resultText(raw?.output ?? raw?.Output ?? raw) ?? resultText(Array.isArray(content) ? content.filter((item) => item?.type === "content").map((item) => item.content) : content);
+  if (!text) return void 0;
+  const cleaned = text.replace(new RegExp(`^(?:${agyTimestamp})+`), "").trim();
+  return cleaned || void 0;
+}
 function agyToolActivity(name, args, nativeKind, nativeLocations) {
   const namedKind = agyKinds.get(name);
   const kind = namedKind === "write" || !toolKinds.has(nativeKind ?? "") || nativeKind === "other" ? namedKind ?? "other" : nativeKind;
@@ -159,6 +167,7 @@ export {
   agyCommandResult,
   agySearchPreview,
   agyToolActivity,
+  agyToolError,
   agyToolTitle,
   agyTranscriptCommandResult
 };

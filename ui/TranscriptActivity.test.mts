@@ -44,4 +44,11 @@ test('web search detail keeps the localized globe row and stays out of workspace
   }
   const local = describeTool({ kind: 'search', title: 'Grep: fixture' }, t)
   assert.deepEqual([local.title, local.Icon, local.summary], ['activity.search', search, 'fixture'])
+
+  // Generic ACP search/fetch titles without colons still surface their query or URL detail.
+  assert.equal(describeTool({ kind: 'search', title: 'grep "createAcpEngine"' }, t).summary, '"createAcpEngine"')
+  assert.equal(describeTool({ kind: 'search', title: 'grep' }, t).summary, '')
+  assert.equal(describeTool({ kind: 'fetch', title: 'webfetch https://example.test/a' }, t).summary, 'https://example.test/a')
+  assert.equal(describeTool({ kind: 'fetch', title: 'https://example.test/b' }, t).summary, 'https://example.test/b')
+  assert.equal(describeTool({ kind: 'fetch', title: 'fetch' }, t).summary, '')
 })

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { createAcpEngine } from 'dsh-direct-chat/acp'
+import { createAcpToolNormalizer } from '../engines/acp/client.mjs'
 import { createEngineRegistry } from 'dsh-direct-chat/registry'
 import type { EngineEvents } from 'dsh-direct-chat/engine-types'
 
@@ -455,4 +456,69 @@ rl.on('line', line => {
   } finally {
     await withDsh.close()
   }
+})
+
+test('createAcpToolNormalizer populates search/fetch titles, previews, and failed tool errors across updates', () => {
+  const normalize = createAcpToolNormalizer()
+
+  // Search tool: initial tool_call has bare title + rawInput, later update has only rawOutput.
+  const searchStart = normalize({
+    sessionUpdate: 'tool_call',
+    toolCallId: 's-1',
+    kind: 'search',
+    title: 'grep',
+    status: 'in_progress',
+    rawInput: { pattern: 'createAcpEngine' },
+  })
+  assert.equal(searchStart.title, 'grep: createAcpEngine')
+
+  const searchDone = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 's-1',
+    status: 'completed',
+    rawOutput: { output: 'engines/acp/index.mts:12:export function createAcpEngine' },
+  })
+  assert.equal(searchDone.title, 'grep: createAcpEngine')
+  assert.equal(searchDone.kind, 'search')
+  const searchPreview = searchDone.search as { kind: string; files: Array<{ path: string }> }
+  assert.equal(searchPreview?.kind, 'matches')
+  assert.equal(searchPreview?.files[0]?.path, 'engines/acp/index.mts')
+
+  // Fetch tool: completed builds read preview; failed populates error text.
+  const fetchStart = normalize({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'f-1',
+    kind: 'fetch',
+    title: 'webfetch',
+    status: 'in_progress',
+    rawInput: { url: 'https://example.test/docs' },
+  })
+  assert.equal(fetchStart.title, 'webfetch: https://example.test/docs')
+
+  const fetchDone = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'f-1',
+    status: 'completed',
+    content: [{ type: 'content', content: { type: 'text', text: '# Docs\nHello world' } }],
+  })
+  const fetchRead = fetchDone.read as { label: string; lines: Array<{ text: string }> }
+  assert.equal(fetchRead?.label, 'https://example.test/docs')
+  assert.equal(fetchRead?.lines.length, 2)
+
+  normalize({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'f-2',
+    kind: 'fetch',
+    title: 'webfetch',
+    status: 'in_progress',
+    rawInput: { url: 'https://blocked.test' },
+  })
+  const fetchFailed = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'f-2',
+    status: 'failed',
+    rawOutput: { error: 'HTTP 403 Forbidden' },
+  })
+  assert.equal(fetchFailed.title, 'webfetch: https://blocked.test')
+  assert.equal(fetchFailed.error, 'HTTP 403 Forbidden')
 })

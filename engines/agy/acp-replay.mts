@@ -1,4 +1,4 @@
-import { agyCommandExecution, agyCommandResult, agySearchPreview, agyToolActivity, agyToolTitle } from '../../server/agy-tool-activity.mjs'
+import { agyCommandExecution, agyCommandResult, agySearchPreview, agyToolActivity, agyToolError, agyToolTitle } from '../../server/agy-tool-activity.mjs'
 import { appendExecutionText, completeExecution } from '../../server/command-execution.mjs'
 import { unwrapAgyUserText } from './user-text.mjs'
 import type { toolLocations } from '../../server/tool-preview.mjs'
@@ -21,6 +21,7 @@ export interface AgyUpdate extends Row, ToolFields {
   kind?: string
   locations?: ReturnType<typeof toolLocations>
   execution?: Execution
+  error?: string
   read?: NonNullable<ReturnType<typeof agySearchPreview>>['read']
   search?: NonNullable<ReturnType<typeof agySearchPreview>>['search']
 }
@@ -166,7 +167,8 @@ export function newAgyToolUpdates(onAgentChange: () => void) {
       }
     }
     const resolvedTitle = agyToolTitle(name, args, title)
-    const searchPreview = agySearchPreview(name, args, rawOutput, content)
+    const toolError = agyToolError(status, rawOutput, content)
+    const searchPreview = toolError ? undefined : agySearchPreview(name, args, rawOutput, content)
     const normalized: ToolUpdate = {
       sessionUpdate, toolCallId,
       ...(resolvedTitle !== undefined ? { title: resolvedTitle } : title !== undefined ? { title } : {}),
@@ -175,6 +177,7 @@ export function newAgyToolUpdates(onAgentChange: () => void) {
         ? { kind: isCommand ? 'execute' : metadata.kind } : {}),
       ...(metadata.locations ? { locations: metadata.locations } : {}),
       ...(execution ? { execution } : {}),
+      ...(toolError ? { error: toolError } : {}),
       ...(searchPreview?.read ? { read: searchPreview.read } : {}),
       ...(searchPreview?.search ? { search: searchPreview.search } : {}),
     }

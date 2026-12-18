@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 import { jsonFrame, jsonLines } from "../../server/json-lines.mjs";
 import { pluginVersion } from "../../server/plugin-version.mjs";
 import { metricCount, totalInput } from "../../server/persisted-metrics.mjs";
+import { toolRead, toolSearch } from "../../server/tool-preview.mjs";
+import { resultText } from "../../server/tool-result-text.mjs";
 import { spawnSessionCli } from "../common/cli-process.mjs";
 import { turnUsage } from "../common/turn-usage.mjs";
 const cancelledPermission = { outcome: { outcome: "cancelled" } };
@@ -138,32 +140,154 @@ function chunkText(content) {
   if (Array.isArray(content)) return content.map(chunkText).join("");
   return "";
 }
-function normalizeToolUpdate(rawUpdate) {
-  if (rawUpdate.sessionUpdate !== "tool_call" && rawUpdate.sessionUpdate !== "tool_call_update" || rawUpdate.execution) {
-    return rawUpdate;
+function firstNonEmptyString(...values) {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim();
   }
-  const rawInput = isRecord(rawUpdate.rawInput) ? rawUpdate.rawInput : void 0;
-  const rawOutput = isRecord(rawUpdate.rawOutput) ? rawUpdate.rawOutput : void 0;
-  const metadata = rawOutput && isRecord(rawOutput.metadata) ? rawOutput.metadata : void 0;
-  const command = typeof rawInput?.command === "string" && rawInput.command ? rawInput.command : void 0;
-  let output;
-  if (typeof rawOutput?.output === "string") {
-    output = rawOutput.output;
-  } else if (typeof metadata?.output === "string") {
-    output = metadata.output;
-  } else if (Array.isArray(rawUpdate.content)) {
-    const joined = rawUpdate.content.filter((item) => isRecord(item) && item.type === "content" && isRecord(item.content) && item.content.type === "text" && typeof item.content.text === "string").map((item) => item.content.text).join("");
-    if (joined) output = joined;
+  return void 0;
+}
+function extractAcpContentText(content) {
+  if (!Array.isArray(content)) return resultText(content);
+  const parts = [];
+  for (const item of content) {
+    if (isRecord(item) && item.type === "content" && isRecord(item.content) && item.content.type === "text" && typeof item.content.text === "string") {
+      parts.push(item.content.text);
+    } else if (isRecord(item) && item.type === "text" && typeof item.text === "string") {
+      parts.push(item.text);
+    }
   }
-  const rawExit = rawOutput?.exitCode ?? rawOutput?.exit ?? metadata?.exitCode ?? metadata?.exit;
-  const exitCode = typeof rawExit === "number" && Number.isSafeInteger(rawExit) ? rawExit : void 0;
-  if (rawUpdate.kind !== "execute" && !command && exitCode === void 0) return rawUpdate;
-  const execution = {
-    ...command ? { command } : {},
-    ...output !== void 0 ? { output } : {},
-    ...exitCode !== void 0 ? { exitCode } : {}
+  const joined = parts.join("\n").trim();
+  return joined || void 0;
+}
+function extractAcpToolOutput(rawOutput, content) {
+  if (typeof rawOutput === "string") return rawOutput;
+  if (isRecord(rawOutput)) {
+    const metadata = isRecord(rawOutput.metadata) ? rawOutput.metadata : void 0;
+    const direct = rawOutput.output ?? metadata?.output ?? rawOutput.content ?? rawOutput.text ?? rawOutput.summary;
+    if (typeof direct === "string") return direct;
+    const fromDirect = resultText(direct);
+    if (fromDirect) return fromDirect;
+  }
+  return extractAcpContentText(content) ?? resultText(rawOutput);
+}
+function extractAcpToolError(rawUpdate, rawOutput, content) {
+  if (typeof rawUpdate.error === "string" && rawUpdate.error.trim()) return rawUpdate.error.trim();
+  if (isRecord(rawOutput)) {
+    const metadata = isRecord(rawOutput.metadata) ? rawOutput.metadata : void 0;
+    const err = firstNonEmptyString(rawOutput.error, rawOutput.message, rawOutput.stderr, metadata?.error, metadata?.message, rawOutput.output);
+    if (err) return err;
+  }
+  if (typeof rawOutput === "string" && rawOutput.trim()) return rawOutput.trim();
+  return extractAcpContentText(content);
+}
+function buildSearchOrFetchPreview(kind, title, rawInput, text) {
+  const cleaned = text.trim();
+  if (!cleaned) return void 0;
+  if (kind === "fetch") {
+    const lines = cleaned.split(/\r?\n/);
+    const label = firstNonEmptyString(rawInput?.url, rawInput?.Url, rawInput?.uri, title) ?? "Fetch";
+    const read = toolRead({
+      label,
+      lines: lines.map((line, index) => ({ number: index + 1, text: line })),
+      totalLines: lines.length
+    }, true);
+    return read ? { read } : void 0;
+  }
+  if (kind === "search") {
+    const byFile = /* @__PURE__ */ new Map();
+    for (const rawLine of cleaned.split(/\r?\n/)) {
+      const match = /^([^:\s][^:]*):(\d+):(.*)$/.exec(rawLine);
+      if (!match) continue;
+      const [, filePath, lineNo, contentLine] = match;
+      const lineNumber = Number(lineNo);
+      if (!Number.isSafeInteger(lineNumber) || lineNumber < 1) continue;
+      const list = byFile.get(filePath) ?? [];
+      list.push({ lineNumber, line: contentLine });
+      byFile.set(filePath, list);
+    }
+    if (byFile.size) {
+      const search = toolSearch({
+        kind: "matches",
+        files: [...byFile.entries()].map(([path, matches]) => ({ path, matches }))
+      }, true);
+      if (search) return { search };
+    }
+    const rawLines = cleaned.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const isWeb = Boolean(title && /^(?:web[ _-]?search|search_web)\b/i.test(title));
+    if (!isWeb && rawLines.length && rawLines.every((line) => line.length <= 260 && !/\s{2,}/.test(line) && /[./\\]/.test(line) && !/^https?:\/\//i.test(line))) {
+      const search = toolSearch({ kind: "paths", paths: rawLines }, true);
+      if (search) return { search };
+    }
+    const lines = cleaned.split(/\r?\n/);
+    const label = firstNonEmptyString(rawInput?.query, rawInput?.Query, rawInput?.pattern, rawInput?.Pattern, rawInput?.search, title) ?? "Search";
+    const read = toolRead({
+      label,
+      lines: lines.map((line, index) => ({ number: index + 1, text: line })),
+      totalLines: lines.length
+    }, true);
+    return read ? { read } : void 0;
+  }
+}
+function createAcpToolNormalizer() {
+  const toolMeta = /* @__PURE__ */ new Map();
+  return function normalizeToolUpdate(rawUpdate) {
+    if (rawUpdate.sessionUpdate !== "tool_call" && rawUpdate.sessionUpdate !== "tool_call_update") {
+      return rawUpdate;
+    }
+    const toolCallId = typeof rawUpdate.toolCallId === "string" ? rawUpdate.toolCallId : void 0;
+    const known = toolCallId ? toolMeta.get(toolCallId) : void 0;
+    const rawInput = isRecord(rawUpdate.rawInput) ? rawUpdate.rawInput : known?.rawInput;
+    const rawOutput = rawUpdate.rawOutput;
+    const rawOutputObj = isRecord(rawOutput) ? rawOutput : void 0;
+    const metadata = rawOutputObj && isRecord(rawOutputObj.metadata) ? rawOutputObj.metadata : void 0;
+    const kind = typeof rawUpdate.kind === "string" && rawUpdate.kind ? rawUpdate.kind : known?.kind;
+    const rawTitle = typeof rawUpdate.title === "string" && rawUpdate.title.trim() ? rawUpdate.title.trim() : known?.title;
+    let resolvedTitle = rawTitle;
+    if (kind === "search") {
+      const query = firstNonEmptyString(rawInput?.query, rawInput?.Query, rawInput?.pattern, rawInput?.Pattern, rawInput?.search, rawInput?.q, rawInput?.glob);
+      if (query) {
+        if (!resolvedTitle) resolvedTitle = `Search: ${query}`;
+        else if (/^(?:web[ _-]?search|search_web)$/i.test(resolvedTitle)) resolvedTitle = `Web search: ${query}`;
+        else if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(resolvedTitle) && !resolvedTitle.includes(":")) resolvedTitle = `${resolvedTitle}: ${query}`;
+      }
+    } else if (kind === "fetch") {
+      const url = firstNonEmptyString(rawInput?.url, rawInput?.Url, rawInput?.uri);
+      if (url) {
+        if (!resolvedTitle) resolvedTitle = `Fetch: ${url}`;
+        else if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(resolvedTitle) && !resolvedTitle.includes(":")) resolvedTitle = `${resolvedTitle}: ${url}`;
+      }
+    }
+    if (toolCallId) {
+      toolMeta.set(toolCallId, { kind, title: resolvedTitle, rawInput });
+      if (toolMeta.size > 128) {
+        const oldest = toolMeta.keys().next();
+        if (!oldest.done) toolMeta.delete(oldest.value);
+      }
+    }
+    const extra = {};
+    if (resolvedTitle && resolvedTitle !== rawUpdate.title) extra.title = resolvedTitle;
+    if (kind && !rawUpdate.kind) extra.kind = kind;
+    const command = typeof rawInput?.command === "string" && rawInput.command ? rawInput.command : void 0;
+    const output = extractAcpToolOutput(rawOutput, rawUpdate.content);
+    const rawExit = rawOutputObj?.exitCode ?? rawOutputObj?.exit ?? metadata?.exitCode ?? metadata?.exit;
+    const exitCode = typeof rawExit === "number" && Number.isSafeInteger(rawExit) ? rawExit : void 0;
+    if (!rawUpdate.execution && (kind === "execute" || command || exitCode !== void 0)) {
+      const execution = {
+        ...command ? { command } : {},
+        ...output !== void 0 ? { output } : {},
+        ...exitCode !== void 0 ? { exitCode } : {}
+      };
+      if (Object.keys(execution).length) extra.execution = execution;
+    } else if (rawUpdate.status === "failed" && typeof rawUpdate.error !== "string") {
+      const errText = extractAcpToolError(rawUpdate, rawOutput, rawUpdate.content);
+      if (errText) extra.error = errText;
+    } else if (rawUpdate.status !== "failed" && !rawUpdate.read && !rawUpdate.search && output && (kind === "search" || kind === "fetch")) {
+      const preview = buildSearchOrFetchPreview(kind, resolvedTitle, rawInput, output);
+      if (preview?.read) extra.read = preview.read;
+      if (preview?.search) extra.search = preview.search;
+    }
+    return Object.keys(extra).length ? { ...rawUpdate, ...extra } : rawUpdate;
   };
-  return Object.keys(execution).length ? { ...rawUpdate, execution } : rawUpdate;
 }
 function createReplayAccumulator() {
   const messages = [];
@@ -215,6 +339,7 @@ async function startAcpSession({
   }, failTransport);
   const pending = /* @__PURE__ */ new Map();
   const permissions = /* @__PURE__ */ new Map();
+  const normalizeToolUpdate = createAcpToolNormalizer();
   let requestId = 0;
   let sessionId;
   let acpOptions = [];
@@ -546,6 +671,7 @@ async function startAcpSession({
   }
 }
 export {
+  createAcpToolNormalizer,
   createReplayAccumulator,
   startAcpSession
 };

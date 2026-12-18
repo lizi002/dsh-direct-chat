@@ -26649,8 +26649,9 @@ function describeTool(tool, t) {
   const lines = script.split("\n").map((line2) => line2.trim()).filter(Boolean);
   const preview2 = lines.find((line2) => !/^(?:cd\s|[A-Za-z_][A-Za-z0-9_]*=)/.test(line2)) || lines[0] || "";
   const detailedCommand = Boolean(command && (shell || lines.length > 1 || command.length > 88));
-  const prefixedDetail = webSearch ? webSearch[1] : knownKind ? /^[A-Za-z_][A-Za-z0-9_]*:\s+(.+)$/.exec(rawTitle)?.[1] : void 0;
-  const summary = detailedCommand ? preview2.slice(0, 84) + (preview2.length > 84 || lines.length > 1 ? "\u2026" : "") : command || prefixedDetail || (knownKind ? "" : rawTitle);
+  const prefixedDetail = webSearch ? webSearch[1] : knownKind ? /^[A-Za-z_][A-Za-z0-9_-]*:\s+(.+)$/.exec(rawTitle)?.[1] : void 0;
+  const looseDetail = !prefixedDetail && !webSearch && (kind === "search" || kind === "fetch") && rawTitle ? /^(?:grep|glob|find|search|web[ _-]?search|fetch|web[ _-]?fetch|read_url_content)$/i.test(rawTitle) ? void 0 : rawTitle.replace(/^(?:grep|glob|find|search|web[ _-]?search|fetch|web[ _-]?fetch)\s+/i, "").trim() || void 0 : void 0;
+  const summary = detailedCommand ? preview2.slice(0, 84) + (preview2.length > 84 || lines.length > 1 ? "\u2026" : "") : command || prefixedDetail || looseDetail || (knownKind ? "" : rawTitle);
   return { execution, locations, Icon, title, command, detailedCommand, summary };
 }
 function FileLocation({ location, openFile, t }) {
@@ -27318,8 +27319,11 @@ function NativeConflictBanner({ id, active = true, busy, readOnly = false, refre
     )
   ] });
 }
+var PREVIEW_INITIAL_LIMIT = 60;
+var PREVIEW_PAGE_STEP = 100;
 function NativeHistoryPreview({ id, busy, canAdopt = true, close, onAdopted, t }) {
   const [messages, setMessages] = (0, import_react52.useState)(null);
+  const [visibleCount, setVisibleCount] = (0, import_react52.useState)(PREVIEW_INITIAL_LIMIT);
   const [failed, setFailed] = (0, import_react52.useState)(false);
   const [adopting, setAdopting] = (0, import_react52.useState)(false);
   const [adoptError, setAdoptError] = (0, import_react52.useState)("");
@@ -27387,7 +27391,18 @@ function NativeHistoryPreview({ id, busy, canAdopt = true, close, onAdopted, t }
       ] }),
       children: [
         adoptError && /* @__PURE__ */ (0, import_jsx_runtime52.jsx)("p", { className: "dchat-error", role: "alert", children: adoptError }),
-        failed ? /* @__PURE__ */ (0, import_jsx_runtime52.jsx)("p", { className: "dchat-error", role: "alert", children: t("nativeSync.previewFailed") }) : messages === null ? /* @__PURE__ */ (0, import_jsx_runtime52.jsx)("p", { className: "dchat-status", role: "status", children: t("nativeSync.previewLoading") }) : !messages.length ? /* @__PURE__ */ (0, import_jsx_runtime52.jsx)("p", { className: "dchat-status", role: "status", children: t("nativeSync.previewEmpty") }) : /* @__PURE__ */ (0, import_jsx_runtime52.jsx)("div", { className: "dchat-native-preview-transcript", tabIndex: 0, "aria-label": t("transcript"), children: messages.map((message, index2) => /* @__PURE__ */ (0, import_jsx_runtime52.jsx)(NativePreviewMessage, { message, t }, index2)) })
+        failed ? /* @__PURE__ */ (0, import_jsx_runtime52.jsx)("p", { className: "dchat-error", role: "alert", children: t("nativeSync.previewFailed") }) : messages === null ? /* @__PURE__ */ (0, import_jsx_runtime52.jsx)("p", { className: "dchat-status", role: "status", children: t("nativeSync.previewLoading") }) : !messages.length ? /* @__PURE__ */ (0, import_jsx_runtime52.jsx)("p", { className: "dchat-status", role: "status", children: t("nativeSync.previewEmpty") }) : /* @__PURE__ */ (0, import_jsx_runtime52.jsxs)("div", { className: "dchat-native-preview-transcript", tabIndex: 0, "aria-label": t("transcript"), children: [
+          messages.length > visibleCount && /* @__PURE__ */ (0, import_jsx_runtime52.jsx)(
+            import_dsh_client_ui_primitives28.Button,
+            {
+              variant: "outline",
+              size: "sm",
+              onClick: () => setVisibleCount((count) => count + PREVIEW_PAGE_STEP),
+              children: t("nativeSync.previewLoadEarlier", { count: messages.length - visibleCount })
+            }
+          ),
+          messages.slice(-visibleCount).map((message, index2) => /* @__PURE__ */ (0, import_jsx_runtime52.jsx)(NativePreviewMessage, { message, t }, messages.length - Math.min(messages.length, visibleCount) + index2))
+        ] })
       ]
     }
   );
@@ -38714,6 +38729,7 @@ var en3 = {
   "nativeSync.previewLoading": "Loading CLI history\u2026",
   "nativeSync.previewFailed": "Could not load the CLI branch.",
   "nativeSync.previewEmpty": "The CLI branch has no messages to display.",
+  "nativeSync.previewLoadEarlier": "Show earlier messages ({count} more)",
   "nativeSync.adopt": "Adopt CLI history",
   "nativeSync.adopting": "Adopting CLI history\u2026",
   "nativeSync.adoptBusy": "Wait for current work to finish before adopting CLI history.",
@@ -39356,6 +39372,7 @@ var zh3 = {
   "nativeSync.previewLoading": "\u6B63\u5728\u52A0\u8F7D CLI \u8BB0\u5F55\u2026",
   "nativeSync.previewFailed": "\u65E0\u6CD5\u52A0\u8F7D CLI \u5206\u652F\u3002",
   "nativeSync.previewEmpty": "CLI \u5206\u652F\u6CA1\u6709\u53EF\u663E\u793A\u7684\u6D88\u606F\u3002",
+  "nativeSync.previewLoadEarlier": "\u663E\u793A\u66F4\u65E9\u6D88\u606F\uFF08\u5269\u4F59 {count} \u6761\uFF09",
   "nativeSync.adopt": "\u4EE5\u672C\u673A CLI \u5386\u53F2\u4E3A\u51C6\u540C\u6B65",
   "nativeSync.adopting": "\u6B63\u5728\u91C7\u7528 CLI \u5386\u53F2\u2026",
   "nativeSync.adoptBusy": "\u8BF7\u7B49\u5F85\u5F53\u524D\u4EFB\u52A1\u7ED3\u675F\u540E\u518D\u91C7\u7528 CLI \u5386\u53F2\u3002",

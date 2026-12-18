@@ -820,6 +820,13 @@ function apply(ctx, config = {}) {
     agyAccountChanging: (id) => agySigningOut.has(id) || [...sessions.values()].some((s) => s.record.engine === "agy" && s.bindingChange && (s.bindingChange.profileId ?? sessionProfileId(s.record)) === id),
     async signedIn(provider, profileId, defaultAuth) {
       closeIdleAdapters(provider.id, profileId);
+      for (const s of sessions.values()) {
+        if (s.record.engine !== provider.id || sessionProfileId(s.record) !== profileId || adapterInUse(s)) continue;
+        if (s.openError || s.openErrorCode) {
+          s.openError = void 0;
+          s.openErrorCode = void 0;
+        }
+      }
       accountUsage = newUsageCache();
       await inspectEngineAdmin(provider, { remote: false });
       if (defaultAuth) replaceDefaultAgyAuth(defaultAuth);

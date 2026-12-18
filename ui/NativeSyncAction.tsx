@@ -89,10 +89,14 @@ export function NativeConflictBanner({ id, active = true, busy, readOnly = false
   </>
 }
 
+const PREVIEW_INITIAL_LIMIT = 60
+const PREVIEW_PAGE_STEP = 100
+
 function NativeHistoryPreview({ id, busy, canAdopt = true, close, onAdopted, t }: Pick<SyncProps, 'id' | 't'> & {
   busy: boolean; canAdopt?: boolean; close(): void; onAdopted(): void
 }) {
   const [messages, setMessages] = useState<readonly Preview[] | null>(null)
+  const [visibleCount, setVisibleCount] = useState(PREVIEW_INITIAL_LIMIT)
   const [failed, setFailed] = useState(false)
   const [adopting, setAdopting] = useState(false)
   const [adoptError, setAdoptError] = useState('')
@@ -148,7 +152,13 @@ function NativeHistoryPreview({ id, busy, canAdopt = true, close, onAdopted, t }
       : messages === null ? <p className="dchat-status" role="status">{t('nativeSync.previewLoading')}</p>
       : !messages.length ? <p className="dchat-status" role="status">{t('nativeSync.previewEmpty')}</p>
       : <div className="dchat-native-preview-transcript" tabIndex={0} aria-label={t('transcript')}>
-        {messages.map((message, index) => <NativePreviewMessage key={index} message={message} t={t} />)}
+        {messages.length > visibleCount && <Button variant="outline" size="sm"
+          onClick={() => setVisibleCount(count => count + PREVIEW_PAGE_STEP)}>
+          {t('nativeSync.previewLoadEarlier', { count: messages.length - visibleCount })}
+        </Button>}
+        {messages.slice(-visibleCount).map((message, index) => (
+          <NativePreviewMessage key={messages.length - Math.min(messages.length, visibleCount) + index} message={message} t={t} />
+        ))}
       </div>}
   </Modal>
 }

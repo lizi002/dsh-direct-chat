@@ -107,10 +107,15 @@ export function describeTool(tool: Tool, t: Translate) {
   const lines = script.split('\n').map(line => line.trim()).filter(Boolean)
   const preview = lines.find(line => !/^(?:cd\s|[A-Za-z_][A-Za-z0-9_]*=)/.test(line)) || lines[0] || ''
   const detailedCommand = Boolean(command && (shell || lines.length > 1 || command.length > 88))
-  const prefixedDetail = webSearch ? webSearch[1] : knownKind ? /^[A-Za-z_][A-Za-z0-9_]*:\s+(.+)$/.exec(rawTitle)?.[1] : undefined
+  const prefixedDetail = webSearch ? webSearch[1] : knownKind ? /^[A-Za-z_][A-Za-z0-9_-]*:\s+(.+)$/.exec(rawTitle)?.[1] : undefined
+  const looseDetail = !prefixedDetail && !webSearch && (kind === 'search' || kind === 'fetch') && rawTitle
+    ? (/^(?:grep|glob|find|search|web[ _-]?search|fetch|web[ _-]?fetch|read_url_content)$/i.test(rawTitle)
+      ? undefined
+      : rawTitle.replace(/^(?:grep|glob|find|search|web[ _-]?search|fetch|web[ _-]?fetch)\s+/i, '').trim() || undefined)
+    : undefined
   const summary = detailedCommand
     ? preview.slice(0, 84) + (preview.length > 84 || lines.length > 1 ? '…' : '')
-    : command || prefixedDetail || (knownKind ? '' : rawTitle)
+    : command || prefixedDetail || looseDetail || (knownKind ? '' : rawTitle)
   return { execution, locations, Icon, title, command, detailedCommand, summary }
 }
 

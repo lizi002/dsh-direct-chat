@@ -47,6 +47,43 @@ test('AGY search tools populate query summaries, SearchDirectory locations, and 
   assert.equal(finished.title, 'Web search: Direct Chat ACP')
   assert.equal(finished.read?.label, 'Direct Chat ACP')
   assert.equal(finished.read?.lines.length, 2)
+
+  // Fetch tool: completed populates read preview, failed populates error text.
+  const fetchStart = normalize({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'fetch-1',
+    toolName: 'read_url_content',
+    title: 'read_url_content',
+    status: 'in_progress',
+    rawInput: { Url: 'https://example.test/page' },
+  })
+  assert.equal(fetchStart.kind, 'fetch')
+  assert.equal(fetchStart.title, 'read_url_content: https://example.test/page')
+
+  const fetchDone = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'fetch-1',
+    status: 'completed',
+    rawOutput: { output: 'Line 1\nLine 2' },
+  })
+  assert.equal(fetchDone.read?.label, 'https://example.test/page')
+  assert.equal(fetchDone.read?.lines.length, 2)
+
+  normalize({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'fetch-2',
+    toolName: 'read_url_content',
+    status: 'in_progress',
+    rawInput: { Url: 'https://fail.test' },
+  })
+  const fetchFailed = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'fetch-2',
+    status: 'failed',
+    rawOutput: { error: '404 Not Found' },
+  })
+  assert.equal(fetchFailed.error, '404 Not Found')
+  assert.equal(fetchFailed.read, undefined)
 })
 
 test('matchesPromptEcho matches a steered USER_REQUEST inside concatenated AGY user chunks', () => {

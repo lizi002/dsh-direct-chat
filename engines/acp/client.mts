@@ -2,6 +2,8 @@ import { resolve } from 'node:path'
 import { jsonFrame, jsonLines } from '../../server/json-lines.mjs'
 import { pluginVersion } from '../../server/plugin-version.mjs'
 import { metricCount, totalInput } from '../../server/persisted-metrics.mjs'
+import { toolRead, toolSearch } from '../../server/tool-preview.mjs'
+import { resultText } from '../../server/tool-result-text.mjs'
 import { spawnSessionCli } from '../common/cli-process.mjs'
 import { turnUsage } from '../common/turn-usage.mjs'
 import type { DshConnection, EngineEmit, EngineEvents, EngineMedia, EngineOption, EngineSession, EngineUpdate } from '../types.mjs'
@@ -236,35 +238,166 @@ function chunkText(content: unknown): string {
   return ''
 }
 
-function normalizeToolUpdate(rawUpdate: Record<string, unknown>): Record<string, unknown> {
-  if ((rawUpdate.sessionUpdate !== 'tool_call' && rawUpdate.sessionUpdate !== 'tool_call_update') || rawUpdate.execution) {
-    return rawUpdate
+function firstNonEmptyString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
   }
-  const rawInput = isRecord(rawUpdate.rawInput) ? rawUpdate.rawInput : undefined
-  const rawOutput = isRecord(rawUpdate.rawOutput) ? rawUpdate.rawOutput : undefined
-  const metadata = rawOutput && isRecord(rawOutput.metadata) ? rawOutput.metadata : undefined
-  const command = typeof rawInput?.command === 'string' && rawInput.command ? rawInput.command : undefined
-  let output: string | undefined
-  if (typeof rawOutput?.output === 'string') {
-    output = rawOutput.output
-  } else if (typeof metadata?.output === 'string') {
-    output = metadata.output
-  } else if (Array.isArray(rawUpdate.content)) {
-    const joined = rawUpdate.content
-      .filter((item): item is Record<string, unknown> => isRecord(item) && item.type === 'content' && isRecord(item.content) && item.content.type === 'text' && typeof item.content.text === 'string')
-      .map(item => (item.content as { text: string }).text)
-      .join('')
-    if (joined) output = joined
+  return undefined
+}
+
+function extractAcpContentText(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return resultText(content)
+  const parts: string[] = []
+  for (const item of content) {
+    if (isRecord(item) && item.type === 'content' && isRecord(item.content) && item.content.type === 'text' && typeof item.content.text === 'string') {
+      parts.push(item.content.text)
+    } else if (isRecord(item) && item.type === 'text' && typeof item.text === 'string') {
+      parts.push(item.text)
+    }
   }
-  const rawExit = rawOutput?.exitCode ?? rawOutput?.exit ?? metadata?.exitCode ?? metadata?.exit
-  const exitCode = typeof rawExit === 'number' && Number.isSafeInteger(rawExit) ? rawExit : undefined
-  if (rawUpdate.kind !== 'execute' && !command && exitCode === undefined) return rawUpdate
-  const execution: Record<string, unknown> = {
-    ...(command ? { command } : {}),
-    ...(output !== undefined ? { output } : {}),
-    ...(exitCode !== undefined ? { exitCode } : {}),
+  const joined = parts.join('\n').trim()
+  return joined || undefined
+}
+
+function extractAcpToolOutput(rawOutput: unknown, content: unknown): string | undefined {
+  if (typeof rawOutput === 'string') return rawOutput
+  if (isRecord(rawOutput)) {
+    const metadata = isRecord(rawOutput.metadata) ? rawOutput.metadata : undefined
+    const direct = rawOutput.output ?? metadata?.output ?? rawOutput.content ?? rawOutput.text ?? rawOutput.summary
+    if (typeof direct === 'string') return direct
+    const fromDirect = resultText(direct)
+    if (fromDirect) return fromDirect
   }
-  return Object.keys(execution).length ? { ...rawUpdate, execution } : rawUpdate
+  return extractAcpContentText(content) ?? resultText(rawOutput)
+}
+
+function extractAcpToolError(rawUpdate: Record<string, unknown>, rawOutput: unknown, content: unknown): string | undefined {
+  if (typeof rawUpdate.error === 'string' && rawUpdate.error.trim()) return rawUpdate.error.trim()
+  if (isRecord(rawOutput)) {
+    const metadata = isRecord(rawOutput.metadata) ? rawOutput.metadata : undefined
+    const err = firstNonEmptyString(rawOutput.error, rawOutput.message, rawOutput.stderr, metadata?.error, metadata?.message, rawOutput.output)
+    if (err) return err
+  }
+  if (typeof rawOutput === 'string' && rawOutput.trim()) return rawOutput.trim()
+  return extractAcpContentText(content)
+}
+
+function buildSearchOrFetchPreview(kind: string, title: string | undefined, rawInput: Record<string, unknown> | undefined, text: string) {
+  const cleaned = text.trim()
+  if (!cleaned) return undefined
+  if (kind === 'fetch') {
+    const lines = cleaned.split(/\r?\n/)
+    const label = firstNonEmptyString(rawInput?.url, rawInput?.Url, rawInput?.uri, title) ?? 'Fetch'
+    const read = toolRead({
+      label,
+      lines: lines.map((line, index) => ({ number: index + 1, text: line })),
+      totalLines: lines.length,
+    }, true)
+    return read ? { read } : undefined
+  }
+  if (kind === 'search') {
+    const byFile = new Map<string, { lineNumber: number; line: string }[]>()
+    for (const rawLine of cleaned.split(/\r?\n/)) {
+      const match = /^([^:\s][^:]*):(\d+):(.*)$/.exec(rawLine)
+      if (!match) continue
+      const [, filePath, lineNo, contentLine] = match
+      const lineNumber = Number(lineNo)
+      if (!Number.isSafeInteger(lineNumber) || lineNumber < 1) continue
+      const list = byFile.get(filePath) ?? []
+      list.push({ lineNumber, line: contentLine })
+      byFile.set(filePath, list)
+    }
+    if (byFile.size) {
+      const search = toolSearch({
+        kind: 'matches',
+        files: [...byFile.entries()].map(([path, matches]) => ({ path, matches })),
+      }, true)
+      if (search) return { search }
+    }
+    const rawLines = cleaned.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    const isWeb = Boolean(title && /^(?:web[ _-]?search|search_web)\b/i.test(title))
+    if (!isWeb && rawLines.length && rawLines.every(line => line.length <= 260 && !/\s{2,}/.test(line) && /[./\\]/.test(line) && !/^https?:\/\//i.test(line))) {
+      const search = toolSearch({ kind: 'paths', paths: rawLines }, true)
+      if (search) return { search }
+    }
+    const lines = cleaned.split(/\r?\n/)
+    const label = firstNonEmptyString(rawInput?.query, rawInput?.Query, rawInput?.pattern, rawInput?.Pattern, rawInput?.search, title) ?? 'Search'
+    const read = toolRead({
+      label,
+      lines: lines.map((line, index) => ({ number: index + 1, text: line })),
+      totalLines: lines.length,
+    }, true)
+    return read ? { read } : undefined
+  }
+}
+
+export function createAcpToolNormalizer() {
+  const toolMeta = new Map<string, { kind?: string; title?: string; rawInput?: Record<string, unknown> }>()
+
+  return function normalizeToolUpdate(rawUpdate: Record<string, unknown>): Record<string, unknown> {
+    if (rawUpdate.sessionUpdate !== 'tool_call' && rawUpdate.sessionUpdate !== 'tool_call_update') {
+      return rawUpdate
+    }
+    const toolCallId = typeof rawUpdate.toolCallId === 'string' ? rawUpdate.toolCallId : undefined
+    const known = toolCallId ? toolMeta.get(toolCallId) : undefined
+    const rawInput = isRecord(rawUpdate.rawInput) ? rawUpdate.rawInput : known?.rawInput
+    const rawOutput = rawUpdate.rawOutput
+    const rawOutputObj = isRecord(rawOutput) ? rawOutput : undefined
+    const metadata = rawOutputObj && isRecord(rawOutputObj.metadata) ? rawOutputObj.metadata : undefined
+    const kind = typeof rawUpdate.kind === 'string' && rawUpdate.kind ? rawUpdate.kind : known?.kind
+    const rawTitle = typeof rawUpdate.title === 'string' && rawUpdate.title.trim() ? rawUpdate.title.trim() : known?.title
+
+    let resolvedTitle = rawTitle
+    if (kind === 'search') {
+      const query = firstNonEmptyString(rawInput?.query, rawInput?.Query, rawInput?.pattern, rawInput?.Pattern, rawInput?.search, rawInput?.q, rawInput?.glob)
+      if (query) {
+        if (!resolvedTitle) resolvedTitle = `Search: ${query}`
+        else if (/^(?:web[ _-]?search|search_web)$/i.test(resolvedTitle)) resolvedTitle = `Web search: ${query}`
+        else if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(resolvedTitle) && !resolvedTitle.includes(':')) resolvedTitle = `${resolvedTitle}: ${query}`
+      }
+    } else if (kind === 'fetch') {
+      const url = firstNonEmptyString(rawInput?.url, rawInput?.Url, rawInput?.uri)
+      if (url) {
+        if (!resolvedTitle) resolvedTitle = `Fetch: ${url}`
+        else if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(resolvedTitle) && !resolvedTitle.includes(':')) resolvedTitle = `${resolvedTitle}: ${url}`
+      }
+    }
+
+    if (toolCallId) {
+      toolMeta.set(toolCallId, { kind, title: resolvedTitle, rawInput })
+      if (toolMeta.size > 128) {
+        const oldest = toolMeta.keys().next()
+        if (!oldest.done) toolMeta.delete(oldest.value)
+      }
+    }
+
+    const extra: Record<string, unknown> = {}
+    if (resolvedTitle && resolvedTitle !== rawUpdate.title) extra.title = resolvedTitle
+    if (kind && !rawUpdate.kind) extra.kind = kind
+
+    const command = typeof rawInput?.command === 'string' && rawInput.command ? rawInput.command : undefined
+    const output = extractAcpToolOutput(rawOutput, rawUpdate.content)
+    const rawExit = rawOutputObj?.exitCode ?? rawOutputObj?.exit ?? metadata?.exitCode ?? metadata?.exit
+    const exitCode = typeof rawExit === 'number' && Number.isSafeInteger(rawExit) ? rawExit : undefined
+
+    if (!rawUpdate.execution && (kind === 'execute' || command || exitCode !== undefined)) {
+      const execution: Record<string, unknown> = {
+        ...(command ? { command } : {}),
+        ...(output !== undefined ? { output } : {}),
+        ...(exitCode !== undefined ? { exitCode } : {}),
+      }
+      if (Object.keys(execution).length) extra.execution = execution
+    } else if (rawUpdate.status === 'failed' && typeof rawUpdate.error !== 'string') {
+      const errText = extractAcpToolError(rawUpdate, rawOutput, rawUpdate.content)
+      if (errText) extra.error = errText
+    } else if (rawUpdate.status !== 'failed' && !rawUpdate.read && !rawUpdate.search && output && (kind === 'search' || kind === 'fetch')) {
+      const preview = buildSearchOrFetchPreview(kind, resolvedTitle, rawInput, output)
+      if (preview?.read) extra.read = preview.read
+      if (preview?.search) extra.search = preview.search
+    }
+
+    return Object.keys(extra).length ? { ...rawUpdate, ...extra } : rawUpdate
+  }
 }
 
 export function createReplayAccumulator() {
@@ -308,6 +441,7 @@ export async function startAcpSession({
 
   const pending = new Map<RequestId, { resolve(reply: unknown): void; reject(cause: unknown): void; timer: NodeJS.Timeout | 0 }>()
   const permissions = new Map<string, { id: RequestId; options: Permission['options'] }>()
+  const normalizeToolUpdate = createAcpToolNormalizer()
   let requestId = 0
   let sessionId: string | undefined
   let acpOptions: EngineOption[] = []

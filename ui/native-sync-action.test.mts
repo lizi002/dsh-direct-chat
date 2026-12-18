@@ -232,3 +232,26 @@ test('NativeConflictBanner surfaces an inline sync prompt and keeps success toas
   roNodes = ro.renderBanner({ active: true, readOnly: true })
   assert.equal(roNodes.some(n => n.tag === 'Button' && n.props.children === 'nativeSync.adopt'), false)
 })
+
+test('NativeHistoryPreview paginates ultra-long CLI transcripts and loads earlier messages on demand', async () => {
+  const many = Array.from({ length: 150 }, (_, i) => ({
+    role: i % 2 === 0 ? 'user' : 'assistant',
+    text: `msg-${i}`,
+  }))
+  const ui = mount(async (_id, action) => action === 'native-preview' ? { messages: many } : { status: 'current' })
+  const openBtn = ui.renderBanner({ active: true }).find(n => n.tag === 'Button' && n.props.children === 'nativeSync.resolve')
+  assert.ok(openBtn)
+  ;(openBtn.props.onClick as () => void)()
+  ui.renderBanner({ active: true })
+  await setImmediate()
+
+  let nodes = ui.renderBanner({ active: true })
+  const articlesInitial = nodes.filter(n => n.tag === 'article')
+  assert.equal(articlesInitial.length, 60)
+  const loadEarlier = nodes.find(n => n.tag === 'Button' && n.props.children === 'nativeSync.previewLoadEarlier')
+  assert.ok(loadEarlier, 'Expected load-earlier button for >60 messages')
+  ;(loadEarlier.props.onClick as () => void)()
+  nodes = ui.renderBanner({ active: true })
+  assert.equal(nodes.filter(n => n.tag === 'article').length, 150)
+  assert.equal(nodes.some(n => n.tag === 'Button' && n.props.children === 'nativeSync.previewLoadEarlier'), false)
+})

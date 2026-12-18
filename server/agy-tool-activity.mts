@@ -59,7 +59,7 @@ const agyKinds = new Map(Object.entries({
   read_url_content: 'fetch', browser_subagent: 'fetch',
 }))
 
-const agySearchTools = new Set(['search_web', 'grep_search', 'find_by_name', 'list_dir', 'list_directory'])
+const agySearchTools = new Set(['search_web', 'grep_search', 'find_by_name', 'list_dir', 'list_directory', 'read_url_content'])
 
 function firstText(...values: unknown[]) {
   for (const value of values) {
@@ -101,9 +101,11 @@ export function agySearchPreview(name: string, args?: Row, rawOutput?: unknown, 
   if (!text) return undefined
   const cleaned = text.replace(new RegExp(`^(?:${agyTimestamp})+`), '').trim()
   if (!cleaned) return undefined
-  if (name === 'search_web') {
+  if (name === 'search_web' || name === 'read_url_content') {
     const lines = cleaned.split(/\r?\n/)
-    const label = firstText(args?.query, args?.Query) ?? 'Web search'
+    const label = name === 'read_url_content'
+      ? (firstText(args?.Url, args?.url) ?? 'Fetch')
+      : (firstText(args?.query, args?.Query) ?? 'Web search')
     const read = toolRead({
       label,
       lines: lines.map((line, index) => ({ number: index + 1, text: line })),
@@ -139,6 +141,17 @@ export function agySearchPreview(name: string, args?: Row, rawOutput?: unknown, 
     }
   }
   return undefined
+}
+
+export function agyToolError(status: unknown, rawOutput?: unknown, content?: unknown): string | undefined {
+  if (status !== 'failed') return undefined
+  const raw = rawOutput as Row | null | undefined
+  const text = firstText(raw?.error, raw?.Error, raw?.message, raw?.Message, raw?.stderr, raw?.Stderr) ??
+    resultText(raw?.output ?? raw?.Output ?? raw) ??
+    resultText(Array.isArray(content) ? content.filter(item => item?.type === 'content').map(item => item.content) : content)
+  if (!text) return undefined
+  const cleaned = text.replace(new RegExp(`^(?:${agyTimestamp})+`), '').trim()
+  return cleaned || undefined
 }
 
 export function agyToolActivity(name: string, args?: Row, nativeKind?: string, nativeLocations?: unknown) {
