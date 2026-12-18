@@ -29,10 +29,6 @@ async function withAcpProbe({ label, command, args, env, cwd, timeoutMs }, run) 
     ...spawnEnv ? { env: spawnEnv } : {},
     stdio: ["pipe", "pipe", "ignore"]
   }, fail);
-  const exited = new Promise((done) => child.once("close", () => {
-    fail(new Error(`${label} ACP probe exited`));
-    done();
-  }));
   child.stdin.on("error", fail);
   const reading = (async () => {
     for await (const line of jsonLines(child.stdout)) {
@@ -63,6 +59,11 @@ async function withAcpProbe({ label, command, args, env, cwd, timeoutMs }, run) 
       else entry.resolve(frame.result);
     }
   })().catch(fail);
+  const exited = new Promise((done) => child.once("close", async () => {
+    await reading;
+    fail(new Error(`${label} ACP probe exited`));
+    done();
+  }));
   function request(method, params) {
     if (transportError) return Promise.reject(transportError);
     const id = ++requestId;

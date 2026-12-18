@@ -75,4 +75,29 @@ test('web search detail keeps the localized globe row and stays out of workspace
   const execView: Element = execRow.type(execRow.props)
   const [execSummary] = (execView.props.collapsedContent as Element).props.children as Element[]
   assert.deepEqual(execSummary, jsx('span', { className: 'dchat-flow-summary', title: 'ls -la /repo', children: 'ls -la /repo' }))
+
+  // Generic execute placeholders (Bash/execute/shell) do not masquerade as command strings.
+  const genericExec = describeTool({ kind: 'execute', title: 'Bash' }, t)
+  assert.equal(genericExec.command, '')
+  assert.equal(genericExec.summary, '')
+
+  // Case-insensitive web_search / search_web, multiline prefixed titles, and read_url_content stripping.
+  assert.equal(describeTool({ kind: 'search', title: 'web_search: acp spec' }, t).Icon, globe)
+  assert.equal(describeTool({ kind: 'search', title: 'web_search: acp spec' }, t).summary, 'acp spec')
+  assert.equal(describeTool({ kind: 'search', title: 'Grep: line1\nline2' }, t).summary, 'line1\nline2')
+  assert.equal(describeTool({ kind: 'fetch', title: 'read_url_content https://example.test/r' }, t).summary, 'https://example.test/r')
+
+  // Custom tool slot content makes an otherwise non-expandable tool row expandable.
+  const plainTool = { kind: 'read', title: 'Read', status: 'completed', locations: [{ path: '/repo/a.ts' }] }
+  const slotRoot = TranscriptActivity({
+    activity: { plan: [], tools: [plainTool], steps: [{ kind: 'tool', tool: plainTool }] },
+    t,
+    openFile() {},
+    markdown,
+    renderToolSlot: () => 'custom-slot',
+  }) as unknown as Element
+  const [[slotRow]] = slotRoot.props.children as [Element[]]
+  assert.ok(typeof slotRow.type === 'function')
+  const slotView: Element = slotRow.type(slotRow.props)
+  assert.equal(slotView.props.expandable, true)
 })

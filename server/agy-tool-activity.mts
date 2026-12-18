@@ -116,7 +116,7 @@ export function agySearchPreview(name: string, args?: Row, rawOutput?: unknown, 
   if (name === 'grep_search') {
     const byFile = new Map<string, { lineNumber: number; line: string }[]>()
     for (const rawLine of cleaned.split(/\r?\n/)) {
-      const match = /^([^:\s][^:]*):(\d+):(.*)$/.exec(rawLine)
+      const match = /^((?:[A-Za-z]:)?[^:\s][^:]*):(\d+):(.*)$/.exec(rawLine)
       if (!match) continue
       const [, filePath, lineNo, contentLine] = match
       const lineNumber = Number(lineNo)

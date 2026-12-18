@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { jsonLines } from "./json-lines.mjs";
 import { DatabaseSync } from "node:sqlite";
+import { Transform } from "node:stream";
 import { createZstdDecompress } from "node:zlib";
 import { titlePrefix } from "./preview-text.mjs";
 const nativeUuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -28,15 +29,42 @@ function openNativeDatabase(file) {
 }
 async function* transcriptLines(path, start = 0, observe, end) {
   const compressed = path.endsWith(".zst");
-  if (!compressed && end !== void 0 && end <= start) return;
+  if (end !== void 0 && end <= start) return;
   const source = createReadStream(path, {
     start,
     ...!compressed && end !== void 0 ? { end: end - 1 } : {},
     highWaterMark: 128 * 1024
   });
   if (observe) source.on("data", (chunk) => observe(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
-  const input = compressed ? source.pipe(createZstdDecompress()) : source;
-  if (input !== source) source.on("error", (error) => input.destroy(error));
+  const decompressed = compressed ? source.pipe(createZstdDecompress()) : source;
+  if (decompressed !== source) source.on("error", (error) => decompressed.destroy(error));
+  let limiter;
+  let input = decompressed;
+  if (compressed && end !== void 0) {
+    let remaining = end;
+    limiter = new Transform({
+      transform(chunk, _encoding, callback) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (remaining <= 0) {
+          this.push(null);
+          callback();
+          return;
+        }
+        if (buf.length <= remaining) {
+          remaining -= buf.length;
+          this.push(buf);
+          if (remaining === 0) this.push(null);
+        } else {
+          this.push(buf.subarray(0, remaining));
+          remaining = 0;
+          this.push(null);
+        }
+        callback();
+      }
+    });
+    decompressed.on("error", (error) => limiter.destroy(error));
+    input = decompressed.pipe(limiter);
+  }
   try {
     for await (const line of jsonLines(input)) {
       let value;
@@ -48,7 +76,8 @@ async function* transcriptLines(path, start = 0, observe, end) {
       if (value && typeof value === "object") yield value;
     }
   } finally {
-    input.destroy();
+    limiter?.destroy();
+    if (decompressed !== source) decompressed.destroy();
     source.destroy();
   }
 }

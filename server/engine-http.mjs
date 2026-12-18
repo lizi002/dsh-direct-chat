@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { preserveCodexResumePaths } from "./codex-account-history.mjs";
 import { directOriginError } from "./dsh-gateway.mjs";
 import { nativeDshEndpoint } from "./dsh-native-endpoint.mjs";
+import { protocolWire } from "./dsh-native-protocols.mjs";
 import { body, json, reject, requestError, textField } from "./http.mjs";
 import { profileEnvironment } from "./profile-environment.mjs";
 import { dshDefaults } from "./profile-store.mjs";
@@ -284,7 +285,7 @@ function createEngineHttp({
     }
     if (action === "setDshAccess") {
       if (typeof data.enabled !== "boolean") throw reject(400, "Expected a boolean DSH access state");
-      if (!provider.dshProtocol) throw reject(400, "This engine does not declare a DSH protocol");
+      if (!provider.dshProtocol || !protocolWire(provider.dshProtocol)) throw reject(400, "This engine does not declare a supported DSH protocol");
       if (engines.dshClient?.(engineId)) throw reject(409, "DSH access for this engine is managed by plugin configuration");
       if (data.enabled) {
         cur.dshGranted = provider.dshProtocol;

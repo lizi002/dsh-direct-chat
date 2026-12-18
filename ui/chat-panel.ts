@@ -50,7 +50,7 @@ type Catalog = DirectChatProps['engineSource']
 export type Metadata = Pick<Session, 'id' | 'engine' | 'cwd' | 'title' | 'parentId' | 'handoffFrom' | 'handoffContext'>
 export type RuntimeSummary = {
   id: string; tools: readonly Tool[]; ready: boolean; busy: boolean; pending: string | null
-  nativeConflict: boolean; stop: ((sessionId: string, jobId: string) => Promise<boolean>) | null
+  readOnly?: boolean; nativeConflict: boolean; stop: ((sessionId: string, jobId: string) => Promise<boolean>) | null
 }
 export type SessionPaneProps = Pick<DirectChatProps, 'navigation' | 'startNative' | 'instantHandoff' | 'openDirect' |
   'openNative' | 'performanceSettings' | 'submissionSettings' | 'renderFactorySlot' | 'renderSlot' | 'workspaceSource' | 'engineSource' |

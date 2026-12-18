@@ -255,3 +255,18 @@ test('NativeHistoryPreview paginates ultra-long CLI transcripts and loads earlie
   assert.equal(nodes.filter(n => n.tag === 'article').length, 150)
   assert.equal(nodes.some(n => n.tag === 'Button' && n.props.children === 'nativeSync.previewLoadEarlier'), false)
 })
+
+test('NativeSyncAction hides adopt button when summary marks session readOnly', async () => {
+  const ui = mount(async (_id, action) => action === 'native-preview'
+    ? { messages: [{ role: 'user', text: 'u' }, { role: 'assistant', text: 'a' }] }
+    : { status: 'unavailable' })
+  const roSummary = { nativeConflict: true, busy: false, pending: null, ready: true, readOnly: true }
+  const trigger = ui.render(roSummary).find(n => n.tag === 'Button')
+  assert.ok(trigger)
+  await (trigger.props.onClick as () => Promise<void>)()
+  ui.render(roSummary)
+  await setImmediate()
+  const nodes = ui.render(roSummary)
+  assert.ok(nodes.some(n => n.tag === 'Modal'))
+  assert.equal(nodes.some(n => n.tag === 'Button' && n.props.children === 'nativeSync.adopt'), false)
+})

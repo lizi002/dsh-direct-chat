@@ -185,7 +185,7 @@ async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, appDataDi
       if (update.sessionUpdate === "user_message_chunk") {
         if (turn?.echo && matchesPromptEcho(turn.echo, update.content)) {
           turn.echo = void 0;
-        } else if (steering && !steering.confirmed && matchesPromptEcho(steering.echo, update.content)) {
+        } else if (!supportsTurnUsage && steering && !steering.confirmed && !steering.ended && matchesPromptEcho(steering.echo, update.content)) {
           const current = steering;
           if (!pending.has(current.id)) return;
           current.confirmed = true;
@@ -304,10 +304,16 @@ async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, appDataDi
     };
     rpc.then(
       (result) => {
-        if (!attempt.handedOff) settled.resolve(result);
+        if (attempt.handedOff) return;
+        attempt.ended = true;
+        if (steering === attempt) steering = void 0;
+        settled.resolve(result);
       },
       (error) => {
-        if (!attempt.handedOff) settled.reject(error);
+        if (attempt.handedOff) return;
+        attempt.ended = true;
+        if (steering === attempt) steering = void 0;
+        settled.reject(error);
       }
     );
     steering = attempt;
@@ -319,12 +325,17 @@ async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, appDataDi
     } finally {
       wait?.removeEventListener("abort", abortWait);
       clearTimeout(attempt.timer);
-      if (!attempt.handedOff) pending.delete(attempt.id);
+      if (!attempt.handedOff) {
+        attempt.ended = true;
+        pending.delete(attempt.id);
+      }
       if (steering === attempt) steering = void 0;
     }
   }
   function endSteering(attempt) {
-    if (attempt.handedOff || attempt.confirmed) return;
+    if (attempt.handedOff || attempt.confirmed || attempt.ended) return;
+    attempt.ended = true;
+    if (steering === attempt) steering = void 0;
     pending.delete(attempt.id);
     attempt.reject(Object.assign(
       new Error("AGY did not confirm the follow-up. Check the conversation before retrying."),
@@ -371,7 +382,7 @@ async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, appDataDi
       for (; ; ) {
         result = await activeRpc;
         const next = activeSteering();
-        if (supportsTurnUsage && next && !turn.cancelled && result?.stopReason === "end_turn") {
+        if (supportsTurnUsage && next && !next.ended && pending.has(next.id) && !turn.cancelled && result?.stopReason === "end_turn") {
           if (result.usage) emitSegmentUsage(result.usage);
           steering = void 0;
           next.handedOff = true;

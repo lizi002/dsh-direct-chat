@@ -1,6 +1,7 @@
 import { lstatSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import type { EngineEvents } from '../types.mjs'
+import { codexPaths } from './environment.mjs'
 import { codexUsageSnapshot, recordCodexTurnUsage, zeroCodexUsage, turnUsage, type CodexTurnCounter } from '../common/turn-usage.mjs'
 import { messageClock, messageText, nativeUuid, openNativeDatabase, transcriptFiles, transcriptLines } from '../../server/native-history.mjs'
 import { codexCommandActivity, codexCommandResult, codexExecution, codexFileActivity, codexPatchActivity,
@@ -138,17 +139,22 @@ function safeCodexRolloutPath(root: string, threadId: string, candidate: unknown
   if (archived ? parts.length !== 1 : bucket !== 'sessions' || parts.length > 4) return
   const name = parts.pop()
   if (!name?.endsWith(`-${threadId}.jsonl`) && !name?.endsWith(`-${threadId}.jsonl.zst`)) return
-  if (parts.some(part => !part || part === '.' || part === '..')) return
-  try {
-    if (!lstatSync(candidate).isFile()) return
-  } catch { return }
+  let parent = join(root, bucket)
+  if (!lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()) return
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..') return
+    parent = join(parent, part)
+    if (!lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()) return
+  }
+  if (join(parent, name) !== candidate || !lstatSync(candidate, { throwIfNoEntry: false })?.isFile()) return
   return candidate
 }
 
 function resolveCodexBaseFile(root: string, threadId: string): string | undefined {
   let db: ReturnType<typeof openNativeDatabase>
   try {
-    db = openNativeDatabase(join(root, 'state_5.sqlite'))
+    const metadataDir = codexPaths(undefined, root).metadataDirectory
+    db = openNativeDatabase(join(metadataDir, 'state_5.sqlite'))
     const row = db?.prepare('SELECT rollout_path FROM threads WHERE id=?').get(threadId) as { rollout_path?: unknown } | undefined
     const indexed = safeCodexRolloutPath(root, threadId, row?.rollout_path)
     if (indexed) return indexed

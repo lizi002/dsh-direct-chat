@@ -126,6 +126,7 @@ export function createAcpEngine(options: AcpEngineOptions): PermissionEngineDefi
           args: resolveArgs(args, context),
           cwd: context.cwd,
           env: resolveEnv(env, context),
+          dsh: contextDsh(context),
           forkFrom: context.sourceId,
           mcpServers: resolveMcpServers(mcpServers, context),
           requestTimeoutMs,

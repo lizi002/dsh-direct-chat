@@ -463,3 +463,19 @@ test('external engines declaring dshProtocol can be granted and revoked via Sett
   assert.equal(revokedRow?.dshGrantable, true)
   assert.equal(revokedRow?.dshGranted, false)
 })
+
+test('registry rejects unknown dshProtocol and dsh-direct-chat/ui-slots exposes runtime slot names', async () => {
+  const reg = createEngineRegistry({ engines: [] })
+  assert.throws(() => reg.register({
+    id: 'bad-proto',
+    label: 'Bad Proto',
+    dshProtocol: 'unknown-wire' as never,
+    start() { throw new Error('must not start') },
+  }), /dshProtocol/)
+
+  const slots = await import('dsh-direct-chat/ui-slots')
+  assert.equal(slots.directChatMessageActionsSlot, 'direct-chat.message.actions')
+  assert.equal(slots.directChatToolCardSlot, 'direct-chat.tool.card')
+  assert.equal(slots.directChatComposerActionsSlot, 'direct-chat.composer.actions')
+  assert.equal(slots.directChatSettingsEngineSlot, 'direct-chat.settings.engine')
+})

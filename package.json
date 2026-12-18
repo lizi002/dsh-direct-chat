@@ -42,7 +42,8 @@
       "default": "./engines/acp/index.mjs"
     },
     "./ui-slots": {
-      "types": "./engines/ui-slots.d.mts"
+      "types": "./engines/ui-slots.d.mts",
+      "default": "./engines/ui-slots.mjs"
     },
     "./engines/*": "./engines/*/engine.mjs",
     "./locale/*.json": "./locale/*.json",

@@ -219,3 +219,72 @@ createInterface({ input: createReadStream(null, { fd: 0 }) }).on('line', line =>
   session.cancel()
   assert.equal((await secondTurn).stopReason, 'cancelled')
 })
+
+test('cancelling an AGY 1.6 turn while a steer is in flight never deadlocks prompt()', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-agy-cancel-steer-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const mockAgy = `
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n');
+let activePromptId;
+let steerPromptId;
+let promptCount = 0;
+
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const { id, method } = JSON.parse(line);
+  switch (method) {
+    case 'initialize':
+      send({ id, result: { protocolVersion: 1, agentInfo: { version: '1.6.10' }, agentCapabilities: {} } });
+      break;
+    case 'session/new':
+      send({ id, result: {
+        sessionId: 'cancel-race-1',
+        configOptions: [{ id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: 'm1', options: [{ value: 'm1', name: 'M1' }] }],
+      } });
+      break;
+    case 'session/prompt':
+      promptCount += 1;
+      if (promptCount === 1) {
+        activePromptId = id;
+      } else {
+        // Simulate steer still in flight when cancel arrives:
+        // original prompt ends with end_turn right as cancel fires, while steer responds cancelled.
+        steerPromptId = id;
+      }
+      break;
+    case 'session/cancel':
+      if (activePromptId !== undefined) {
+        const cur = activePromptId;
+        activePromptId = undefined;
+        send({ id: cur, result: { stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 2 } } });
+      }
+      if (steerPromptId !== undefined) {
+        const st = steerPromptId;
+        steerPromptId = undefined;
+        send({ id: st, result: { stopReason: 'cancelled' } });
+      }
+      break;
+    case 'session/close':
+      send({ id, result: {} });
+      break;
+  }
+});
+`
+  const env = await agyFixtureEnv(dir, mockAgy)
+  const session = await startAgy({ cwd: dir, env, signal: t.signal, emit() {} })
+  t.after(() => session.close())
+
+  const turn = session.prompt('first prompt')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const steerPromise = session.steer('in-flight steer', [], () => {}).catch(() => {})
+  await new Promise(resolve => setTimeout(resolve, 15))
+  session.cancel()
+  await steerPromise
+  const result = await Promise.race([
+    turn,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('prompt() deadlocked after cancel during steer')), 2_000)),
+  ])
+  assert.ok(result.stopReason === 'end_turn' || result.stopReason === 'cancelled')
+})

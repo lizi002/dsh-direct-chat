@@ -5,7 +5,7 @@ import { toolIcons } from './TranscriptActivity.tsx'
 import type { Translate } from './SidebarActions.tsx'
 
 type SyncProps = { id: string; t: Translate; refreshHistory(): void
-  summary: { nativeConflict: boolean; busy: boolean; pending: string | null; ready: boolean } | null }
+  summary: { nativeConflict: boolean; busy: boolean; pending: string | null; ready: boolean; readOnly?: boolean } | null }
 const nativeSyncStatuses = new Set(['synced', 'current', 'busy', 'conflict', 'unavailable'])
 
 export function NativeSyncAction({ id, summary, refreshHistory, t }: SyncProps) {
@@ -51,7 +51,7 @@ export function NativeSyncAction({ id, summary, refreshHistory, t }: SyncProps) 
     </Tooltip>
     {notice && <Toast key={notice.sequence} text={t(`nativeSync.${notice.status}`)}
       tone={['synced', 'current', 'adopted'].includes(notice.status) ? 'success' : undefined} onDone={() => setNotice(null)} />}
-    {previewOpen && <NativeHistoryPreview id={id} busy={busy} close={() => setPreviewOpen(false)}
+    {previewOpen && <NativeHistoryPreview id={id} busy={busy} canAdopt={!summary?.readOnly} close={() => setPreviewOpen(false)}
       onAdopted={() => {
         setPreviewOpen(false)
         setNotice({ status: 'adopted', sequence: ++noticeSequence.current })
@@ -103,6 +103,10 @@ function NativeHistoryPreview({ id, busy, canAdopt = true, close, onAdopted, t }
   const adoptingRef = useRef(false)
   useEffect(() => {
     let active = true
+    setMessages(null)
+    setVisibleCount(PREVIEW_INITIAL_LIMIT)
+    setFailed(false)
+    setAdoptError('')
     sessionAction(id, 'native-preview', {}).then(result => {
       if (!active) return
       if (Array.isArray(result?.messages)) {

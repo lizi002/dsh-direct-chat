@@ -95,22 +95,22 @@ export function describeTool(tool: Tool, t: Translate) {
   const execution = tool.execution
   const locations: readonly Location[] = Array.isArray(tool.locations) ? tool.locations : []
   const rawTitle = typeof tool.title === 'string' ? tool.title.trim() : ''
-  const webSearch = tool.kind === 'search' ? /^(?:Web search|WebSearch)(?::\s*(.*))?$/.exec(rawTitle) : null
+  const webSearch = tool.kind === 'search' ? /^(?:web[ _-]?search|search_web)(?::\s*([\s\S]*))?$/i.exec(rawTitle) : null
   const kind = webSearch ? 'webSearch' : tool.kind
   const knownKind = kind != null && Object.hasOwn(toolIcons, kind)
   const Icon = knownKind ? toolIcons[kind] : IconSparkleRegular
   const title = knownKind ? t(`activity.${kind}`) : tool.title || t('permission.tool')
-  const command = execution?.command?.trim() || (tool.kind === 'execute' && typeof tool.title === 'string' ? tool.title.trim() : '')
+  const command = execution?.command?.trim() || (tool.kind === 'execute' && rawTitle && !/^(?:execute|bash|sh|shell|run_command|terminal)$/i.test(rawTitle) ? rawTitle : '')
   const shell = /^(?:\/[^\s]+\/)?(bash|sh|zsh|fish)\s+-[a-z]*c\s+/.exec(command)
   const script = shell ? command.slice(shell[0].length).replace(/^(['"])([\s\S]*)\1$/, '$2') : command
   const lines = script.split('\n').map(line => line.trim()).filter(Boolean)
   const preview = lines.find(line => !/^(?:cd\s|[A-Za-z_][A-Za-z0-9_]*=)/.test(line)) || lines[0] || ''
   const detailedCommand = Boolean(command && (shell || lines.length > 1 || command.length > 88))
-  const prefixedDetail = webSearch ? webSearch[1] : knownKind ? /^[A-Za-z_][A-Za-z0-9_-]*:\s+(.+)$/.exec(rawTitle)?.[1] : undefined
+  const prefixedDetail = webSearch ? webSearch[1]?.trim() || undefined : knownKind ? /^[A-Za-z_][A-Za-z0-9_-]*:\s+([\s\S]+)$/.exec(rawTitle)?.[1] : undefined
   const looseDetail = !prefixedDetail && !webSearch && (kind === 'search' || kind === 'fetch') && rawTitle
-    ? (/^(?:grep|glob|find|search|web[ _-]?search|fetch|web[ _-]?fetch|read_url_content)$/i.test(rawTitle)
+    ? (/^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|read_url_content)$/i.test(rawTitle)
       ? undefined
-      : rawTitle.replace(/^(?:grep|glob|find|search|web[ _-]?search|fetch|web[ _-]?fetch)\s+/i, '').trim() || undefined)
+      : rawTitle.replace(/^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|read_url_content)\s+/i, '').trim() || undefined)
     : undefined
   const summary = detailedCommand
     ? preview.slice(0, 84) + (preview.length > 84 || lines.length > 1 ? '…' : '')
@@ -209,15 +209,17 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
   const { toolCallId } = tool
   const sharedDisclosure = execution && toolCallId && toggleExecution
   const open = sharedDisclosure ? expandedTools?.has(toolCallId) ?? false : localOpen
-  const expandable = Boolean(execution || detailedCommand || diffs || read || search || errorText) || locations.length > 1
   const status = running ? tool.status
     : stopped && execution ? 'activity.stopped'
     : failed ? 'failed'
     : execution && tool.status === 'completed' ? 'completed' : undefined
   const firstErrorLine = errorText ? errorText.split('\n', 1)[0].trim() : ''
   const showLocations = locations.length > 0 && !(tool.kind === 'execute' && summary)
+  const slotContent = renderToolSlot?.(tool)
+  const hasSlotContent = slotContent != null && slotContent !== false
+  const expandable = Boolean(execution || detailedCommand || diffs || read || search || errorText || hasSlotContent) || (showLocations && locations.length > 1)
   return <DisclosureRow icon={<Icon size={14} />} title={title} running={running}
-    open={open && expandable} expandable={expandable} expandOnRowClick={!showLocations || Boolean(diffs || read || search || errorText)}
+    open={open && expandable} expandable={expandable} expandOnRowClick={!showLocations || Boolean(diffs || read || search || errorText || hasSlotContent)}
     keepContentWhenOpen onToggle={() => sharedDisclosure ? sharedDisclosure(toolCallId) : setLocalOpen(value => !value)}
     collapsedContent={<>
       {showLocations ? <>
@@ -234,7 +236,11 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
       </Tag> : status && <small className="dchat-flow-status" data-failed={failed || undefined}>{t(status)}</small>}
     </>}>
     {open && (execution
-      ? <CommandDetails execution={execution} command={command} exitCode={exitCode} running={running} failed={failed} stopped={stopped} t={t} />
+      ? <>
+          <CommandDetails execution={execution} command={command} exitCode={exitCode} running={running} failed={failed} stopped={stopped} t={t} />
+          {errorText && execution.output === undefined && execution.stdout === undefined && execution.stderr === undefined &&
+            <pre className="dchat-flow-error">{errorText}</pre>}
+        </>
       : errorText
         ? <pre className="dchat-flow-error">{errorText}</pre>
         : diffs
@@ -248,7 +254,7 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
               : detailedCommand && <pre className="dchat-flow-command">{command}</pre>)}
     {showLocations && locations.length > 1 && <ul className="dchat-flow-files">{locations.slice(1).map((location, index) =>
       <li key={index}><FileLocation location={location} openFile={openFile} t={t} /></li>)}</ul>}
-    {renderToolSlot?.(tool)}
+    {slotContent}
   </DisclosureRow>
 }
 

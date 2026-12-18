@@ -207,3 +207,68 @@ test('follows Codex paginated history_base rollout chains up to end_byte_offset'
     { role: 'user', text: 'leaf q3' },
   ])
 })
+
+test('paginated Codex history respects end_byte_offset on .jsonl.zst and rejects symlinked directory segments', async t => {
+  const { mkdir, symlink } = await import('node:fs/promises')
+  const { DatabaseSync } = await import('node:sqlite')
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-codex-zst-symlink-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const sessionsDir = join(dir, 'sessions', '2026', '04', '20')
+  await mkdir(sessionsDir, { recursive: true })
+
+  // 1) Compressed .jsonl.zst parent honors end_byte_offset on decompressed bytes.
+  const idParent = '019da411-0000-7000-8000-000000000001'
+  const idChild = '019da411-0000-7000-8000-000000000002'
+  const parentLine1 = JSON.stringify({ ordinal: 0, ...response('message', { role: 'user', content: [{ type: 'input_text', text: 'before cutoff' }] }) }) + '\n'
+  const parentLine2 = JSON.stringify({ ordinal: 1, ...response('message', { role: 'user', content: [{ type: 'input_text', text: 'after cutoff' }] }) }) + '\n'
+  const parentFile = join(sessionsDir, `rollout-2026-04-20T10-00-00-${idParent}.jsonl.zst`)
+  await writeFile(parentFile, zstdCompressSync(parentLine1 + parentLine2))
+
+  const childFile = join(sessionsDir, `rollout-2026-04-20T10-01-00-${idChild}.jsonl`)
+  const childLines = [
+    {
+      ordinal: 1,
+      type: 'session_meta',
+      payload: {
+        id: idChild,
+        history_mode: 'paginated',
+        history_base: { thread_id: idParent, end_byte_offset: Buffer.byteLength(parentLine1) },
+      },
+    },
+    { ordinal: 2, ...response('message', { role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: 'child reply' }] }) },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n'
+  await writeFile(childFile, childLines)
+
+  const rows = await messages({ file: childFile })
+  assert.deepEqual(rows.map(r => ({ role: r.role, text: r.text })), [
+    { role: 'user', text: 'before cutoff' },
+    { role: 'assistant', text: 'child reply' },
+  ])
+
+  // 2) Symlinked intermediate directory inside rollout_path is rejected.
+  const outsideDir = await mkdtemp(join(tmpdir(), 'dsh-codex-outside-'))
+  t.after(() => rm(outsideDir, { recursive: true, force: true }))
+  const secretFile = join(outsideDir, 'secret.jsonl')
+  await writeFile(secretFile, JSON.stringify(response('message', { role: 'user', content: [{ type: 'input_text', text: 'SECRET_OUTSIDE' }] })) + '\n')
+  await symlink(outsideDir, join(dir, 'sessions', 'escape'))
+
+  const idEscape = '019da411-0000-7000-8000-000000000009'
+  const idLeaf = '019da411-0000-7000-8000-000000000010'
+  const db = new DatabaseSync(join(dir, 'state_5.sqlite'))
+  db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT)')
+  db.prepare('INSERT INTO threads (id, rollout_path) VALUES (?, ?)').run(idEscape, join(dir, 'sessions', 'escape', 'secret.jsonl'))
+  db.close()
+
+  const leafFile = join(sessionsDir, `rollout-2026-04-20T10-02-00-${idLeaf}.jsonl`)
+  await writeFile(leafFile, [
+    {
+      ordinal: 1,
+      type: 'session_meta',
+      payload: { id: idLeaf, history_mode: 'paginated', history_base: { thread_id: idEscape } },
+    },
+    { ordinal: 2, ...response('message', { role: 'user', content: [{ type: 'input_text', text: 'safe leaf' }] }) },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n')
+
+  const safeRows = await messages({ file: leafFile })
+  assert.deepEqual(safeRows.map(r => r.text), ['safe leaf'])
+})

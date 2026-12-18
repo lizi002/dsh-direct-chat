@@ -1007,11 +1007,11 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
     const r = s.record
     while (s.nativeSync) {
       const account = sessionProfileId(r)
-      await s.nativeSync
+      await s.nativeSync.catch(() => {})
       requirePresent(r.id, r)
       if (sessionProfileId(r) !== account) return 'unavailable'
     }
-    if (r.remoteId !== entry.remoteId) return 'unavailable'
+    if (r.remoteId !== entry.remoteId || isArchived(r) || archiveChanges.has(changeKey(r)) || r.resumable === false) return 'unavailable'
     if (nativeSyncBusy(s) || r.queue.length) return 'busy'
     const { key: revision } = nativeRevision(entry)
     const web = r.messages
@@ -1020,12 +1020,21 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
     const account = sessionProfileId(r)
     let status: 'adopted' | 'busy' | 'unavailable' = 'unavailable'
     s.nativeSync = (async () => {
-      const [rawMessages, metrics] = await Promise.all([
-        catalog.messages(entry),
-        catalog.metrics(entry).catch(() => undefined),
-      ])
+      let rawMessages: Awaited<ReturnType<typeof catalog.messages>>
+      let metrics: Awaited<ReturnType<typeof catalog.metrics>> | undefined
+      try {
+        ;[rawMessages, metrics] = await Promise.all([
+          catalog.messages(entry),
+          catalog.metrics(entry).catch(() => undefined),
+        ])
+      } catch {
+        s.nativeReadUnavailable = true
+        status = 'unavailable'
+        return false
+      }
       requirePresent(r.id, r)
-      if (controller.signal.aborted || sessions.get(r.id) !== s || r.remoteId !== entry.remoteId || sessionProfileId(r) !== account) {
+      if (controller.signal.aborted || sessions.get(r.id) !== s || r.remoteId !== entry.remoteId || sessionProfileId(r) !== account ||
+          isArchived(r) || archiveChanges.has(changeKey(r)) || r.resumable === false) {
         status = 'unavailable'
         return false
       }
@@ -1053,9 +1062,11 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
         ...(metrics ? { metrics } : {}),
       }
       delete next.historyNotice
+      s.importViewOnly = false
       save(s, next, true)
       Object.assign(r, next)
       delete r.historyNotice
+      if (engines.get(r.engine)?.reviewArtifacts) s.reviewArtifacts = reviewArtifacts(r)
       shutdown.release(s)
       s.nativeConflict = false
       s.nativeReadUnavailable = false
@@ -2852,6 +2863,10 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
               delete s.record.lastError
               try { save(s) } catch {}
             }
+            if (s.unreadError) {
+              s.unreadError = false
+              broadcastGlobalStatus()
+            }
           }
           broadcast(s,'snapshot',snapshot(s))
         } else if (data.action === 'edit') {
@@ -2921,7 +2936,6 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       listEngines: () => engines.list().map(({ id, label }) => ({ id, label })),
       onEnginesChanged: listener => engines.subscribe?.(listener) ?? (() => {}),
     }
-    const withdrawDirectChat = ctx.provide?.('directChat', directChatService)
     const stopObservingEngines = engines.subscribe?.(event => {
       if (controller.signal.aborted) return
       if (event.kind === 'registered') {
@@ -2948,6 +2962,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       broadcastEngineAccountSnapshots(event.id)
       broadcastGlobalStatus()
     })
+    const withdrawDirectChat = ctx.provide?.('directChat', directChatService)
     const stopObservingPet = observePet(() => broadcastGlobalStatus())
     return () => {
       stopObservingPet()

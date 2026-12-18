@@ -23,8 +23,26 @@ export interface DirectChatToolCardOwnerProps {
     readonly kind?: string | null
     readonly status?: string | null
     readonly title?: string | null
-    readonly rawInput?: unknown
-    readonly rawOutput?: unknown
+    readonly locations?: readonly { readonly path?: string; readonly uri?: string; readonly line?: number }[]
+    readonly execution?: {
+      readonly command?: string
+      readonly input?: string
+      readonly output?: string
+      readonly outputTail?: string
+      readonly stdout?: string
+      readonly stdoutTail?: string
+      readonly stderr?: string
+      readonly stderrTail?: string
+      readonly exitCode?: number
+      readonly background?: boolean
+      readonly commandTruncated?: boolean
+      readonly inputTruncated?: boolean
+      readonly outputTruncated?: boolean
+    }
+    readonly diffs?: readonly unknown[]
+    readonly read?: unknown
+    readonly search?: unknown
+    readonly error?: string
   }
 }
 

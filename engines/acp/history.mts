@@ -60,10 +60,6 @@ async function withAcpProbe<T>(
     stdio: ['pipe', 'pipe', 'ignore'],
   }, fail)
 
-  const exited = new Promise<void>(done => child.once('close', () => {
-    fail(new Error(`${label} ACP probe exited`))
-    done()
-  }))
   child.stdin.on('error', fail)
 
   const reading = (async () => {
@@ -88,6 +84,12 @@ async function withAcpProbe<T>(
       else entry.resolve(frame.result)
     }
   })().catch(fail)
+
+  const exited = new Promise<void>(done => child.once('close', async () => {
+    await reading
+    fail(new Error(`${label} ACP probe exited`))
+    done()
+  }))
 
   function request<R>(method: string, params: Record<string, unknown>): Promise<R> {
     if (transportError) return Promise.reject(transportError)

@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { commandExecution, completeExecution } from '../../server/command-execution.mjs'
 import { jsonFrame, jsonLines } from '../../server/json-lines.mjs'
 import { pluginVersion } from '../../server/plugin-version.mjs'
 import { metricCount, totalInput } from '../../server/persisted-metrics.mjs'
@@ -71,7 +72,7 @@ type Replies = {
       mcpCapabilities?: { http?: boolean; sse?: boolean }
       loadSession?: boolean
       sessionCapabilities?: { fork?: unknown; load?: unknown; close?: unknown; list?: unknown; resume?: unknown }
-      session_capabilities?: { fork?: unknown; close?: unknown; list?: unknown }
+      session_capabilities?: { fork?: unknown; load?: unknown; close?: unknown; list?: unknown; resume?: unknown }
     }
   }
   'session/new': SessionReply
@@ -137,10 +138,10 @@ function normalizeOptions(raw: unknown): EngineOption[] {
   return out
 }
 
-function normalizeLegacySessionOptions(session: SessionReply | undefined): { options: EngineOption[]; legacy: boolean } {
-  if (!session) return { options: [], legacy: false }
+function normalizeLegacySessionOptions(session: SessionReply | undefined): { options: EngineOption[]; legacy: boolean; hasOptions: boolean } {
+  if (!session) return { options: [], legacy: false, hasOptions: false }
   if (Array.isArray(session.configOptions)) {
-    return { options: normalizeOptions(session.configOptions), legacy: false }
+    return { options: normalizeOptions(session.configOptions), legacy: false, hasOptions: true }
   }
   const out: EngineOption[] = []
   if (isRecord(session.models) && Array.isArray(session.models.availableModels)) {
@@ -181,7 +182,7 @@ function normalizeLegacySessionOptions(session: SessionReply | undefined): { opt
       })
     }
   }
-  return { options: out, legacy: out.length > 0 }
+  return { options: out, legacy: out.length > 0, hasOptions: out.length > 0 }
 }
 
 function isDshManagedOption(option: EngineOption) {
@@ -268,6 +269,11 @@ function extractAcpToolOutput(rawOutput: unknown, content: unknown): string | un
     if (typeof direct === 'string') return direct
     const fromDirect = resultText(direct)
     if (fromDirect) return fromDirect
+    const stdout = typeof rawOutput.stdout === 'string' ? rawOutput.stdout : typeof metadata?.stdout === 'string' ? metadata.stdout : undefined
+    const stderr = typeof rawOutput.stderr === 'string' ? rawOutput.stderr : typeof metadata?.stderr === 'string' ? metadata.stderr : undefined
+    if (stdout !== undefined || stderr !== undefined) {
+      return [stdout, stderr].filter((part): part is string => Boolean(part)).join('\n') || (stdout ?? stderr)
+    }
   }
   return extractAcpContentText(content) ?? resultText(rawOutput)
 }
@@ -315,7 +321,7 @@ function buildSearchOrFetchPreview(kind: string, title: string | undefined, rawI
   if (kind === 'search') {
     const byFile = new Map<string, { lineNumber: number; line: string }[]>()
     for (const rawLine of cleaned.split(/\r?\n/)) {
-      const match = /^([^:\s][^:]*):(\d+):(.*)$/.exec(rawLine)
+      const match = /^((?:[A-Za-z]:)?[^:\s][^:]*):(\d+):(.*)$/.exec(rawLine)
       if (!match) continue
       const [, filePath, lineNo, contentLine] = match
       const lineNumber = Number(lineNo)
@@ -349,20 +355,25 @@ function buildSearchOrFetchPreview(kind: string, title: string | undefined, rawI
 }
 
 export function createAcpToolNormalizer() {
-  const toolMeta = new Map<string, { kind?: string; title?: string; rawInput?: Record<string, unknown> }>()
+  type Execution = ReturnType<typeof commandExecution>
+  const toolMeta = new Map<string, { kind?: string; title?: string; rawInput?: Record<string, unknown>; execution?: Execution; hasLocations?: boolean }>()
 
   return function normalizeToolUpdate(rawUpdate: Record<string, unknown>): Record<string, unknown> {
     if (rawUpdate.sessionUpdate !== 'tool_call' && rawUpdate.sessionUpdate !== 'tool_call_update') {
       return rawUpdate
     }
-    const toolCallId = typeof rawUpdate.toolCallId === 'string' ? rawUpdate.toolCallId : undefined
+    const baseUpdate = rawUpdate.sessionUpdate === 'tool_call_update'
+      ? Object.fromEntries(Object.entries(rawUpdate).filter(([, value]) => value !== null && value !== undefined))
+      : rawUpdate
+    const toolCallId = typeof baseUpdate.toolCallId === 'string' ? baseUpdate.toolCallId : undefined
     const known = toolCallId ? toolMeta.get(toolCallId) : undefined
-    const rawInput = isRecord(rawUpdate.rawInput) ? rawUpdate.rawInput : known?.rawInput
-    const rawOutput = rawUpdate.rawOutput
+    const incomingInput = isRecord(baseUpdate.rawInput) && Object.keys(baseUpdate.rawInput).length > 0 ? baseUpdate.rawInput : undefined
+    const rawInput = incomingInput ? { ...known?.rawInput, ...incomingInput } : known?.rawInput
+    const rawOutput = baseUpdate.rawOutput
     const rawOutputObj = isRecord(rawOutput) ? rawOutput : undefined
     const metadata = rawOutputObj && isRecord(rawOutputObj.metadata) ? rawOutputObj.metadata : undefined
-    const kind = typeof rawUpdate.kind === 'string' && rawUpdate.kind ? rawUpdate.kind : known?.kind
-    const rawTitle = typeof rawUpdate.title === 'string' && rawUpdate.title.trim() ? rawUpdate.title.trim() : known?.title
+    const kind = typeof baseUpdate.kind === 'string' && baseUpdate.kind ? baseUpdate.kind : known?.kind
+    const rawTitle = typeof baseUpdate.title === 'string' && baseUpdate.title.trim() ? baseUpdate.title.trim() : known?.title
 
     let resolvedTitle = rawTitle
     if (kind === 'search') {
@@ -380,22 +391,15 @@ export function createAcpToolNormalizer() {
       }
     }
 
-    if (toolCallId) {
-      toolMeta.set(toolCallId, { kind, title: resolvedTitle, rawInput })
-      if (toolMeta.size > 128) {
-        const oldest = toolMeta.keys().next()
-        if (!oldest.done) toolMeta.delete(oldest.value)
-      }
-    }
-
     const extra: Record<string, unknown> = {}
-    if (resolvedTitle && resolvedTitle !== rawUpdate.title) extra.title = resolvedTitle
-    if (kind && !rawUpdate.kind) extra.kind = kind
+    if (resolvedTitle && resolvedTitle !== baseUpdate.title) extra.title = resolvedTitle
+    if (kind && !baseUpdate.kind) extra.kind = kind
 
-    const diffs = !rawUpdate.diffs ? extractAcpDiffs(rawUpdate.content) : undefined
+    const diffs = !baseUpdate.diffs ? extractAcpDiffs(baseUpdate.content) : undefined
     if (diffs) extra.diffs = diffs
 
-    if (!Array.isArray(rawUpdate.locations) || !rawUpdate.locations.length) {
+    const incomingLocations = Array.isArray(baseUpdate.locations) && baseUpdate.locations.length > 0
+    if (!incomingLocations && !known?.hasLocations) {
       if (kind === 'read' || kind === 'edit' || kind === 'write' || kind === 'delete') {
         const path = firstNonEmptyString(rawInput?.filePath, rawInput?.file_path, rawInput?.path, rawInput?.Path, diffs?.[0]?.path)
         const line = typeof rawInput?.line === 'number' ? rawInput.line : typeof rawInput?.offset === 'number' ? rawInput.offset : undefined
@@ -408,27 +412,55 @@ export function createAcpToolNormalizer() {
     const titleCmd = kind === 'execute' && resolvedTitle && !/^(?:execute|bash|sh|shell|run_command|terminal)$/i.test(resolvedTitle)
       ? resolvedTitle : undefined
     const command = rawCmd ?? titleCmd
-    const output = extractAcpToolOutput(rawOutput, rawUpdate.content)
+    const stdout = rawOutputObj && typeof rawOutputObj.stdout === 'string' ? rawOutputObj.stdout
+      : typeof metadata?.stdout === 'string' ? metadata.stdout : undefined
+    const stderr = rawOutputObj && typeof rawOutputObj.stderr === 'string' ? rawOutputObj.stderr
+      : typeof metadata?.stderr === 'string' ? metadata.stderr : undefined
+    const output = extractAcpToolOutput(rawOutput, baseUpdate.content)
     const rawExit = rawOutputObj?.exitCode ?? rawOutputObj?.exit ?? metadata?.exitCode ?? metadata?.exit
     const exitCode = typeof rawExit === 'number' && Number.isSafeInteger(rawExit) ? rawExit : undefined
 
-    if (!rawUpdate.execution && (kind === 'execute' || rawCmd || exitCode !== undefined)) {
-      const execution: Record<string, unknown> = {
+    let nextExecution = known?.execution
+    if (baseUpdate.execution) {
+      nextExecution = completeExecution(known?.execution, commandExecution(baseUpdate.execution))
+      if (nextExecution) extra.execution = nextExecution
+    } else if (kind === 'execute' || rawCmd || exitCode !== undefined || known?.execution) {
+      const hasSplitStreams = stdout !== undefined || stderr !== undefined
+      const patch = commandExecution({
         ...(command ? { command } : {}),
-        ...(output !== undefined ? { output } : {}),
+        ...(stdout !== undefined ? { stdout } : {}),
+        ...(stderr !== undefined ? { stderr } : {}),
+        ...(!hasSplitStreams && output !== undefined ? { output } : {}),
         ...(exitCode !== undefined ? { exitCode } : {}),
-      }
-      if (Object.keys(execution).length) extra.execution = execution
-    } else if (rawUpdate.status === 'failed' && typeof rawUpdate.error !== 'string') {
-      const errText = extractAcpToolError(rawUpdate, rawOutput, rawUpdate.content)
+      })
+      nextExecution = completeExecution(known?.execution, patch)
+      if (nextExecution) extra.execution = nextExecution
+    }
+
+    if (baseUpdate.status === 'failed' && typeof baseUpdate.error !== 'string') {
+      const errText = extractAcpToolError(baseUpdate, rawOutput, baseUpdate.content)
       if (errText) extra.error = errText
-    } else if (rawUpdate.status !== 'failed' && !diffs && !rawUpdate.read && !rawUpdate.search && output && (kind === 'search' || kind === 'fetch' || kind === 'read')) {
+    } else if (!nextExecution && baseUpdate.status !== 'failed' && !diffs && !baseUpdate.read && !baseUpdate.search && output && (kind === 'search' || kind === 'fetch' || kind === 'read')) {
       const preview = buildSearchOrFetchPreview(kind, resolvedTitle, rawInput, output)
       if (preview?.read) extra.read = preview.read
       if (preview?.search) extra.search = preview.search
     }
 
-    return Object.keys(extra).length ? { ...rawUpdate, ...extra } : rawUpdate
+    if (toolCallId) {
+      toolMeta.set(toolCallId, {
+        kind,
+        title: resolvedTitle,
+        rawInput,
+        execution: nextExecution,
+        hasLocations: Boolean(known?.hasLocations || incomingLocations || extra.locations),
+      })
+      if (toolMeta.size > 128) {
+        const oldest = toolMeta.keys().next()
+        if (!oldest.done) toolMeta.delete(oldest.value)
+      }
+    }
+
+    return Object.keys(extra).length ? { ...baseUpdate, ...extra } : baseUpdate
   }
 }
 
@@ -545,11 +577,28 @@ export async function startAcpSession({
   let currentOptions: EngineOption[] = []
   let legacyConfig = false
   let supportsClose = false
-  let capabilities: { image?: boolean; audio?: boolean; imageMimeTypes?: readonly string[]; fork?: boolean } = {}
+  let agentSupportsImage = false
+  let agentSupportsAudio = false
+  let agentSupportsFork = false
   let replay: ReturnType<typeof createReplayAccumulator> | undefined
   let turn: { sent: boolean; cancelled: boolean; timer?: NodeJS.Timeout } | undefined
   let transportError: unknown
   let closing: Promise<void> | undefined
+
+  function currentCapabilities() {
+    const imageMimeTypes = dsh?.controls.imageMimeTypes
+    const image = agentSupportsImage && (!dsh || Boolean(imageMimeTypes?.length))
+    return {
+      image,
+      audio: agentSupportsAudio,
+      ...(image && imageMimeTypes?.length ? { imageMimeTypes } : {}),
+      ...(agentSupportsFork ? { fork: true } : {}),
+    }
+  }
+
+  function redactError(message: string): string {
+    return dsh?.token ? message.replaceAll(dsh.token, '[redacted]') : message
+  }
 
   const exited = new Promise<true>(done => child.once('close', async (code, exitSignal) => {
     await reading
@@ -626,7 +675,7 @@ export async function startAcpSession({
       }
       if (rawUpdate.sessionUpdate === 'current_mode_update') {
         if (typeof rawUpdate.currentModeId !== 'string') return
-        acpOptions = acpOptions.map(option => option.id === 'mode' ? { ...option, currentValue: rawUpdate.currentModeId as string } : option)
+        acpOptions = acpOptions.map(option => (option.id === 'mode' || option.category === 'mode') ? { ...option, currentValue: rawUpdate.currentModeId as string } : option)
         currentOptions = mergeSessionOptions(acpOptions, dsh)
         emit('update', { update: { sessionUpdate: 'config_option_update', configOptions: currentOptions } })
         return
@@ -638,7 +687,7 @@ export async function startAcpSession({
     if (method === 'session/request_permission' && id != null) {
       const params = message.params as Permission | undefined
       const key = params?.toolCall?.toolCallId
-      if (!turn?.sent || turn.cancelled || closing || !key || (params.sessionId && params.sessionId !== sessionId) || permissions.has(key)) {
+      if (!turn?.sent || turn.cancelled || closing || !key || !Array.isArray(params?.options) || (params.sessionId && params.sessionId !== sessionId) || permissions.has(key)) {
         send({ id, result: cancelledPermission })
       } else {
         permissions.set(key, { id, options: params.options })
@@ -684,7 +733,7 @@ export async function startAcpSession({
     pending.delete(id)
     clearTimeout(entry.timer)
     if (error) {
-      entry.reject(Object.assign(new Error(typeof error.message === 'string' ? error.message : `${label} ACP request failed`), { rpcCode: error.code }))
+      entry.reject(Object.assign(new Error(redactError(typeof error.message === 'string' ? error.message : `${label} ACP request failed`)), { rpcCode: error.code }))
     } else {
       entry.resolve(result)
     }
@@ -703,8 +752,9 @@ export async function startAcpSession({
   }
 
   function cancelElicitations() {
-    for (const { id } of elicitations.values()) {
+    for (const [key, { id }] of elicitations.entries()) {
       try { send({ id, result: { action: 'cancel' } }) } catch {}
+      emit('elicitation_resolved', { id: key })
     }
     elicitations.clear()
   }
@@ -769,9 +819,13 @@ export async function startAcpSession({
     requireOpen()
     if (turn) throw new Error(`A ${label} turn is already running`)
     const content: PromptBlock[] = text ? [{ type: 'text', text }] : []
+    const caps = currentCapabilities()
     for (const { type, mimeType, data } of attachments) {
-      if ((type !== 'image' && type !== 'audio') || !capabilities[type]) {
+      if ((type !== 'image' && type !== 'audio') || !caps[type]) {
         throw new Error(`${label} ACP does not support ${type} attachments`)
+      }
+      if (type === 'image' && caps.imageMimeTypes?.length && !caps.imageMimeTypes.includes(mimeType)) {
+        throw new Error(`${label} ACP does not support ${mimeType} image attachments`)
       }
       content.push({ type, mimeType, data })
     }
@@ -871,36 +925,60 @@ export async function startAcpSession({
     })
     if (initialized?.protocolVersion !== 1) throw new Error(`Unsupported ${label} ACP protocol version`)
     const agent = initialized.agentCapabilities
-    const supportsFork = Boolean(agent?.sessionCapabilities?.fork || agent?.session_capabilities?.fork)
+    agentSupportsFork = Boolean(agent?.sessionCapabilities?.fork || agent?.session_capabilities?.fork)
     const closeCap = agent?.sessionCapabilities?.close ?? agent?.session_capabilities?.close
     supportsClose = closeCap !== undefined && closeCap !== false
-    const supportsImage = agent?.promptCapabilities?.image === true
-    capabilities = {
-      image: supportsImage,
-      audio: agent?.promptCapabilities?.audio === true,
-      ...(supportsImage && dsh?.controls.imageMimeTypes.length ? { imageMimeTypes: dsh.controls.imageMimeTypes } : {}),
-      ...(supportsFork ? { fork: true } : {}),
-    }
+    agentSupportsImage = agent?.promptCapabilities?.image === true
+    agentSupportsAudio = agent?.promptCapabilities?.audio === true
+    const supportsLoad = agent?.loadSession === true || agent?.sessionCapabilities?.load != null || agent?.session_capabilities?.load != null
+    const supportsResume = agent?.sessionCapabilities?.resume != null || agent?.session_capabilities?.resume != null
     const params = { cwd: directory, mcpServers: filterMcpServers(mcpServers, agent?.mcpCapabilities) }
     let session: SessionReply | undefined
     let replayed: { role: 'user' | 'assistant'; text: string }[] | undefined
+    const loadSession = async (captureHistory: boolean) => {
+      replay = createReplayAccumulator()
+      try {
+        const reply = await request('session/load', { ...params, sessionId: resumeId }, 90_000)
+        if (captureHistory) replayed = replay.finish()
+        return reply
+      } finally {
+        replay = undefined
+      }
+    }
     if (forkFrom) {
-      if (!supportsFork) throw Object.assign(new Error(`${label} ACP does not support session forking`), { status: 409 })
+      if (!agentSupportsFork) throw Object.assign(new Error(`${label} ACP does not support session forking`), { status: 409 })
       session = await request('session/fork', { ...params, sessionId: forkFrom }, 90_000)
     } else if (resumeId) {
-      if (replayHistory && (agent?.loadSession === true || agent?.sessionCapabilities?.load != null)) {
-        replay = createReplayAccumulator()
+      let loaded = false
+      if (replayHistory && supportsLoad) {
         try {
-          session = await request('session/load', { ...params, sessionId: resumeId }, 90_000)
-          replayed = replay.finish()
+          session = await loadSession(true)
+          loaded = true
         } catch {
           signal.throwIfAborted()
           requireOpen()
-        } finally {
-          replay = undefined
         }
       }
-      if (!replayed) session = await request('session/resume', { ...params, sessionId: resumeId })
+      if (!loaded) {
+        if (supportsResume || !supportsLoad) {
+          try {
+            session = await request('session/resume', { ...params, sessionId: resumeId })
+            loaded = true
+          } catch (error) {
+            if ((error as { rpcCode?: unknown })?.rpcCode === -32601 && supportsLoad) {
+              signal.throwIfAborted()
+              requireOpen()
+              session = await loadSession(Boolean(replayHistory))
+              loaded = true
+            } else {
+              throw error
+            }
+          }
+        } else {
+          session = await loadSession(false)
+          loaded = true
+        }
+      }
     } else {
       session = await request('session/new', params)
     }
@@ -908,8 +986,10 @@ export async function startAcpSession({
     if (typeof sessionId !== 'string' || !sessionId) throw new Error(`${label} ACP did not return a session ID`)
     if (resumeId && sessionId !== resumeId) throw new Error(`${label} did not reopen the requested conversation`)
     const normalized = normalizeLegacySessionOptions(session)
-    acpOptions = normalized.options
-    legacyConfig = normalized.legacy
+    if (normalized.hasOptions) {
+      acpOptions = normalized.options
+      legacyConfig = normalized.legacy
+    }
     currentOptions = mergeSessionOptions(acpOptions, dsh)
     signal.throwIfAborted()
     requireOpen()
@@ -917,7 +997,7 @@ export async function startAcpSession({
     return {
       id: sessionId,
       get options() { return currentOptions },
-      get capabilities() { return capabilities },
+      get capabilities() { return currentCapabilities() },
       prompt,
       configure,
       approve,

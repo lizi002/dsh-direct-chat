@@ -146,6 +146,7 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
     reject: (cause: unknown) => void;
     confirmed?: boolean;
     handedOff?: boolean;
+    ended?: boolean;
   };
   let steering: Steering | undefined;
   const activeSteering = () => steering;
@@ -224,7 +225,7 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
         // ACP user input updates omit the prompt request ID.
         if (turn?.echo && matchesPromptEcho(turn.echo, update.content)) {
           turn.echo = undefined;
-        } else if (steering && !steering.confirmed && matchesPromptEcho(steering.echo, update.content)) {
+        } else if (!supportsTurnUsage && steering && !steering.confirmed && !steering.ended && matchesPromptEcho(steering.echo, update.content)) {
           const current = steering;
           if (!pending.has(current.id)) return;
           current.confirmed = true;
@@ -347,8 +348,18 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
       reject: settled.reject,
     };
     rpc.then(
-      result => { if (!attempt.handedOff) settled.resolve(result); },
-      error => { if (!attempt.handedOff) settled.reject(error); },
+      result => {
+        if (attempt.handedOff) return;
+        attempt.ended = true;
+        if (steering === attempt) steering = undefined;
+        settled.resolve(result);
+      },
+      error => {
+        if (attempt.handedOff) return;
+        attempt.ended = true;
+        if (steering === attempt) steering = undefined;
+        settled.reject(error);
+      },
     );
     steering = attempt;
     const abortWait = () => endSteering(attempt);
@@ -360,13 +371,18 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
     } finally {
       wait?.removeEventListener('abort', abortWait);
       clearTimeout(attempt.timer);
-      if (!attempt.handedOff) pending.delete(attempt.id);
+      if (!attempt.handedOff) {
+        attempt.ended = true;
+        pending.delete(attempt.id);
+      }
       if (steering === attempt) steering = undefined;
     }
   }
 
   function endSteering(attempt: Steering) {
-    if (attempt.handedOff || attempt.confirmed) return;
+    if (attempt.handedOff || attempt.confirmed || attempt.ended) return;
+    attempt.ended = true;
+    if (steering === attempt) steering = undefined;
     pending.delete(attempt.id);
     attempt.reject(Object.assign(new Error('AGY did not confirm the follow-up. Check the conversation before retrying.'),
       { status: 409, code: 'steering_unconfirmed' }));
@@ -414,7 +430,7 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
         // prompt RPC resolves immediately with stopReason: "end_turn" (with or without
         // accumulated usage), while the follow-up RPC owns the remaining cascade.
         const next = activeSteering();
-        if (supportsTurnUsage && next && !turn.cancelled && result?.stopReason === 'end_turn') {
+        if (supportsTurnUsage && next && !next.ended && pending.has(next.id) && !turn.cancelled && result?.stopReason === 'end_turn') {
           if (result.usage) emitSegmentUsage(result.usage);
           steering = undefined;
           next.handedOff = true;

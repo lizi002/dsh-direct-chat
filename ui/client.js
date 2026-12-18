@@ -26637,19 +26637,19 @@ function describeTool(tool, t) {
   const execution = tool.execution;
   const locations = Array.isArray(tool.locations) ? tool.locations : [];
   const rawTitle = typeof tool.title === "string" ? tool.title.trim() : "";
-  const webSearch = tool.kind === "search" ? /^(?:Web search|WebSearch)(?::\s*(.*))?$/.exec(rawTitle) : null;
+  const webSearch = tool.kind === "search" ? /^(?:web[ _-]?search|search_web)(?::\s*([\s\S]*))?$/i.exec(rawTitle) : null;
   const kind = webSearch ? "webSearch" : tool.kind;
   const knownKind = kind != null && Object.hasOwn(toolIcons, kind);
   const Icon = knownKind ? toolIcons[kind] : import_dsh_client_ui_primitives26.IconSparkleRegular;
   const title = knownKind ? t(`activity.${kind}`) : tool.title || t("permission.tool");
-  const command = execution?.command?.trim() || (tool.kind === "execute" && typeof tool.title === "string" ? tool.title.trim() : "");
+  const command = execution?.command?.trim() || (tool.kind === "execute" && rawTitle && !/^(?:execute|bash|sh|shell|run_command|terminal)$/i.test(rawTitle) ? rawTitle : "");
   const shell = /^(?:\/[^\s]+\/)?(bash|sh|zsh|fish)\s+-[a-z]*c\s+/.exec(command);
   const script = shell ? command.slice(shell[0].length).replace(/^(['"])([\s\S]*)\1$/, "$2") : command;
   const lines = script.split("\n").map((line2) => line2.trim()).filter(Boolean);
   const preview2 = lines.find((line2) => !/^(?:cd\s|[A-Za-z_][A-Za-z0-9_]*=)/.test(line2)) || lines[0] || "";
   const detailedCommand = Boolean(command && (shell || lines.length > 1 || command.length > 88));
-  const prefixedDetail = webSearch ? webSearch[1] : knownKind ? /^[A-Za-z_][A-Za-z0-9_-]*:\s+(.+)$/.exec(rawTitle)?.[1] : void 0;
-  const looseDetail = !prefixedDetail && !webSearch && (kind === "search" || kind === "fetch") && rawTitle ? /^(?:grep|glob|find|search|web[ _-]?search|fetch|web[ _-]?fetch|read_url_content)$/i.test(rawTitle) ? void 0 : rawTitle.replace(/^(?:grep|glob|find|search|web[ _-]?search|fetch|web[ _-]?fetch)\s+/i, "").trim() || void 0 : void 0;
+  const prefixedDetail = webSearch ? webSearch[1]?.trim() || void 0 : knownKind ? /^[A-Za-z_][A-Za-z0-9_-]*:\s+([\s\S]+)$/.exec(rawTitle)?.[1] : void 0;
+  const looseDetail = !prefixedDetail && !webSearch && (kind === "search" || kind === "fetch") && rawTitle ? /^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|read_url_content)$/i.test(rawTitle) ? void 0 : rawTitle.replace(/^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|read_url_content)\s+/i, "").trim() || void 0 : void 0;
   const summary = detailedCommand ? preview2.slice(0, 84) + (preview2.length > 84 || lines.length > 1 ? "\u2026" : "") : command || prefixedDetail || looseDetail || (knownKind ? "" : rawTitle);
   return { execution, locations, Icon, title, command, detailedCommand, summary };
 }
@@ -26760,10 +26760,12 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
   const { toolCallId } = tool;
   const sharedDisclosure = execution && toolCallId && toggleExecution;
   const open = sharedDisclosure ? expandedTools?.has(toolCallId) ?? false : localOpen;
-  const expandable = Boolean(execution || detailedCommand || diffs || read || search || errorText) || locations.length > 1;
   const status = running ? tool.status : stopped && execution ? "activity.stopped" : failed ? "failed" : execution && tool.status === "completed" ? "completed" : void 0;
   const firstErrorLine = errorText ? errorText.split("\n", 1)[0].trim() : "";
   const showLocations = locations.length > 0 && !(tool.kind === "execute" && summary);
+  const slotContent = renderToolSlot?.(tool);
+  const hasSlotContent = slotContent != null && slotContent !== false;
+  const expandable = Boolean(execution || detailedCommand || diffs || read || search || errorText || hasSlotContent) || showLocations && locations.length > 1;
   return /* @__PURE__ */ (0, import_jsx_runtime50.jsxs)(
     import_dsh_client_ui_primitives26.DisclosureRow,
     {
@@ -26772,7 +26774,7 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
       running,
       open: open && expandable,
       expandable,
-      expandOnRowClick: !showLocations || Boolean(diffs || read || search || errorText),
+      expandOnRowClick: !showLocations || Boolean(diffs || read || search || errorText || hasSlotContent),
       keepContentWhenOpen: true,
       onToggle: () => sharedDisclosure ? sharedDisclosure(toolCallId) : setLocalOpen((value) => !value),
       collapsedContent: /* @__PURE__ */ (0, import_jsx_runtime50.jsxs)(import_jsx_runtime50.Fragment, { children: [
@@ -26791,7 +26793,10 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
         ] }) : status && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("small", { className: "dchat-flow-status", "data-failed": failed || void 0, children: t(status) })
       ] }),
       children: [
-        open && (execution ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(CommandDetails, { execution, command, exitCode, running, failed, stopped, t }) : errorText ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("pre", { className: "dchat-flow-error", children: errorText }) : diffs ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(import_dsh_client_ui_primitives26.DiffBlock, { diffs, maxLines: 9, labels: diffLabels, className: "dchat-flow-diff" }) : read ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(
+        open && (execution ? /* @__PURE__ */ (0, import_jsx_runtime50.jsxs)(import_jsx_runtime50.Fragment, { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(CommandDetails, { execution, command, exitCode, running, failed, stopped, t }),
+          errorText && execution.output === void 0 && execution.stdout === void 0 && execution.stderr === void 0 && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("pre", { className: "dchat-flow-error", children: errorText })
+        ] }) : errorText ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("pre", { className: "dchat-flow-error", children: errorText }) : diffs ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(import_dsh_client_ui_primitives26.DiffBlock, { diffs, maxLines: 9, labels: diffLabels, className: "dchat-flow-diff" }) : read ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(
           import_dsh_client_ui_primitives26.ReadBlock,
           {
             label: read.label,
@@ -26804,7 +26809,7 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
           }
         ) : search ? /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(import_dsh_client_ui_primitives26.SearchBlock, { ...search, maxLines: 8, labels: searchLabels, className: "dchat-flow-search" }) : detailedCommand && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("pre", { className: "dchat-flow-command", children: command })),
         showLocations && locations.length > 1 && /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("ul", { className: "dchat-flow-files", children: locations.slice(1).map((location, index2) => /* @__PURE__ */ (0, import_jsx_runtime50.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime50.jsx)(FileLocation, { location, openFile, t }) }, index2)) }),
-        renderToolSlot?.(tool)
+        slotContent
       ]
     }
   );
@@ -27270,6 +27275,7 @@ function NativeSyncAction({ id, summary, refreshHistory, t }) {
       {
         id,
         busy,
+        canAdopt: !summary?.readOnly,
         close: () => setPreviewOpen(false),
         onAdopted: () => {
           setPreviewOpen(false);
@@ -27331,6 +27337,10 @@ function NativeHistoryPreview({ id, busy, canAdopt = true, close, onAdopted, t }
   const adoptingRef = (0, import_react52.useRef)(false);
   (0, import_react52.useEffect)(() => {
     let active = true;
+    setMessages(null);
+    setVisibleCount(PREVIEW_INITIAL_LIMIT);
+    setFailed(false);
+    setAdoptError("");
     sessionAction(id, "native-preview", {}).then((result) => {
       if (!active) return;
       if (Array.isArray(result?.messages)) {
@@ -34828,13 +34838,15 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
   const modelTriggerRef = (0, import_react78.useRef)(null);
   const [commandDialog, setCommandDialog] = (0, import_react78.useState)(null);
   const [manualHandoffRequest, setManualHandoffRequest] = (0, import_react78.useState)(null);
+  const activePromptEcho = !blank && promptEcho && promptEcho.id === id && allMessages.length <= promptEcho.start ? promptEcho : null;
+  const displayedDraft = activePromptEcho ? "" : draft;
   const input = (0, import_react78.useRef)(null);
   (0, import_react78.useLayoutEffect)(() => {
     const el = input.current;
     if (!el || globalThis.CSS?.supports?.("field-sizing", "content")) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
-  }, [draft, blank]);
+  }, [displayedDraft, blank]);
   const fileInput = (0, import_react78.useRef)(null);
   const reviewInput = (0, import_react78.useRef)(() => false);
   const focusReviewInput = (0, import_react78.useRef)(false);
@@ -35207,7 +35219,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
     }
     const echo = delivery === "queue" ? pendingQueueSubmission(effectiveText, files, capabilities) : null;
     if (echo) setQueueEcho(echo);
-    const optimistic = delivery === void 0 && id ? { id, text: effectiveText || files.map((file) => file.name).join(", "), start: allMessages.length, startedAt: Date.now() } : null;
+    const optimistic = delivery === void 0 && !blank && id ? { id, text: effectiveText || files.map((file) => file.name).join(", "), start: allMessages.length, startedAt: Date.now() } : null;
     if (optimistic) setPromptEcho(optimistic);
     try {
       await submitPrompt(async (media = capabilities) => {
@@ -35437,8 +35449,6 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
   };
   const activeSteerEcho = steerEcho ?? (session?.steering ? { id: session.id, ...session.steering } : null);
   const waitingText = pendingSteerText(activeSteerEcho, session);
-  const activePromptEcho = promptEcho && promptEcho.id === id && allMessages.length <= promptEcho.start ? promptEcho : null;
-  const displayedDraft = activePromptEcho ? "" : draft;
   const historyIndexRef = (0, import_react78.useRef)(null);
   (0, import_react78.useEffect)(() => {
     historyIndexRef.current = null;
@@ -35493,11 +35503,12 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
         ready,
         busy,
         pending: pending2,
+        readOnly,
         nativeConflict,
         stop: busy && ready && !stopBlocked ? stopCurrentTurn : null
       });
     }
-  }, [blank, id, runtimeTools.tools, busy, ready, pending2, stopBlocked, nativeConflict, stopCurrentTurn, onRuntimeSummary]);
+  }, [blank, id, runtimeTools.tools, busy, ready, pending2, readOnly, stopBlocked, nativeConflict, stopCurrentTurn, onRuntimeSummary]);
   const resolvedActiveTurn = (followingTail ? null : activeTurn) ?? turnItems.at(-1)?.turn ?? null;
   const showLiveActivity = hasLiveActivity && (transcriptPolicyState.stepGrouping !== "collapsed" || transcriptPolicyState.liveProcessDetail);
   const renderMessageArticle = (message, i, { suppressActivity, actions, forkIndex, forkDisabledReason }) => {
@@ -36096,7 +36107,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
                       },
                       children: [
                         commandPicker.dropdown,
-                        attachments.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime77.jsx)(
+                        !activePromptEcho && attachments.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime77.jsx)(
                           Attachments,
                           {
                             items: attachments.map(({ id: id2, file }) => ({ id: id2, name: file.name })),
@@ -36108,7 +36119,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
                             t
                           }
                         ),
-                        stagedCommand && /* @__PURE__ */ (0, import_jsx_runtime77.jsx)("div", { className: "dchat-staged-commands", children: /* @__PURE__ */ (0, import_jsx_runtime77.jsxs)("span", { className: "dchat-staged-command", children: [
+                        !activePromptEcho && stagedCommand && /* @__PURE__ */ (0, import_jsx_runtime77.jsx)("div", { className: "dchat-staged-commands", children: /* @__PURE__ */ (0, import_jsx_runtime77.jsxs)("span", { className: "dchat-staged-command", children: [
                           /* @__PURE__ */ (0, import_jsx_runtime77.jsxs)("span", { className: "dchat-staged-command-label", children: [
                             "/",
                             stagedTitle || stagedCommand,

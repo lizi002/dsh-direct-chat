@@ -86,6 +86,12 @@ function validate(input) {
       throw new Error("Direct-chat engine meta.icon must be an inline base64 data:image/* URI within 64 KiB");
     }
   }
+  if (definition.dshProtocol !== void 0) {
+    if (!protocolWire(definition.dshProtocol)) {
+      throw new Error(`Unsupported direct-chat engine dshProtocol: ${String(definition.dshProtocol)}`);
+    }
+    entry.dshProtocol = definition.dshProtocol;
+  }
   if (definition.isolation !== void 0) {
     if (!hasProperties(definition.isolation) || typeof definition.isolation.env !== "function") {
       throw new Error("Direct-chat engine isolation requires an env function");

@@ -546,4 +546,194 @@ test('createAcpToolNormalizer populates search/fetch titles, previews, and faile
   const editDiffs = editDone.diffs as Array<{ path: string }>
   assert.equal(editDiffs?.[0]?.path, '/repo/a.ts')
   assert.deepEqual(editDone.locations, [{ path: '/repo/a.ts' }])
+
+  // Follow-up tool_call_update preserves accumulated execution output/exitCode, strips nulls,
+  // supports separate stdout/stderr, and keeps failed execute error text.
+  normalize({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'e-seq',
+    kind: 'execute',
+    title: 'Bash',
+    status: 'in_progress',
+    rawInput: { command: 'npm test' },
+  })
+  const execMid = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'e-seq',
+    status: 'in_progress',
+    title: null,
+    locations: null,
+    rawInput: {},
+    rawOutput: { stdout: 'running...\n', stderr: 'warn: slow\n' },
+  })
+  assert.equal(execMid.title, 'Bash', 'null title must not overwrite known title')
+  assert.equal('locations' in execMid, false, 'null optional fields should be stripped from tool_call_update')
+  assert.deepEqual(execMid.execution, { command: 'npm test', stdout: 'running...\n', stderr: 'warn: slow\n' })
+
+  const execEnd = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'e-seq',
+    status: 'failed',
+    rawOutput: { exitCode: 1, error: 'Command failed with exit code 1' },
+  })
+  assert.deepEqual(execEnd.execution, { command: 'npm test', stdout: 'running...\n', stderr: 'warn: slow\n', exitCode: 1 })
+  assert.equal(execEnd.error, 'Command failed with exit code 1')
+
+  // Windows drive-letter grep matches are parsed cleanly.
+  const winSearch = normalize({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'win-s',
+    kind: 'search',
+    status: 'completed',
+    rawOutput: { output: 'C:\\repo\\src\\app.ts:42:export const x = 1' },
+  })
+  const winPreview = winSearch.search as { kind: string; files: Array<{ path: string; matches: Array<{ lineNumber: number }> }> }
+  assert.equal(winPreview?.kind, 'matches')
+  assert.equal(winPreview?.files[0]?.path, 'C:\\repo\\src\\app.ts')
+  assert.equal(winPreview?.files[0]?.matches[0]?.lineNumber, 42)
+})
+
+test('ACP session handles dynamic DSH vision capabilities, session/load resume fallback, and fork DSH forwarding', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-acp-review-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const script = join(dir, 'mock-acp-review.mjs')
+  await writeFile(script, `
+import readline from 'node:readline'
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n')
+
+rl.on('line', line => {
+  if (!line.trim()) return
+  const { id, method, params } = JSON.parse(line)
+  if (method === 'initialize') {
+    send({
+      id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          promptCapabilities: { image: true },
+          loadSession: true,
+          sessionCapabilities: { fork: {} },
+        },
+      },
+    })
+    return
+  }
+  if (method === 'session/new') {
+    send({
+      method: 'session/update',
+      params: {
+        sessionId: 'dyn-1',
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'build', options: [{ value: 'build', name: 'Build' }] }],
+        },
+      },
+    })
+    send({ id, result: { sessionId: 'dyn-1' } })
+    return
+  }
+  if (method === 'session/load') {
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'replayed' } } } })
+    send({ id, result: {} })
+    return
+  }
+  if (method === 'session/fork') {
+    send({ id, result: { sessionId: 'forked-dsh-1' } })
+    return
+  }
+  if (method === 'session/prompt') {
+    send({ id, result: { stopReason: 'end_turn' } })
+  }
+})
+`)
+
+  const engine = createAcpEngine({
+    id: 'review-acp',
+    label: 'Review ACP',
+    command: process.execPath,
+    args: [script],
+    dshProtocol: 'openai-responses',
+    acpHistory: false,
+  })
+  const controller = new AbortController()
+  let currentModel = 'vision-model'
+  let mimes: string[] = ['image/png']
+  const dsh = {
+    protocol: 'openai-responses' as const,
+    baseUrl: 'http://127.0.0.1:43210',
+    token: 'secret-token-xyz',
+    controls: {
+      get model() { return currentModel },
+      models: [
+        { id: 'vision-model', name: 'Vision', routeMode: 'converted' as const },
+        { id: 'text-only', name: 'Text Only', routeMode: 'converted' as const },
+      ],
+      get imageMimeTypes() { return mimes },
+      get effort() { return undefined },
+      async setModel(value: string) {
+        currentModel = value
+        mimes = value === 'text-only' ? [] : ['image/png']
+      },
+      setEffort() {},
+      setTitleModel() {},
+    },
+  }
+
+  // 1) Dynamic vision capabilities + config_option_update preserved when session/new omits configOptions.
+  const session = await engine.start({ cwd: dir, engine: 'review-acp', dsh, replayHistory: false, signal: controller.signal, emit() {} })
+  try {
+    assert.equal(session.capabilities?.image, true)
+    assert.deepEqual(session.capabilities?.imageMimeTypes, ['image/png'])
+    assert.ok(session.options.some(o => o.id === 'mode'), 'config_option_update pushed during session/new must not be wiped')
+    await assert.rejects(
+      async () => { await session.prompt('bad mime', [{ type: 'image', name: 'pic.webp', mimeType: 'image/webp', data: 'AA==' }]) },
+      /image\/webp/,
+    )
+    await session.configure('model', 'text-only')
+    assert.equal(session.capabilities?.image, false)
+    assert.equal(session.capabilities?.imageMimeTypes, undefined)
+    await assert.rejects(
+      async () => { await session.prompt('no vision', [{ type: 'image', name: 'pic.png', mimeType: 'image/png', data: 'AA==' }]) },
+      /does not support image/,
+    )
+  } finally {
+    await session.close()
+  }
+
+  // 2) Resume with replayHistory=false falls back to session/load when session/resume is unadvertised, without emitting history.
+  let historyEmitted = false
+  const resumed = await engine.start({
+    cwd: dir,
+    engine: 'review-acp',
+    resumeId: 'dyn-1',
+    replayHistory: false,
+    signal: controller.signal,
+    emit(event, _payload) { if (event === 'history') historyEmitted = true },
+  })
+  try {
+    assert.equal(resumed.id, 'dyn-1')
+    assert.equal(historyEmitted, false)
+  } finally {
+    await resumed.close()
+  }
+
+  // 3) Fork forwards dsh connection so DSH options/capabilities stay attached on forked sessions.
+  currentModel = 'vision-model'
+  mimes = ['image/png']
+  const forked = await engine.fork!({
+    cwd: dir,
+    engine: 'review-acp',
+    sourceId: 'dyn-1',
+    dsh,
+    signal: controller.signal,
+    emit() {},
+  } as Parameters<NonNullable<typeof engine.fork>>[0])
+  try {
+    assert.equal(forked.id, 'forked-dsh-1')
+    assert.equal(forked.options.find(o => o.id === 'model')?.currentValue, 'vision-model')
+    assert.equal(forked.capabilities?.image, true)
+  } finally {
+    await forked.close()
+  }
 })

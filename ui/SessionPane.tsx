@@ -246,13 +246,15 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const [commandDialog, setCommandDialog] = useState<'mcp' | 'review' | 'compact' | null>(null)
   const [manualHandoffRequest, setManualHandoffRequest] = useState<ComponentProps<typeof ManualHandoffModal>['request'] | null>(null)
+  const activePromptEcho = !blank && promptEcho && promptEcho.id === id && allMessages.length <= promptEcho.start ? promptEcho : null
+  const displayedDraft = activePromptEcho ? '' : draft
   const input = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
     const el = input.current
     if (!el || globalThis.CSS?.supports?.('field-sizing', 'content')) return
     el.style.height = 'auto'
     el.style.height = `${el.scrollHeight}px`
-  }, [draft, blank])
+  }, [displayedDraft, blank])
   const fileInput = useRef<HTMLInputElement>(null)
   const reviewInput = useRef<(format: Parameters<typeof appendReviewQuote>[1]) => boolean>(() => false)
   const focusReviewInput = useRef(false)
@@ -617,7 +619,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     }
     const echo = delivery === 'queue' ? pendingQueueSubmission(effectiveText, files, capabilities) : null
     if (echo) setQueueEcho(echo)
-    const optimistic = delivery === undefined && id
+    const optimistic = delivery === undefined && !blank && id
       ? { id, text: effectiveText || files.map(file => file.name).join(', '), start: allMessages.length, startedAt: Date.now() }
       : null
     if (optimistic) setPromptEcho(optimistic)
@@ -814,8 +816,6 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   }
   const activeSteerEcho = steerEcho ?? (session?.steering ? { id: session.id, ...session.steering } : null)
   const waitingText = pendingSteerText(activeSteerEcho, session)
-  const activePromptEcho = promptEcho && promptEcho.id === id && allMessages.length <= promptEcho.start ? promptEcho : null
-  const displayedDraft = activePromptEcho ? '' : draft
   const historyIndexRef = useRef<number | 'bottom' | null>(null)
   useEffect(() => { historyIndexRef.current = null }, [id, target.key])
   const agyPlacement = useMemo(() => placeAgyReviewArtifacts(allMessages, agyArtifacts), [allMessages, agyArtifacts])
@@ -870,11 +870,12 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
         ready,
         busy,
         pending,
+        readOnly,
         nativeConflict,
         stop: busy && ready && !stopBlocked ? stopCurrentTurn : null,
       })
     }
-  }, [blank, id, runtimeTools.tools, busy, ready, pending, stopBlocked, nativeConflict, stopCurrentTurn, onRuntimeSummary])
+  }, [blank, id, runtimeTools.tools, busy, ready, pending, readOnly, stopBlocked, nativeConflict, stopCurrentTurn, onRuntimeSummary])
 
   const resolvedActiveTurn = (followingTail ? null : activeTurn) ?? turnItems.at(-1)?.turn ?? null
   const showLiveActivity = hasLiveActivity && (transcriptPolicyState.stepGrouping !== 'collapsed' || transcriptPolicyState.liveProcessDetail)
@@ -1259,12 +1260,12 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
           stage(Array.from(event.dataTransfer.files))
         }}>
         {commandPicker.dropdown}
-        {attachments.length > 0 && <Attachments items={attachments.map(({ id, file }) => ({ id, name: file.name }))}
+        {!activePromptEcho && attachments.length > 0 && <Attachments items={attachments.map(({ id, file }) => ({ id, name: file.name }))}
           disabled={pending === 'prompt'} remove={id => {
             setError('')
             setAttachments(items => items.filter(item => item.id !== id))
           }} t={t} />}
-        {stagedCommand && <div className="dchat-staged-commands">
+        {!activePromptEcho && stagedCommand && <div className="dchat-staged-commands">
           <span className="dchat-staged-command">
             <span className="dchat-staged-command-label">
               /{stagedTitle || stagedCommand}
