@@ -7,7 +7,7 @@
 3. **Avoid hardcoding**: For provider/model routing, prefer dynamic catalog derivation, `nativeEndpoints` config, and generic protocol discovery over hardcoded URLs, model allowlists, or provider-specific branches.
 4. **Keep state and UI decoupled**: Do not couple DirectChat's composer or state stores to DSH's internal Lexical/input state machines; keep clear boundaries so host upgrades stay painless.
 5. **Broadcast every live status change**: Any mutation to session running/attention/unread state must trigger `broadcastGlobalStatus()` so sidebar and workspace indicators never go stale.
-6. **Keep engines pluggable**: An external `engineModules` adapter using the documented `start`/`prompt` contract should inherit ordinary chat and message delivery without edits to the UI or router. Add optional capabilities only for genuinely engine-specific behavior. DSH native sessions belong to the host; do not register them as CLI engines.
+6. **Keep engines pluggable**: Built-in engines (`claude`, `codex`, `agy`) and external DSH plugins register dynamically through the Cordis `directChat` service (`engines/acp/` provides the generic ACP factory `dsh-direct-chat/acp`, and `ui/public-slots.ts` exposes `dsh-direct-chat/ui-slots`). An external adapter using the documented `start`/`prompt` contract should inherit ordinary chat and message delivery without edits to the UI or router. Add optional capabilities only for genuinely engine-specific behavior. External engines never self-grant DSH provider access (require explicit Settings grant or `dshGrants`). DSH native sessions belong to the host; do not register them as CLI engines.
 7. **Resolve capabilities at the execution boundary**: Callers request an operation. Compose the engine's semantics with the platform where the CLI actually runs, not the browser OS. Specialize only where behavior differs; do not silently change credentials or session identity to compensate for missing support. Track unfinished work and platform verification in [the architecture backlog](docs/project-review.zh-CN.md).
 8. **Prefer functional composition**: Treat engine, connection source, selected configuration, and execution environment as independent inputs. Give an operation only the functions it needs. Separate pure compatibility/planning decisions from credential access, process and persistence effects; avoid a subclass per combination or an all-purpose adapter.
 9. **Keep wire protocols independent**: Map each protocol directly to the DSH contract. Share protocol-neutral operations such as attachment admission, not another adapter's request shapes, stream events, or finish rules.
@@ -51,7 +51,7 @@ For every plugin release (including previews), keep the plugin version independe
 # Required after ANY change under ui/ (commit rebuilt ui/client.js together)
 npm run build:ui
 
-# Regenerate runtime ESM after changing index.mts, registry.mts, engines/*.mts, server/*.mts, or shared/*.mts
+# Regenerate runtime ESM after changing index.mts, registry.mts, engines/**/*.mts, server/*.mts, or shared/*.mts
 npm run build:server
 
 # Run all tests and migration/contract checks, or just a focused suite
@@ -116,8 +116,9 @@ unshare -Ucn --keep-caps bash -eu -c '
 
 ## Repo Map
 
-- `index.mts` — Host plugin entry and HTTP/SSE wiring. `index.mjs` is generated; never edit it directly.
-- `engines/` — CLI adapters (`claude`, `codex`, `agy`).
+- `index.mts` — Host plugin entry, Cordis `directChat` service provider, and HTTP/SSE wiring. `index.mjs` is generated; never edit it directly.
+- `engines/` — Engine adapters split by subdirectory (`common/`, `claude/`, `codex/`, `agy/`, and generic `acp/` factory); each built-in exports a sibling DSH plugin (`plugin.mts`).
+- `ui/public-slots.ts` — Public DSH UI slot contract exported as `dsh-direct-chat/ui-slots`.
 - `server/` — DSH gateway/routing, cross-agent handoff, native history/sync, diff/worktree.
 - `ui/` — React web client & `build.mts` (`→ ui/client.js`).
 - `test/` — `node --test` suites.

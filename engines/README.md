@@ -1,5 +1,56 @@
 # Direct Chat 引擎插件
 
+支持两种方式接入第三方或自定义 CLI 引擎：
+
+## 方式一：标准 DSH 插件（推荐，支持路径 / GitHub / npm 直接安装）
+
+Direct Chat 通过 Cordis 对外提供 `directChat` 服务，内置的 `claude`、`codex`、`agy` 也以同仓独立子组件方式注册（可在 DSH 插件页单独开关）。外部适配器只需写成一个标准 DSH 插件包（自带 `package.json` 和 `cordis.patch.yml`），用户即可在 DSH 插件页或通过 `dsh plugin add` 填入 **本地路径、GitHub 地址或 npm 包名** 直接安装与启停：
+
+```js
+// index.mjs
+import { createAcpEngine } from 'dsh-direct-chat/acp'
+
+export const name = 'direct-chat-my-acp'
+export const inject = ['directChat']
+
+export function apply(ctx) {
+  const engine = createAcpEngine({
+    id: 'my-acp',
+    label: 'My ACP Agent',
+    command: 'my-agent',
+    args: ['acp'],
+    // 可选：若 Agent 支持接入 DSH 本地代理桥，声明协议后即可在设置页一键授权
+    // dshProtocol: 'openai-responses',
+  })
+  ctx.effect(() => ctx.directChat.registerEngine(engine))
+}
+```
+
+如果接入的 CLI 支持 **Agent Client Protocol (ACP)**，使用 `dsh-direct-chat/acp` 的 `createAcpEngine` 即可开箱获得以下通用能力：
+- 自动完成 JSON-RPC 握手、能力协商（图片/音频附件、`session/fork`、`session/close`、MCP 传输过滤）与流式更新；
+- 默认启用 `forkCapability: 'negotiated'`、`replayHistory: true`、`localArchive: true` 与 `acpHistory: true`（握手声明 `sessionCapabilities.list` 时自动通过 `session/list` + `session/load` 发现并回放本机历史，过滤占位空草稿）；
+- 自动兼容新版 `configOptions` 与旧版 `models`/`modes`（`session/set_model` / `session/set_mode` / `current_mode_update`），并将 `tool_call` 执行输出与退出码归一化到命令卡片；
+- 当会话使用 DSH 模型源（`context.dsh`）时，自动接管模型与推理强度（`category: 'thought_level'`）选择并按协议注入标准环境变量默认值（`ANTHROPIC_*` / `OPENAI_*` / `GEMINI_*`），插件也可通过 `env(context)` 自定义注入格式。
+
+需要非 ACP 协议时，直接向 `ctx.directChat.registerEngine(definition)` 传入满足 `EngineDefinition` / `PermissionEngineDefinition` 的对象即可。
+
+> **安全边界**：通过 `ctx.directChat.registerEngine` 动态注册的外部引擎默认**只能使用自身 CLI 凭据**，不能自授权访问 DSH 模型网关。如需启用 DSH 连接源，须由用户在「设置 → CLI 直连 → 引擎与账号」中显式点击授权，或由管理员在 `direct-chat` 配置中声明 `dshGrants`（见下文）。外部引擎的 `meta.icon` 仅允许 `64 KiB` 以内的内联 `data:image/*;base64,...`，拒绝远程图片 URL。
+
+完整的可直接复制发布的 DSH 插件模板见 [examples/acp-dsh-plugin/](../examples/acp-dsh-plugin/README.md)；想直接让 AI 帮你把任意 CLI 适配成独立插件，可复制使用 [AI 适配提示词模板](./ADAPTER-PROMPT.zh-CN.md)。
+
+### 公开前端 UI 插槽（`dsh-direct-chat/ui-slots`）
+
+标准 DSH 插件除了在后端通过 `ctx.directChat.registerEngine()` 注册引擎外，还可在前端通过 `ctx.slots.register()` 向以下 4 个公开插槽挂载自定义 UI，无需修改 Direct Chat 源码：
+
+| 插槽名 | 渲染位置 | 传入的 Owner Props |
+| --- | --- | --- |
+| `direct-chat.message.actions` | 直连消息操作栏 | `{ sessionId, engine, cwd, role, text, messageIndex }` |
+| `direct-chat.tool.card` | 工具活动行内 | `{ sessionId?, engine?, cwd?, tool }` |
+| `direct-chat.composer.actions` | 直连输入框工具栏 | `{ sessionId?, engine, cwd, busy, readOnly, insertText(text) }` |
+| `direct-chat.settings.engine` | 引擎设置展开卡片底部 | `{ engineId, label }` |
+
+## 方式二：本地单文件 `engineModules`
+
 在现有的 Direct Chat Cordis 条目里添加 `config.engineModules`，然后重新载入该配置。每个条目指向 DSH 服务端可读取的本地 ESM 文件，支持绝对路径和 `file:` URL。引擎列表会使用模块声明的名称。
 
 ```yaml
@@ -11,7 +62,7 @@
           - /path/to/echo-engine.mjs
 ```
 
-默认启用 `agy`、`codex` 和 `claude`。可以在同一配置中用 `engines` 指定所需的内置引擎，或传入 `engines: []` 只加载自定义引擎。
+默认安装组合包通过 `direct-chat-claude`、`direct-chat-codex`、`direct-chat-agy` 三个子插件行启用内置引擎；若仅挂载 `dsh-direct-chat` 单行，可用 `engines` 指定内置引擎子集，或传入 `engines: []` 只加载外部引擎。
 
 只加载可信模块。`engineModules` 在插件进程内执行，并非沙箱。授权只控制插件通过标准接口提供的 DSH 访问，不限制模块本身的进程权限。请保护模块路径及其依赖，避免被其他用户替换。
 
@@ -41,17 +92,28 @@ npx tsc echo-engine.mts --strict --module NodeNext --target ES2022 --types node 
 
 ### 可选：使用 DSH 连接源
 
-模块导出的 `EngineDefinition` 声明 `id: 'my-agent'` 和 `dshProtocol: 'anthropic-messages'`。管理员在 `config` 下用对象替换对应的路径条目，不要重复注册：
+模块导出的 `EngineDefinition` 声明 `id: 'my-agent'` 和 `dshProtocol: 'anthropic-messages'`（或 `'openai-responses'` / `'google-generative-ai'`）。可通过以下任一方式显式授权：
 
-```yaml
-engineModules:
-  - path: /path/to/my-agent.mjs
-    dsh:
-      engineId: my-agent
-      protocol: anthropic-messages
-```
+1. **设置页一键授权（推荐）**：通过 `ctx.directChat.registerEngine` 注册且声明了 `dshProtocol` 的外部插件，会在「设置 → CLI 直连 → 引擎与账号」展开卡片顶部自动出现 **「允许使用 DSH 模型源」** 开关。点击后按精确协议持久化授权到 `profiles.json`，无需修改配置或重启，随时可撤销。
+2. **DSH 插件静态配置**：在 `direct-chat` 配置中声明 `dshGrants`：
+   ```yaml
+   - id: direct-chat
+     name: dsh-direct-chat
+     config:
+       dshGrants:
+         - engineId: my-agent
+           protocol: anthropic-messages
+   ```
+3. **`engineModules` 方式**：用对象替换对应的路径条目，不要重复注册：
+   ```yaml
+   engineModules:
+     - path: /path/to/my-agent.mjs
+       dsh:
+         engineId: my-agent
+         protocol: anthropic-messages
+   ```
 
-仅当这个文件导出的 ID 和协议均匹配时才提供 DSH 连接源。字符串路径、动态 `register()`、同名内置 ID、私有钩子均不能代替授权。撤销时改回字符串路径并重载插件；原 DSH 会话仍可查看，不会自动切换到 CLI 凭据。
+仅当导出引擎的 ID 和声明协议均与授权精确匹配时才提供 DSH 连接源。字符串路径、未授权的动态 `registerEngine()`、同名内置 ID、私有钩子均不能代替授权。撤销时在设置页点「撤销 DSH 授权」或移除配置条目并重载插件；原 DSH 会话仍可查看，不会自动切换到 CLI 凭据。
 
 用户选中 DSH 来源时，`start` 和 `fork` 收到 `context.dsh`。`baseUrl` 是本机回环服务根地址，`token` 仅对本会话及授权协议有效，关闭或启动失败即撤销。不要转发到其他主机、写入日志、会话记录或持久配置。插件不下发上游密钥。
 

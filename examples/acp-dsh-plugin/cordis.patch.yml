@@ -1,0 +1,7 @@
+- insert:
+    - id: direct-chat-my-acp
+      name: dsh-direct-chat-acp-template
+      config:
+        command: my-acp-cli
+        args:
+          - acp

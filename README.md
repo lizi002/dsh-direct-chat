@@ -14,7 +14,7 @@ Linux separately upgrades private histories from registered isolated accounts wi
 
 - **Workspace sidebar**: Sidebar refresh registers recognizable CLI project roots (such as Git repositories) with DSH once. Other sessions appear directly under **Ungrouped**, retaining explicit session groups. Removing a workspace keeps files, sessions and groups. To restore it, choose **Add to DSH workspaces** from a session menu. DSH does not expose past removals, so previously removed projects may appear once on upgrade.
 - **Session groups**: Organize native DSH and CLI sessions into collapsible groups inside each workspace. Ungrouped sessions stay in place. Disbanding a group keeps its sessions. Search by group name when sending to an existing CLI session; the recipient is always a session, not a group.
-- **Multi-CLI Direct Integration**: Run and manage `claude`, `codex`, and `agy` sessions from a unified composer and sidebar, with automatic recall of your last-used engine.
+- **Pluggable Multi-CLI & Generic ACP Integration**: Run and manage built-in `claude`, `codex`, and `agy` sessions (registered as independently toggleable sub-plugins) alongside third-party or generic **ACP (Agent Client Protocol)** engines installed as standard DSH plugins via `dsh-direct-chat/acp`, with 4 public UI slots (`dsh-direct-chat/ui-slots`) for custom UI extensions and automatic recall of your last-used engine.
 - **Cross-Agent Handoff**: Use the composer switcher or sidebar to hand off conversation context to a new session, including Native DSH, optionally summarized by the source model.
 - **Native DSH message delivery**: On supported hosts, send a completed native assistant reply to an existing or new CLI session, or send CLI text to an existing DSH session. A native receipt confirms durable admission, not model completion. Native user-message footers and new native destinations are not supported by this action.
 - **Message Actions**: The icon bar appears on user messages and once per completed assistant turn. Copy and default sends use the user message or the final answer. For multi-part assistant replies, the send preview can include all assistant text from that turn, without reasoning, tool records or attachments. Clocks use recorded times only.
@@ -23,7 +23,7 @@ Linux separately upgrades private histories from registered isolated accounts wi
 - **Side questions**: In an existing Claude Code or Codex chat, type `/btw question` for a separate answer outside the main transcript and queue. This requires a supporting CLI version and consumes model usage.
 - **Multi-Account & Profile Isolation**: Manage multiple OAuth or environment-based profiles per CLI with per-session account binding, default profile switching, and quick in-session account management.
 - **Git Worktree Isolation**: Toggle worktree mode before starting a session to choose a base branch and create an isolated Git worktree under `.agents/worktrees/`.
-- **Native History & Archiving**: Import existing terminal CLI sessions, browse merged workspace sources in the sidebar, and archive/restore sessions. **Codex** and **Antigravity (`agy`)** sync with their native CLI archive storage; **Claude Code** has no native archive, so archiving only hides those sessions locally in DSH (restorable anytime in **Settings → CLI session archive**) without modifying local `claude` CLI history.
+- **Native History, Conflict Recovery & Archiving**: Import existing terminal CLI sessions (including ACP agents advertising `session/list`), browse merged workspace sources in the sidebar, and archive/restore sessions. If web and CLI histories diverge, open the CLI branch preview and choose **Adopt CLI history** to replace the diverged web copy and restore writing; single crash-truncated last-turn prefixes self-heal automatically. **Codex** and **Antigravity (`agy`)** sync with their native CLI archive storage; **Claude Code** has no native archive, so archiving only hides those sessions locally in DSH (restorable anytime in **Settings → CLI session archive**) without modifying local `claude` CLI history.
 - **Status & Quota Monitoring**: Live context window usage, token throughput (`tok/s`), account quota windows, and a cross-session Task Companion (`SessionPet`).
 - **Account usage and quota resets**: Open **Usage** for a connection source in settings, even without a session. The list shows cached summaries; opening a source refreshes its details. The same panel is available in the session footer. When Codex reports credits and an account identity, choose **Use reset credit**, check the account and credit, then choose **Confirm use**. For Claude Code subscriptions, verify the browser account and confirm on the official usage page.
 - **Task Companion (`SessionPet`)**: Animated pelican status indicator (`idle` / `running` / `attention` / `done`), PC floating approval bubble for background sessions, unseen-completion badge (cleared on view), optional Web Audio alert chimes (off by default), native `uiSession` pending-approval bridging for sound/skin plugins (such as EVA), PC `S/M/L` size selector with viewport-clamped drag position, and mobile fullscreen card layout.
@@ -45,7 +45,7 @@ Eligible isolated AGY OAuth sessions on Linux can also use user-level MCP execut
 
 ## Using DSH Providers in Direct Chat
 
-External engines need no DSH grant for ordinary chat. To access DSH sources, the administrator must [authorize the module path, engine ID and protocol](engines/README.md#可选使用-dsh-连接源).
+External engines need no DSH grant for ordinary chat. External plugins declaring `dshProtocol` can be authorized directly in **Settings → Direct Chat → Engines & Accounts** (**Allow DSH providers**), or statically by the administrator via `dshGrants` / `engineModules` ([details](engines/README.md#可选使用-dsh-连接源)).
 
 **Manual direct URLs must match the scheme, host and port of each model’s source.** Existing overrides are preserved. A mismatched or unverifiable origin blocks the affected model without falling back to conversion. Clear the manual URL or switch to Auto in Manage connection sources. For a second HTTPS origin, clear the manual URL and have the administrator configure `nativeEndpoints` and `credentialOrigin` below.
 
@@ -77,7 +77,7 @@ The AGY model menu can select a separate title model from the same provider. It 
 ## Prerequisites
 
 - [DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness) installed and available.
-- Direct Chat `0.2.0-pre.5` targets **only DSH `0.3.0-rc.3`**. Check `dsh --version` against the [version matrix](docs/compatibility.zh-CN.md) before installing. See the [Windows preview instructions](docs/windows-preview.zh-CN.md) for the local `.tgz` package.
+- Direct Chat `0.2.0-pre.6` targets **only DSH `0.3.0-rc.4`**. Check `dsh --version` against the [version matrix](docs/compatibility.zh-CN.md) before installing. See the [Windows preview instructions](docs/windows-preview.zh-CN.md) for the local `.tgz` package.
 - At least one supported CLI installed on your machine (`claude`, `codex`, or `agy`).
 
 ## Installation (Prebuilt)
@@ -99,7 +99,7 @@ npm run build:server
 npm run build:ui
 ```
 
-To add an engine, see the [engine contract and external TypeScript example](engines/README.md). No host changes are needed for ordinary chat.
+To add an engine, see the [engine contract and external TypeScript example](engines/README.md) (or paste the [AI adapter prompt template](engines/ADAPTER-PROMPT.zh-CN.md) into your coding agent to scaffold a standalone plugin). No host changes are needed for ordinary chat.
 
 Check the JS inventory, generated server files and strict Node, browser smoke and UI types, then run the automated test suite (browser runs are separate):
 
