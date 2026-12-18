@@ -1,10 +1,12 @@
 # Windows 试装 Direct Chat
 
-本次只测 **Direct Chat `0.2.0-pre.4` + DSH `0.3.0-rc.3`** 的 Web 配置。见[逐版兼容表](compatibility.zh-CN.md)。不要用 WSL 代替 Windows 原生测试，也不要把 Web 试装当成桌面版安装。
+本指南使用 **Direct Chat `0.2.0-pre.5` + DSH `0.3.0-rc.3`** 的 Web 配置。见[逐版兼容表](compatibility.zh-CN.md)。不要用 WSL 代替 Windows 原生测试，也不要把 Web 试装当成桌面版安装。
+
+`pre.5` 在桌面宿主下为 Direct Chat 自带的 AGY MCP 服务保存 Node 启动模式，供外部终端接手续聊时使用。旧版创建的会话可能仍会启动额外的桌面窗口并超时。请勿全局设置 `ELECTRON_RUN_AS_NODE`。
 
 `pre.4` 修复了手动合并历史时 Windows 长备份路径导致的 SQLite 快照失败，以及 AGY 子代理快速结束时的正文刷新问题。若 `pre.3` 曾提示合并失败，请保留源库和备份，先检查哪些条目已经合并，再决定如何重试。
 
-**已知限制**　Windows 隔离 Web 试装使用 Codex 0.177.4、AGY 1.5.25 和 Claude 2.1.347，模型服务由本机模拟。Claude 2.1.177 不识别 `--permission-prompts`，会话无法启动。请核对实际使用的 CLI 版本，保留工具审批。桌面宿主创建的 AGY 会话在外部终端续聊时可能启动额外的桌面窗口并超时。请勿为此全局设置 `ELECTRON_RUN_AS_NODE`。
+**已知限制**　`pre.4` 的 Windows 隔离 Web 试装使用 Codex 0.177.4、AGY 1.5.25 和 Claude 2.1.347，模型服务由本机模拟。Claude 2.1.177 不识别 `--permission-prompts`，会话无法启动。请核对实际使用的 CLI 版本，保留工具审批。
 
 ## 先隔离数据
 
@@ -23,7 +25,7 @@
 在 `.tgz` 所在目录打开**新的 PowerShell 窗口**，先核对哈希与分发方提供的 SHA-256。需要可执行的 `dsh`、`pnpm` 和至少一个引擎。找不到命令时先用 `Get-Command dsh,pnpm,codex,claude,agy -All` 检查实际路径，只需安装要测的引擎。
 
 ```powershell
-$pkg = (Resolve-Path -LiteralPath '.\dsh-direct-chat-0.2.0-pre.4.tgz' -ErrorAction Stop).Path
+$pkg = (Resolve-Path -LiteralPath '.\dsh-direct-chat-0.2.0-pre.5.tgz' -ErrorAction Stop).Path
 Get-FileHash -Algorithm SHA256 -LiteralPath $pkg
 ```
 
@@ -37,7 +39,7 @@ dsh plugin --profile web add $pkg
 if ($LASTEXITCODE -ne 0) { throw 'Plugin installation failed' }
 $file = Join-Path $env:DSH_HOME 'profiles\web\node_modules\dsh-direct-chat\package.json'
 $plugin = Get-Content -Raw -LiteralPath $file -ErrorAction Stop | ConvertFrom-Json
-if ($plugin.version -ne '0.2.0-pre.4' -or $plugin.engines.dsh -ne '0.3.0-rc.3') { throw 'Unexpected package' }
+if ($plugin.version -ne '0.2.0-pre.5' -or $plugin.engines.dsh -ne '0.3.0-rc.3') { throw 'Unexpected package' }
 dsh web --host 127.0.0.1 --port 0
 ```
 

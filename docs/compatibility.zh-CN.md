@@ -4,11 +4,14 @@
 
 | Direct Chat | 适配 DSH（精确版本） | 发布状态 | 验证范围 |
 | --- | --- | --- | --- |
+| `0.2.0-pre.5` | `0.3.0-rc.3` | 本地预览包，未发布 | Windows 桌面宿主与 Web 的 AGY 外部续聊待验，其他平台待验 |
 | `0.2.0-pre.4` | `0.3.0-rc.3` | 本地预览包，未发布 | [Windows Web](windows-preview.zh-CN.md) 三种真实 CLI 通过本机模拟服务续聊。桌面宿主部分通过，AGY 从外部终端接手会超时。桌面窗口、真实模型和其他平台待验 |
 | `0.2.0-pre.3` | `0.3.0-rc.3` | 本地预览包，未发布 | Linux Web；[Windows Web 隔离试装](windows-preview.zh-CN.md)（模拟 CLI）；Windows 真实 CLI、macOS、桌面版待验 |
 | `0.2.0-pre.2` | `0.2.2-rc.5` | 本地预览包 | Linux Web 试装；Windows、macOS 待验 |
 | `0.2.0-pre.1` | `0.2.2-rc.5` | 本地预览包 | Linux Web 试装；Windows、macOS 待验 |
 | `0.1.0` | 未记录 | 历史开发版本 | 不追认兼容范围 |
+
+`pre.5` 为桌面宿主的 AGY 会话保存插件自带 MCP 服务所需的 Electron 启动模式。不会批量改写旧会话或修改系统环境。
 
 `pre.4` 修复 Windows 手动合并历史时长备份路径导致的 SQLite 快照失败，以及 AGY 子代理快速完成后正文未推送到已打开页面的问题。
 
