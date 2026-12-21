@@ -1303,7 +1303,10 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
     if (!definition?.inspect || !remoteId || !supportsSessionConfig(s.record) || isDshProfile(s.record.engine,profileId)) {
       if (s.nativeConflict) throw reject(409,'Native history has diverged')
       await open(s)
-      if (s.adapter && s.clients.size) broadcast(s,'snapshot',snapshot(s))
+      if (s.adapter) {
+        if (s.clients.size) broadcast(s,'snapshot',snapshot(s))
+        else scheduleRelease(s)
+      }
       return
     }
     // Metadata-only requests must not resume a thread held by an external CLI.

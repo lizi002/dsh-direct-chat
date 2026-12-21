@@ -66,6 +66,8 @@ import { createSidebarHistory, sidebarRowsForCwd } from './sidebar-history.mts'
 import { createWorkspaceDiffController } from './workspace-diff-view.mts'
 import { sidebarCopy } from './sidebar-copy.mts'
 import { worktreeCopy } from './WorktreeToggle.tsx'
+import { EnginePluginOverlay } from './EngineCapabilities.tsx'
+import engineCapStyles from './engine-capabilities.css'
 import archiveStyles from './archive-settings.css'
 import engineStyles from './engine-hero.css'
 import sidebarStyles from './sidebar.css'
@@ -140,7 +142,7 @@ export function apply(ctx: Context) {
     if (!ids) return
     const key = ids.join('\0')
     if (seenEnginesKey !== undefined && seenEnginesKey !== key) {
-      void engineSource.refresh()
+      void engineSource.refreshAfterChange()
       void history.refresh()
     }
     seenEnginesKey = key
@@ -204,7 +206,7 @@ export function apply(ctx: Context) {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.plugin = 'dsh-direct-chat'
-    style.textContent = compiledNativeStyles + styles + workspaceStyles + sidebarStyles + archiveStyles + engineStyles + statusStyles + diffStyles + petStyles
+    style.textContent = compiledNativeStyles + styles + workspaceStyles + sidebarStyles + archiveStyles + engineStyles + engineCapStyles + statusStyles + diffStyles + petStyles
     document.head.append(style)
     return () => style.remove()
   }, 'direct-chat: styles')
@@ -529,6 +531,10 @@ export function apply(ctx: Context) {
     name: 'shell.overlay', id: 'direct-chat-session-pet', locale: panelId,
     inject: sessionPetProps,
   }, props => <SessionPet {...props} t={t} />))
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay', id: 'direct-chat-engine-plugin-overlay', locale: panelId,
+    inject: () => ({ engineSource, statusStore }),
+  }, props => <EnginePluginOverlay {...props} t={t} />))
   ctx.slots.inject('conversation.header.leading', () => ctx.slots.register({
     name: 'conversation.header.leading', locale: panelId,
     inject: sessionPetProps,

@@ -597,13 +597,14 @@ async function checkViewport(page: Page, address: string, width: number,
     if (engine === 'claude' && width === 1280) await page.getByText('<1%', {exact:true}).first().waitFor({timeout:5000})
     await checkScrollOwners(page, reportFailure)
     await checkSendFeedback(page, id, width, engine)
-    assert.equal(preparations,0)
     const prepare = page.getByRole('button',{name:'加载模型和权限选项'})
-    await prepare.click({timeout:5000})
     await page.waitForFunction(() => document.querySelector('button[aria-label="加载模型和权限选项"]:enabled'),undefined,{timeout:5000})
     assert.equal(preparations,1)
-    await checkImageUpload(page,id,engine)
+    await prepare.click({timeout:5000})
+    await page.waitForFunction(() => document.querySelector('button[aria-label="加载模型和权限选项"]:enabled'),undefined,{timeout:5000})
     assert.equal(preparations,2)
+    await checkImageUpload(page,id,engine)
+    assert.equal(preparations,3)
   }
   if (!large) {
     await checkComposerEdge(page,reportFailure)

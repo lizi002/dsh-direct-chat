@@ -1,14 +1,14 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import {
-  Button, IconChevronDownOutlineRegular, IconEllipsisOutlineRegular, IconRefreshOutlineRegular, Input, Menu, SegmentedControl,
+  Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconEllipsisOutlineRegular, IconRefreshOutlineRegular, Input, Menu, SegmentedControl,
   StateDot, Tag, Tooltip, type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { cancelEngineLogin, checkEngineUpdate, listEngineProfiles, logoutEngineCli, mutateEngineProfile, pollEngineLogin, readActiveEngineLogin, startEngineLogin, submitEngineLoginCode, updateEngineCli } from './chat-api.mts'
+import { EngineCapabilitiesModal } from './EngineCapabilities.tsx'
 import { EngineLogo } from './EngineHero.tsx'
 import { connectionGroup } from './connection-menu.mts'
 import {
-  dismissExternalEngineNotice, engineFeatureItems, externalEngineNoticeBody,
-  getExternalNoticeDismissalsSnapshot, isExternalEngine, subscribeExternalNoticeDismissals,
+  engineFeatureItems, isExternalEngine,
   type CatalogEngine, type createEngineCatalog, type EngineManagementProfile, type EngineProfileChange,
 } from './engine-catalog.mts'
 import { LoginTerminal } from './LoginTerminal.tsx'
@@ -67,7 +67,8 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
   const headingId = useId()
   const [loggingOutKey, setLoggingOutKey] = useState<string | null>(null)
   const [expandedId, setExpandedId] = useState<string | null>(focusedEngine || null)
-  const [capsOpenId, setCapsOpenId] = useState<string | null>(null)
+  const [capsModalEngineId, setCapsModalEngineId] = useState<string | null>(null)
+  const capsModalEngine = capsModalEngineId ? engines.find(item => item.id === capsModalEngineId) ?? null : null
   const [profilesByEngine, setProfilesByEngine] = useState<Partial<Record<string, readonly EngineManagementProfile[]>>>({})
   const profileRequests = useRef(new Map<string, ProfileRequests>())
   const [addingFor, setAddingFor] = useState<string | null>(null)
@@ -105,11 +106,6 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
   const [submittingCode, setSubmittingCode] = useState(false)
   const [cancellingLogin, setCancellingLogin] = useState(false)
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
-  const dismissedExternalNotices = useSyncExternalStore(
-    subscribeExternalNoticeDismissals,
-    getExternalNoticeDismissalsSnapshot,
-    getExternalNoticeDismissalsSnapshot,
-  )
   const loginBusy = Boolean(startingLoginId || loginJob)
 
   const dismissTerminal = (owner: TerminalAttempt, reportCancellation = false) => {
@@ -506,9 +502,6 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
         const external = isExternalEngine(eng)
         const featureItems = engineFeatureItems(eng)
         const adaptedCount = featureItems.filter(item => item.supported).length
-        const unadaptedLabels = featureItems.filter(item => !item.supported && !item.pending).map(item => t(item.labelKey))
-        const showExternalNotice = external && !dismissedExternalNotices.has(eng.id)
-        const showCaps = featureItems.length > 0 && (Boolean(focusedEngine) || isExpanded || capsOpenId === eng.id)
         const googleEmails = isAgy && isExpanded ? profiles.flatMap(item =>
           isOAuthProfile(item) && item.authenticated && item.account?.includes('@') ? [item.account.toLowerCase()] : []) : []
         const repeatedGoogleAccount = new Set(googleEmails).size < googleEmails.length
@@ -542,6 +535,20 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                 <EngineLogo engine={eng.id} label={eng.label} icon={eng.meta?.icon} size={16} />
                 <span>{eng.label}</span>
                 {external && <Tag tone="neutral">{t('engineSettings.externalPlugin')}</Tag>}
+                {featureItems.length > 0 && (
+                  <Tooltip label={t('engineSettings.capabilitiesTooltip', { supported: adaptedCount, total: featureItems.length })} side="top">
+                    <button
+                      type="button"
+                      className="dchat-cap-pill"
+                      data-engine-caps-trigger={eng.id}
+                      aria-label={t('engineSettings.capabilitiesButton', { supported: adaptedCount, total: featureItems.length })}
+                      onClick={() => setCapsModalEngineId(eng.id)}
+                    >
+                      <IconCheckOutlineRegular size={11} aria-hidden="true" />
+                      <span>{adaptedCount}/{featureItems.length}</span>
+                    </button>
+                  </Tooltip>
+                )}
                 {s.version && <span className="dchat-engine-version">v{s.version}</span>}
                 {s.installed === false ? (
                   <span className="dchat-engine-status" data-tone="warn">
@@ -557,13 +564,6 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                   </span>
                 ) : null}
               </span>
-              {!focusedEngine && !showCaps && unadaptedLabels.length > 0 && (
-                <div className="dchat-archive-meta">
-                  {t('engineSettings.missingPreview', {
-                    missing: unadaptedLabels.slice(0, 4).join(' · ') + (unadaptedLabels.length > 4 ? '…' : ''),
-                  })}
-                </div>
-              )}
               {!focusedEngine && (s.updateAvailable || s.restartRequired || s.error) && <div className="dchat-archive-meta">
                 {s.updateAvailable && <span className="dchat-engine-pill" data-tone="update">
                   {t('engine.updateAvailable', { version: s.latestVersion })}
@@ -581,14 +581,6 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                 disabled={isChecking || isUpdating} onClick={() => void handleUpdate(eng.id)}>
                 {isUpdating ? t('engine.updating') : t('engine.updateNow')}
               </Button>}
-              {featureItems.length > 0 && (
-                <Button variant="outline" size="sm" className="dchat-engine-profiles-btn"
-                  data-engine-caps-toggle={eng.id} aria-expanded={showCaps}
-                  onClick={() => setCapsOpenId(cur => cur === eng.id ? null : eng.id)}>
-                  <span>{t('engineSettings.capabilitiesButton', { supported: adaptedCount, total: featureItems.length })}</span>
-                  <IconChevronDownOutlineRegular size={12} className="dchat-engine-chevron" data-open={showCaps || undefined} aria-hidden="true" />
-                </Button>
-              )}
               <Button variant="outline" size="sm" className="dchat-engine-profiles-btn" aria-expanded={isExpanded} onClick={() => void toggleProfiles(eng.id)}>
                 <span>{t('engineSettings.profiles', { count: profiles.length || 1 })}</span>
                 <IconChevronDownOutlineRegular size={12} className="dchat-engine-chevron" data-open={isExpanded || undefined} aria-hidden="true" />
@@ -602,39 +594,6 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
               </Tooltip>}
             </div>}
           </div>
-
-          {showExternalNotice && <div className="dchat-engine-notice" role="status">
-            <div className="dchat-engine-notice-body">
-              <strong>{t('engineSettings.externalNoticeTitle', { engine: eng.label })}</strong>
-              <p>{externalEngineNoticeBody(eng, t)}</p>
-            </div>
-            <div className="dchat-engine-notice-actions">
-              {!showCaps && <Button variant="outline" size="sm" onClick={() => setCapsOpenId(eng.id)}>
-                {t('engineSettings.externalNoticeInspect')}
-              </Button>}
-              <Button variant="ghost" size="sm" onClick={() => dismissExternalEngineNotice(eng.id)}>
-                {t('engineSettings.externalNoticeDismiss')}
-              </Button>
-            </div>
-          </div>}
-
-          {showCaps && <div className="dchat-engine-capabilities">
-            <div className="dchat-engine-cap-header">
-              <span className="dchat-profile-group-label">{t('engineSettings.capabilitiesTitle')}</span>
-              <span className="dchat-archive-meta">{t('engineSettings.capabilitiesSummary', { supported: adaptedCount, total: featureItems.length })}</span>
-            </div>
-            <div className="dchat-engine-cap-list">
-              {featureItems.map(item => (
-                <span key={item.id} className="dchat-engine-cap-item"
-                  data-supported={item.supported ? 'true' : item.pending ? 'pending' : 'false'}>
-                  <span className="dchat-engine-cap-state">
-                    {t(item.supported ? 'engineSettings.capabilitiesAdapted' : 'engineSettings.capabilitiesNotAdapted')}
-                  </span>
-                  <span>{t(item.labelKey)}</span>
-                </span>
-              ))}
-            </div>
-          </div>}
 
           {s.installed === false && isExpanded && <div className="dchat-archive-error" role="status">
             {t('engine.cliMissing', { engine: eng.id })}
@@ -908,5 +867,16 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
     </ul> : <p className="dchat-archive-empty" role="status">
       {status === 'loading' ? t('engine.loading') : t('engine.empty')}
     </p>}
+    {capsModalEngine && (
+      <EngineCapabilitiesModal
+        engine={capsModalEngine}
+        grantingDsh={togglingDshId === capsModalEngine.id}
+        onGrantDsh={capsModalEngine.dshGrantable && !capsModalEngine.dshGranted
+          ? () => void handleToggleDshAccess(capsModalEngine.id, true)
+          : undefined}
+        onClose={() => setCapsModalEngineId(null)}
+        t={t}
+      />
+    )}
   </section>
 }

@@ -232,6 +232,16 @@ export function sessionAction<A extends keyof ActionResult>(id: string, action: 
     { 'X-Direct-Chat-Activity': 'deferred' })
 }
 
+export function prepareSession(id: string, signal?: AbortSignal) {
+  return sendJson<ActionResult['prepare']>(
+    `${sessionsUrl}/${encodeURIComponent(id)}/prepare`,
+    'POST',
+    {},
+    { 'X-Direct-Chat-Activity': 'deferred' },
+    signal,
+  )
+}
+
 export function archiveWorkspace(cwd: string) {
   return sendJson<{ cwd: string; archivedIds: string[]; skippedActive: number; skippedUnsupported: number }>('/api/direct-chat/workspaces/archive', 'POST', { cwd })
 }
@@ -259,11 +269,12 @@ export function loadActivity(id: string, index: number, ref: string, signal: Abo
   return request<SavedActivity>(`${sessionsUrl}/${encodeURIComponent(id)}/activity?${query}`, { signal })
 }
 
-function sendJson<T = unknown>(url: string, method: 'POST' | 'DELETE', data: object, headers?: Record<string, string>): Promise<T> {
+function sendJson<T = unknown>(url: string, method: 'POST' | 'DELETE', data: object, headers?: Record<string, string>, signal?: AbortSignal): Promise<T> {
   return request<T>(url, {
     method,
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(data),
+    ...(signal ? { signal } : {}),
   })
 }
 

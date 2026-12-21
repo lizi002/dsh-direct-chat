@@ -12,12 +12,12 @@ import inputLayout from '@deepseek-ai/dsh-client-ui-conversation/src/client/skel
 import conversationLayout from '@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationRoot.module.css'
 import { TodoPanel } from '@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/TodoPanel.tsx'
 import {
-  composerAccount, dismissExternalEngineNotice, draftSessionConfig, draftSessionKey, dshDraftSelection,
-  engineLabel, externalEngineNoticeBody, getExternalNoticeDismissalsSnapshot, isExternalEngine,
-  liveSessionConfig, sessionConfigAvailability, subscribeExternalNoticeDismissals,
+  composerAccount, draftSessionConfig, draftSessionKey, dshDraftSelection,
+  engineLabel, liveSessionConfig, sessionConfigAvailability,
 } from './engine-catalog.mts'
 import { configGroups, pendingSteerText, promptDelivery } from './composer-state.mts'
-import { createSession, getGitBranches, openEvents, sessionAction } from './chat-api.mts'
+import { createSession, getGitBranches, openEvents, prepareSession, sessionAction } from './chat-api.mts'
+import { autoPrepareKey, createAutoPrepareController } from './auto-prepare.mts'
 import { applyEvent, applySessionConfigResponse, createReplyStream, permissionId, projectActivity } from './session-events.mts'
 import { stripHandoffEnvelope } from '../server/handoff.mjs'
 import { attachmentIssue, encodeAttachment, hasDraggedFiles } from './attachments.mts'
@@ -31,6 +31,7 @@ import { WorktreeToggle } from './WorktreeToggle.tsx'
 import { useComposerCommands } from './ComposerCommands.tsx'
 import { commandEntries, type MenuEntry } from './composer-commands.mts'
 import { EngineDropdown, EngineLogo } from './EngineHero.tsx'
+import { EngineCapabilitiesModal } from './EngineCapabilities.tsx'
 import { EngineSettings } from './EngineSettings.tsx'
 import { directChatComposerActionsSlot, directChatMessageActionsSlot, directChatToolCardSlot } from './public-slots.ts'
 import { ReviewCommand } from './ReviewCommand.tsx'
@@ -140,6 +141,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const blank = !target.id
   const instantState = useSyncExternalStore(instantHandoff.subscribe, instantHandoff.getSnapshot)
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
+  const [capabilitiesOpen, setCapabilitiesOpen] = useState(false)
   const cwd = target.cwd ?? ''
   const groupId = blank ? target.groupId : undefined
   const [draftProfiles, setDraftProfiles] = useState<Record<string, string | { defaultId: string; profileId: string }>>(() => {
@@ -205,6 +207,20 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const modelSave = useRef<Promise<Session> | null>(null)
   useLayoutEffect(() => () => { modelSave.current = null }, [id])
   const [pendingAction, setPending] = useState<string | null>(null)
+  const autoPrepareRef = useRef<ReturnType<typeof createAutoPrepareController> | null>(null)
+  if (!autoPrepareRef.current) {
+    autoPrepareRef.current = createAutoPrepareController({
+      delayMs: 250,
+      prepare: prepareSession,
+      onPrepared: (preparedId, preparedCapabilities) => {
+        setFeed(previous => previous?.id === preparedId && !previous.composerReady
+          ? { ...previous, capabilities: preparedCapabilities } : previous)
+      },
+    })
+  }
+  const autoPrepare = autoPrepareRef.current
+  const autoPrepareState = useSyncExternalStore(autoPrepare.subscribe, autoPrepare.getSnapshot, autoPrepare.getSnapshot)
+  useEffect(() => () => autoPrepare.dispose(), [autoPrepare])
   const [stoppingSteer, setStoppingSteer] = useState(false)
   const responseLock = useRef(false)
   const [turnResponse, setTurnResponse] = useState<TurnResponse | null>(null)
@@ -236,11 +252,6 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   })
   const [activeTurn, setActiveTurn] = useState<number | null>(null)
   const [expandedTools, setExpandedTools] = useState<{ id?: string | null; tools: Set<string> }>({ id: null, tools: new Set() })
-  const dismissedExternalNotices = useSyncExternalStore(
-    subscribeExternalNoticeDismissals,
-    getExternalNoticeDismissalsSnapshot,
-    getExternalNoticeDismissalsSnapshot,
-  )
   const [turnOverrides, setTurnOverrides] = useState(() => new Map<number, 'open' | 'closed'>())
   const transcriptPolicyState = useTranscriptPolicy(performanceSettings)
   useEffect(() => { setTurnOverrides(current => current.size ? new Map<number, 'open' | 'closed'>() : current) }, [id])
@@ -446,6 +457,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const chatSend = session?.chatSend
   const capabilities = session?.capabilities ?? {}
   const currentEngine = session?.engine ?? (blank ? engine : undefined)
+  useEffect(() => { setCapabilitiesOpen(false) }, [currentEngine])
   const engineInfo = engines.find(item => item.id === currentEngine)
   const displayedAccount = composerAccount(session?.account, engineInfo, blank && Boolean(engine), profileId)
   const currentCapabilities = engineInfo?.capabilities
@@ -709,6 +721,37 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     }
   }
   const configDisabled = !ready || busy || Boolean(pending)
+  const autoPreparing = Boolean(id && autoPrepareState.activeId === id)
+  const hasModelOptions = Boolean(model || effort || speed)
+  const composerReady = session?.composerReady === true
+  const engineDisabled = session?.engineDisabled === true
+  const engineInstalled = engineInfo?.status?.installed !== false
+  const sessionAccountId = session?.account?.id
+  const sessionConfigId = session?.configId
+  useEffect(() => {
+    autoPrepare.sync({
+      id,
+      blank,
+      ready,
+      readOnly,
+      busy,
+      pending,
+      nativeConflict,
+      draftConfigBlocked,
+      connectionError,
+      openFailure,
+      composerReady,
+      engineDisabled,
+      engineInstalled,
+      hasModelOptions,
+      accountId: sessionAccountId,
+      configId: sessionConfigId,
+    })
+  }, [
+    autoPrepare, id, blank, ready, readOnly, busy, pending, nativeConflict, draftConfigBlocked,
+    connectionError, openFailure, composerReady, engineDisabled, engineInstalled, hasModelOptions,
+    sessionAccountId, sessionConfigId,
+  ])
   const sessionConfigLabel = t('composer.sessionConfig')
   const liveConfig = liveSessionConfig(engines, blank ? null : session)
   const selectedConfigId = blank ? configId : session?.configId ?? 'default'
@@ -1127,22 +1170,6 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
         </div>
       </>}
       <div className="dchat-composer-notices">
-      {engineInfo && isExternalEngine(engineInfo) && !dismissedExternalNotices.has(engineInfo.id) && (
-        <div className="dchat-external-hero-notice" role="status">
-          <div className="dchat-external-hero-notice-text">
-            <strong>{t('engineSettings.externalNoticeTitle', { engine: engineInfo.label })}</strong>
-            <span>{externalEngineNoticeBody(engineInfo, t)}</span>
-          </div>
-          <div className="dchat-external-hero-notice-actions">
-            <Button variant="outline" size="sm" onClick={() => setAccountSettingsOpen(true)}>
-              {t('engineSettings.externalNoticeInspect')}
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => dismissExternalEngineNotice(engineInfo.id)}>
-              {t('engineSettings.externalNoticeDismiss')}
-            </Button>
-          </div>
-        </div>
-      )}
       {needsEngine && engines.some(item => item.id === target.engine && item.status?.installed === false) && <p role="alert" className="dchat-error">
         {t('engine.cliMissing', { engine: target.engine })}
       </p>}
@@ -1413,7 +1440,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
                   if (blank && configId !== 'default') selectDraftConfig(next, nextCwd, configId)
                   navigation.switchDraftEngine(target, currentEngine, next, nextCwd, blank ? undefined : session?.id)
                 }}
-                onInspectCapabilities={engineInfo?.features ? () => setAccountSettingsOpen(true) : undefined}
+                onInspectCapabilities={engineInfo?.features ? () => setCapabilitiesOpen(true) : undefined}
                 t={t}
               />
             )}
@@ -1428,9 +1455,14 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
               disabled={configDisabled} t={t} /> :
               !readOnly && !connectionError && !draftConfigBlocked && (ready
                 ? <Button size="sm" className="dchat-option-trigger" title={t('model.reload')}
-                    aria-label={t('model.reload')} disabled={configDisabled}
-                    onClick={() => void perform('prepare')}>
-                    <IconDataOutlineRegular size={16} /><span>{t(pending === 'prepare' ? 'connecting' : 'model.pending')}</span>
+                    aria-label={t('model.reload')} disabled={configDisabled || autoPreparing}
+                    onClick={() => {
+                      if (id) autoPrepare.markAttempted(autoPrepareKey(id, session?.account?.id, session?.configId))
+                      void perform('prepare')
+                    }}>
+                    {pending === 'prepare' || autoPreparing
+                      ? <><StateDot state="ongoing" /><span>{t('model.loading')}</span></>
+                      : <><IconDataOutlineRegular size={16} /><span>{t('model.pending')}</span></>}
                   </Button>
                 : <span className="dchat-status" role="status"><StateDot state="ongoing" />{t('connecting')}</span>)}
             {promptBusy && (!hasDraft || waitingForSteer) ? <button type="button" className={inputLayout.primary + ' dchat-send'}
@@ -1492,6 +1524,14 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
       onClose={() => setAccountSettingsOpen(false)}>
       <EngineSettings engineSource={engineSource} focusedEngine={currentEngine} t={t} />
     </Modal>}
+    {capabilitiesOpen && engineInfo?.features && (
+      <EngineCapabilitiesModal
+        engine={engineInfo}
+        engineSource={engineSource}
+        onClose={() => setCapabilitiesOpen(false)}
+        t={t}
+      />
+    )}
     {manualHandoffRequest && currentEngine && <ManualHandoffModal request={manualHandoffRequest} engines={engines} sourceConflict={nativeConflict}
       sourceEngine={currentEngine} sourceCwd={session?.cwd || cwd} workspaceSource={workspaceSource}
       openDirect={openDirect} openNative={openNative} onSent={() => navigation.refreshHistory?.()}

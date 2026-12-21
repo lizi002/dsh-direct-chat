@@ -61,6 +61,7 @@ function mount(profiles: readonly EngineProfile[], engine: Partial<CatalogEngine
     ['react', react], ['react/jsx-runtime', { jsx, jsxs: jsx, Fragment: 'Fragment' }],
     ['@deepseek-ai/dsh-client-ui-primitives', new Proxy({}, { get: (_, tag) => tag })],
     ['./EngineHero.tsx', { EngineLogo: 'EngineLogo' }], ['./chat-api.mts', api],
+    ['./EngineCapabilities.tsx', { EngineCapabilitiesModal: 'EngineCapabilitiesModal' }],
     ['./engine-catalog.mts', engineCatalog],
     ['./status-report.tsx', { ProfileUsagePanel: 'ProfileUsagePanel', ProfileUsageSummary: 'ProfileUsageSummary', invalidateUsage() {} }],
     ['./connection-menu.mts', connectionMenu], ['./login-popup.mts', loginPopup],
@@ -501,22 +502,7 @@ test('an engine without loginMode keeps its browser sign-in link and code form',
   render.unmount()
 })
 
-test('external engine plugins show an install reminder notice and adapted/unadapted capabilities', async t => {
-  const storage = new Map<string, string>()
-  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => { storage.set(key, value) },
-    },
-  })
-  engineCatalog.resetExternalNoticeDismissalsForTest()
-  t.after(() => {
-    engineCatalog.resetExternalNoticeDismissalsForTest()
-    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage)
-    else delete (globalThis as { localStorage?: unknown }).localStorage
-  })
+test('external engine plugins show a quiet capsule badge and open the capabilities modal without fetching profiles', async t => {
   let fetchedProfiles = 0
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url === `${apiRoot}/all/login/active`) return Response.json({ login: null })
@@ -550,27 +536,25 @@ test('external engine plugins show an install reminder notice and adapted/unadap
 
   const collapsed = render(null)
   assert.ok(collapsed.some(node => node.tag === 'Tag' && node.props.children === 'engineSettings.externalPlugin'))
-  assert.ok(collapsed.some(node => node.props.className === 'dchat-engine-notice'))
-  assert.ok(collapsed.some(node => node.props.className === 'dchat-archive-meta' && node.props.children === 'engineSettings.missingPreview'))
-  const capsToggle = collapsed.find(node => node.tag === 'Button' && node.props['data-engine-caps-toggle'] === 'opencode')
-  assert.ok(capsToggle, 'Missing dedicated capabilities toggle button')
+  assert.equal(collapsed.some(node => node.props.className === 'dchat-engine-notice'), false)
+  assert.equal(collapsed.some(node => node.props.className === 'dchat-archive-meta' && node.props.children === 'engineSettings.missingPreview'), false)
+  const trigger = collapsed.find(node => node.tag === 'button' && node.props['data-engine-caps-trigger'] === 'opencode')
+  assert.ok(trigger, 'Missing compact capabilities capsule trigger')
+  assert.equal(trigger.props.className, 'dchat-cap-pill')
+  const countSpan = nodes(trigger.props.children).find(node => node.tag === 'span')
+  assert.deepEqual(countSpan?.props.children, [2, '/', 11])
 
-  invoke(button(collapsed, 'engineSettings.externalNoticeInspect'), 'onClick')
+  invoke(trigger, 'onClick')
   await setImmediate()
-  const expanded = render(null)
+  const opened = render(null)
   assert.equal(fetchedProfiles, 0, 'Inspecting capabilities must not require a profile fetch')
-  const capItems = expanded.filter(node => node.props.className === 'dchat-engine-cap-item')
-  assert.ok(capItems.length > 0)
-  assert.equal(capItems.some(node => node.props['data-supported'] === 'true'), true)
-  assert.equal(capItems.some(node => node.props['data-supported'] === 'false'), true)
-  assert.equal(capItems.some(node => node.props['data-supported'] === 'pending'), true)
+  const modal = opened.find(node => node.tag === 'EngineCapabilitiesModal')
+  assert.ok(modal, 'Expected EngineCapabilitiesModal to render')
+  assert.equal((modal.props.engine as CatalogEngine).id, 'opencode')
+  assert.equal(typeof modal.props.onGrantDsh, 'function')
 
-  invoke(expanded.find(node => node.tag === 'Button' && node.props['data-engine-caps-toggle'] === 'opencode')!, 'onClick')
-  const recollapsed = render(null)
-  assert.equal(recollapsed.some(node => node.props.className === 'dchat-engine-cap-item'), false)
-
-  invoke(button(recollapsed, 'engineSettings.externalNoticeDismiss'), 'onClick')
-  const afterDismiss = render(null)
-  assert.equal(afterDismiss.some(node => node.props.className === 'dchat-engine-notice'), false)
+  invoke(modal, 'onClose')
+  const closed = render(null)
+  assert.equal(closed.some(node => node.tag === 'EngineCapabilitiesModal'), false)
   render.unmount()
 })

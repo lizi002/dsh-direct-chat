@@ -360,6 +360,30 @@ for (const name of ['claude','agy','fourth']) test(`${name}: browsing indexed me
   assert.equal(engine.closes.length,1)
 })
 
+test('disconnecting while prepare is opening an adapter schedules idle release once opened', async t => {
+  const {path,call,engine,tick,mount,unload} = await imported(t,'claude')
+  await unload()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const originalStart = engine.engine.start.bind(engine.engine)
+  engine.engine.start = async options => {
+    entered.resolve()
+    await release.promise
+    return originalStart(options)
+  }
+  await mount()
+  const stream = await call('GET',`${path}/events?activity=deferred`)
+  const preparing = call('POST',`${path}/prepare`,{})
+  await entered.promise
+  stream.close()
+  release.resolve()
+  assert.equal((await preparing).status,200)
+  assert.equal(engine.starts.length,1)
+  assert.equal(engine.closes.length,0)
+  await tick()
+  assert.equal(engine.closes.length,1)
+})
+
 for (const queued of [false,true]) test(`a wake during ${queued?'queued':'direct'} input preparation keeps its own turn`, async t => {
   const {path,call,engine} = await imported(t,'claude')
   const prompt = (text:string,delivery?:string) => call('POST',path+'/prompt',{text,delivery})

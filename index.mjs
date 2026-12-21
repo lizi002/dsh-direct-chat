@@ -1374,7 +1374,10 @@ function apply(ctx, config = {}) {
     if (!definition?.inspect || !remoteId || !supportsSessionConfig(s.record) || isDshProfile(s.record.engine, profileId)) {
       if (s.nativeConflict) throw reject(409, "Native history has diverged");
       await open(s);
-      if (s.adapter && s.clients.size) broadcast(s, "snapshot", snapshot(s));
+      if (s.adapter) {
+        if (s.clients.size) broadcast(s, "snapshot", snapshot(s));
+        else scheduleRelease(s);
+      }
       return;
     }
     if (!s.clients.size) throw reject(409, "Session viewer disconnected");

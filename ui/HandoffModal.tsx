@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  Button, FishLogo, IconBranchOutlineRegular, IconCheckOutlineRegular,
+  Button, FishLogo, IconBranchOutlineRegular, IconChecklistOutlineRegular, IconCheckOutlineRegular,
   IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCloseOutlineRegular,
   IconRightUpOutlineRegular, IconSparkleRegular, Menu, Modal, StateDot, Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -127,7 +127,7 @@ export function AgentSwitchControl({
     ] : []),
     ...(onInspectCapabilities ? [
       { type: 'separator' as const, id: '__caps_sep' },
-      { id: '__inspect_capabilities', label: t('engineSettings.viewCapabilities') },
+      { id: '__inspect_capabilities', label: t('engineSettings.viewCapabilities'), icon: <IconChecklistOutlineRegular size={14} /> },
     ] : []),
   ]
 

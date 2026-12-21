@@ -2405,36 +2405,6 @@ html [data-sidebar-drawer] .dchat-title {
 
 .dchat-input-region[data-centered] { gap: 8px; }
 .dchat-input-region[data-centered] .dchat-workspace-row { margin-block-start: 4px; }
-.dchat-external-hero-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  padding: 10px 12px;
-  border-radius: var(--dsw-radius-md, 8px);
-  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-label, #d97706) 35%, var(--dsw-alias-border-l2));
-  background: color-mix(in srgb, var(--dsw-alias-state-warn-label, #d97706) 6%, var(--dsw-alias-bg-module-platform));
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--dsw-alias-label-secondary);
-}
-.dchat-external-hero-notice-text {
-  display: grid;
-  gap: 2px;
-  flex: 1 1 260px;
-  min-width: 0;
-}
-.dchat-external-hero-notice-text strong {
-  color: var(--dsw-alias-label-primary);
-  font-weight: 500;
-}
-.dchat-external-hero-notice-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
 .dchat-input-region[data-centered] .dchat-session-footer {
   position: absolute;
   inset: auto 16px 0;

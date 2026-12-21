@@ -66,7 +66,7 @@ export type SessionState = {
 
 export type ReviewArtifact = { name: string; path: string; updatedAt: number; pending?: boolean; title?: string; summary?: string; artifactType?: string }
 export type Session = SessionState & { id: string; engine: string; cwd: string; title: string;
-  createdAt?: number; updatedAt?: number; historyNotice?: string; codexLoginWarning?: boolean; engineReady?: boolean; composerReady: boolean
+  createdAt?: number; updatedAt?: number; historyNotice?: string; codexLoginWarning?: boolean; engineReady?: boolean; engineDisabled?: boolean; composerReady: boolean
   forkTailIndex?: number; forkUnavailableReason?: string; reviewArtifacts?: readonly ReviewArtifact[]
   manualHandoffs?: readonly { id: string; source: { id: string; engine: string; title?: string } }[]
   handoffFrom?: HandoffSource & { id?: string; mode?: string }; pendingHandoff?: { prompt?: string }
