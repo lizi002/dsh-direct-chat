@@ -67,6 +67,7 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
   const headingId = useId()
   const [loggingOutKey, setLoggingOutKey] = useState<string | null>(null)
   const [expandedId, setExpandedId] = useState<string | null>(focusedEngine || null)
+  const [capsOpenId, setCapsOpenId] = useState<string | null>(null)
   const [profilesByEngine, setProfilesByEngine] = useState<Partial<Record<string, readonly EngineManagementProfile[]>>>({})
   const profileRequests = useRef(new Map<string, ProfileRequests>())
   const [addingFor, setAddingFor] = useState<string | null>(null)
@@ -505,7 +506,9 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
         const external = isExternalEngine(eng)
         const featureItems = engineFeatureItems(eng)
         const adaptedCount = featureItems.filter(item => item.supported).length
-        const showExternalNotice = !focusedEngine && external && !dismissedExternalNotices.has(eng.id)
+        const unadaptedLabels = featureItems.filter(item => !item.supported && !item.pending).map(item => t(item.labelKey))
+        const showExternalNotice = external && !dismissedExternalNotices.has(eng.id)
+        const showCaps = featureItems.length > 0 && (Boolean(focusedEngine) || isExpanded || capsOpenId === eng.id)
         const googleEmails = isAgy && isExpanded ? profiles.flatMap(item =>
           isOAuthProfile(item) && item.authenticated && item.account?.includes('@') ? [item.account.toLowerCase()] : []) : []
         const repeatedGoogleAccount = new Set(googleEmails).size < googleEmails.length
@@ -539,9 +542,6 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                 <EngineLogo engine={eng.id} label={eng.label} icon={eng.meta?.icon} size={16} />
                 <span>{eng.label}</span>
                 {external && <Tag tone="neutral">{t('engineSettings.externalPlugin')}</Tag>}
-                {featureItems.length > 0 && !focusedEngine && (
-                  <Tag tone="neutral">{t('engineSettings.capabilitiesSummary', { supported: adaptedCount, total: featureItems.length })}</Tag>
-                )}
                 {s.version && <span className="dchat-engine-version">v{s.version}</span>}
                 {s.installed === false ? (
                   <span className="dchat-engine-status" data-tone="warn">
@@ -557,6 +557,13 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                   </span>
                 ) : null}
               </span>
+              {!focusedEngine && !showCaps && unadaptedLabels.length > 0 && (
+                <div className="dchat-archive-meta">
+                  {t('engineSettings.missingPreview', {
+                    missing: unadaptedLabels.slice(0, 4).join(' · ') + (unadaptedLabels.length > 4 ? '…' : ''),
+                  })}
+                </div>
+              )}
               {!focusedEngine && (s.updateAvailable || s.restartRequired || s.error) && <div className="dchat-archive-meta">
                 {s.updateAvailable && <span className="dchat-engine-pill" data-tone="update">
                   {t('engine.updateAvailable', { version: s.latestVersion })}
@@ -574,6 +581,14 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                 disabled={isChecking || isUpdating} onClick={() => void handleUpdate(eng.id)}>
                 {isUpdating ? t('engine.updating') : t('engine.updateNow')}
               </Button>}
+              {featureItems.length > 0 && (
+                <Button variant="outline" size="sm" className="dchat-engine-profiles-btn"
+                  data-engine-caps-toggle={eng.id} aria-expanded={showCaps}
+                  onClick={() => setCapsOpenId(cur => cur === eng.id ? null : eng.id)}>
+                  <span>{t('engineSettings.capabilitiesButton', { supported: adaptedCount, total: featureItems.length })}</span>
+                  <IconChevronDownOutlineRegular size={12} className="dchat-engine-chevron" data-open={showCaps || undefined} aria-hidden="true" />
+                </Button>
+              )}
               <Button variant="outline" size="sm" className="dchat-engine-profiles-btn" aria-expanded={isExpanded} onClick={() => void toggleProfiles(eng.id)}>
                 <span>{t('engineSettings.profiles', { count: profiles.length || 1 })}</span>
                 <IconChevronDownOutlineRegular size={12} className="dchat-engine-chevron" data-open={isExpanded || undefined} aria-hidden="true" />
@@ -594,12 +609,30 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
               <p>{externalEngineNoticeBody(eng, t)}</p>
             </div>
             <div className="dchat-engine-notice-actions">
-              {!isExpanded && <Button variant="outline" size="sm" onClick={() => void toggleProfiles(eng.id)}>
+              {!showCaps && <Button variant="outline" size="sm" onClick={() => setCapsOpenId(eng.id)}>
                 {t('engineSettings.externalNoticeInspect')}
               </Button>}
               <Button variant="ghost" size="sm" onClick={() => dismissExternalEngineNotice(eng.id)}>
                 {t('engineSettings.externalNoticeDismiss')}
               </Button>
+            </div>
+          </div>}
+
+          {showCaps && <div className="dchat-engine-capabilities">
+            <div className="dchat-engine-cap-header">
+              <span className="dchat-profile-group-label">{t('engineSettings.capabilitiesTitle')}</span>
+              <span className="dchat-archive-meta">{t('engineSettings.capabilitiesSummary', { supported: adaptedCount, total: featureItems.length })}</span>
+            </div>
+            <div className="dchat-engine-cap-list">
+              {featureItems.map(item => (
+                <span key={item.id} className="dchat-engine-cap-item"
+                  data-supported={item.supported ? 'true' : item.pending ? 'pending' : 'false'}>
+                  <span className="dchat-engine-cap-state">
+                    {t(item.supported ? 'engineSettings.capabilitiesAdapted' : 'engineSettings.capabilitiesNotAdapted')}
+                  </span>
+                  <span>{t(item.labelKey)}</span>
+                </span>
+              ))}
             </div>
           </div>}
 
@@ -634,23 +667,6 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
           </div>}
 
           {isExpanded && <div className={focusedEngine ? 'dchat-profile-panel dchat-profile-panel--flat' : 'dchat-profile-panel'}>
-            {featureItems.length > 0 && <div className="dchat-engine-capabilities">
-              <div className="dchat-engine-cap-header">
-                <span className="dchat-profile-group-label">{t('engineSettings.capabilitiesTitle')}</span>
-                <span className="dchat-archive-meta">{t('engineSettings.capabilitiesSummary', { supported: adaptedCount, total: featureItems.length })}</span>
-              </div>
-              <div className="dchat-engine-cap-list">
-                {featureItems.map(item => (
-                  <span key={item.id} className="dchat-engine-cap-item"
-                    data-supported={item.supported ? 'true' : item.pending ? 'pending' : 'false'}>
-                    <span className="dchat-engine-cap-state">
-                      {t(item.supported ? 'engineSettings.capabilitiesAdapted' : 'engineSettings.capabilitiesNotAdapted')}
-                    </span>
-                    <span>{t(item.labelKey)}</span>
-                  </span>
-                ))}
-              </div>
-            </div>}
             {eng.dshGrantable && <div className="dchat-profile-row">
               <div className="dchat-profile-main">
                 <div className="dchat-profile-info">

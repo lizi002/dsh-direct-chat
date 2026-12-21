@@ -9,7 +9,7 @@ import pillStyles from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/StatsPil
 import dialogStyles from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/stat-dialog.module.css'
 import { AccountReport, useAccountReport, useContextReport } from './status-report.tsx'
 import { usageEndpoint } from './account-report.mts'
-import { contextPercent, modelAccountWindows, sessionStatus, transcriptCounts } from './session-status.mts'
+import { contextPercent, sessionStatus, summaryAccountWindows, transcriptCounts } from './session-status.mts'
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
 
 type Status = ReturnType<typeof sessionStatus>
@@ -55,7 +55,7 @@ export function SessionStatus({ sessionId, engine, profileId, busy, engineReady,
   const [open, setOpen] = useState<Stat | null>(null)
   const contextReport = useContextReport(sessionId, open === 'context' || open === 'summary')
   const account = useAccountReport(sessionId && usageEndpoint({sessionId}), engine, profileId,
-    open === 'account' || open === 'summary' ? 'open' : engineReady ? 'idle' : 'cached')
+    open === 'account' || open === 'summary' ? 'open' : 'idle')
   const prevTurnRef = useRef<{ sessionId?: string; busy: boolean }>({ sessionId, busy: Boolean(busy) })
   const refreshAccountRef = useRef(account.refresh)
   refreshAccountRef.current = account.refresh
@@ -67,7 +67,7 @@ export function SessionStatus({ sessionId, engine, profileId, busy, engineReady,
       refreshAccountRef.current()
     }
   }, [sessionId, busy])
-  const accountWindows = modelAccountWindows(engine, model, modelName, account.report?.limits)
+  const accountWindows = summaryAccountWindows(engine, model, modelName, account.report?.limits)
   const accountRemaining = accountWindows.reduce<number | undefined>((min, row) => (min === undefined || row.remaining < min ? row.remaining : min), undefined)
   const isBalance = account.report?.kind === 'balance'
   const accountHeading = t(isBalance ? 'status.accountBalance' : 'status.account')
@@ -174,9 +174,9 @@ export function SessionStatus({ sessionId, engine, profileId, busy, engineReady,
     </button>
     <Modal className="dchat-mobile-stat-dialog" contentClassName="dchat-mobile-stat-content" open={open === 'summary'} onClose={() => setOpen(null)} title={t('status.title')} closeLabel={t('close')}>
       <div className="dchat-mobile-stat-details">
-        {timeRows.length > 0 && <section><h3>{t('status.time')}</h3><StatDetails rows={timeRows} t={t} /></section>}
+        {timeRows.length > 0 && <section><h3>{t('status.time')}</h3><StatDetails kind="activity" rows={timeRows} t={t} /></section>}
         {showUsage && <section><h3>{t('status.usage')}</h3>
-          {totalRows.length > 0 && <><h4>{t('status.cumulativeUsage')}</h4><StatDetails rows={totalRows} t={t} /></>}
+          {totalRows.length > 0 && <><h4>{t('status.cumulativeUsage')}</h4><StatDetails kind="usage" rows={totalRows} t={t} /></>}
           {hasUsage && <UsageDetails status={status} cache={cache} t={t} />}
         </section>}
         {showContext && <section><h3>{t('status.context')}</h3><ContextDetails context={status.context} report={contextReport} t={t} /></section>}
@@ -186,14 +186,14 @@ export function SessionStatus({ sessionId, engine, profileId, busy, engineReady,
     <div className="dchat-session-status" role="group" aria-label={t('status.title')}>
       {hasActivity && <StatusPill stat="activity" icon={<IconGaugeOutlineRegular />} readings={activityReadings}
         heading={t('status.time')} titleValue={counts} t={t} {...select('activity')}>
-        {activityDialog && <StatDetails rows={timeRows} t={t} />}
+        {activityDialog && <StatDetails kind="activity" rows={timeRows} t={t} />}
       </StatusPill>}
       {showUsage && <StatusPill stat="usage" icon={<IconDatabaseOutlineRegular />} readings={usageReadings}
         heading={t('status.usage')} titleValue={usageTitleValue} t={t} {...select('usage')}>
         {usageDialog && <>
           {totalRows.length > 0 && <>
             <h3 className="dchat-stat-subheading">{t('status.cumulativeUsage')}</h3>
-            <StatDetails rows={totalRows} t={t} />
+            <StatDetails kind="usage" rows={totalRows} t={t} />
           </>}
           {hasUsage && <UsageDetails status={status} cache={cache} t={t} />}
         </>}
@@ -225,11 +225,13 @@ function UsageDetails({ status, cache, t }: { status: Status; cache?: string; t:
   if (cache) rows.push(['status.cacheHit', cache])
   rows.push(...counts)
   if (output) rows.push(['status.output', output])
-  return <StatDetails t={t} rows={rows} />
+  return <StatDetails kind="usage" t={t} rows={rows} />
 }
 
-function StatDetails({ rows, t }: { rows: StatRow[]; t: Translate }) {
-  return <dl className={`${dialogStyles.details} dchat-stat-details`}>
+function StatDetails({ kind, rows, t }: { kind?: 'activity' | 'usage'; rows: StatRow[]; t: Translate }) {
+  return <dl className={`${dialogStyles.details} dchat-stat-details`}
+    data-session-stats-details={kind === 'activity' ? '' : undefined}
+    data-session-stats-usage={kind === 'usage' ? '' : undefined}>
     {rows.map(([label, value]) => <Fragment key={label}>
       <dt>{t(label)}</dt><dd>{value}</dd>
     </Fragment>)}
@@ -260,7 +262,7 @@ function ContextPill({ context, report, t, ...popover }: ContextProps & Popover)
   const reading = percentLabel ?? (usedCompact !== undefined ? t('status.usedSummary', { value: usedCompact })
     : sizeCompact !== undefined ? t('status.windowSummary', { value: sizeCompact }) : t('status.context'))
   const label = percent === undefined ? undefined : t('status.contextUsedPercent', { percent: reading })
-  return <StatusPill stat="context" icon={<ContextRing percent={percent} />} readings={[reading]} fullLabel={label}
+  return <StatusPill stat="context" icon={<span className="dchat-context-ring" aria-hidden="true"><ContextRing percent={percent} /></span>} readings={[reading]} fullLabel={label}
     heading={t('status.context')} t={t} {...popover}>
     <ContextDetails context={context} report={report} t={t} />
   </StatusPill>
@@ -382,7 +384,7 @@ function StatusPill({ stat, icon, readings, fullLabel, heading, titleValue, chil
         </div>
         <div className={dialogStyles.titleRule} aria-hidden="true" />
       </>}
-      {children}
+      <div className="dchat-stat-panel-body">{children}</div>
     </div>, document.body)}
   </span>
 }

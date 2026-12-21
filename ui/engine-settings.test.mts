@@ -517,9 +517,13 @@ test('external engine plugins show an install reminder notice and adapted/unadap
     if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage)
     else delete (globalThis as { localStorage?: unknown }).localStorage
   })
+  let fetchedProfiles = 0
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url === `${apiRoot}/all/login/active`) return Response.json({ login: null })
-    if (url === `${apiRoot}/opencode/profiles`) return Response.json({ profiles: [{ id: 'default', kind: 'default', name: 'Default' }] })
+    if (url === `${apiRoot}/opencode/profiles`) {
+      fetchedProfiles++
+      return Response.json({ profiles: [{ id: 'default', kind: 'default', name: 'Default' }] })
+    }
     return assert.fail(`Unexpected fixture URL: ${url}`)
   })
   const render = mount([{ id: 'default', kind: 'default', name: 'Default' }], {
@@ -547,17 +551,25 @@ test('external engine plugins show an install reminder notice and adapted/unadap
   const collapsed = render(null)
   assert.ok(collapsed.some(node => node.tag === 'Tag' && node.props.children === 'engineSettings.externalPlugin'))
   assert.ok(collapsed.some(node => node.props.className === 'dchat-engine-notice'))
+  assert.ok(collapsed.some(node => node.props.className === 'dchat-archive-meta' && node.props.children === 'engineSettings.missingPreview'))
+  const capsToggle = collapsed.find(node => node.tag === 'Button' && node.props['data-engine-caps-toggle'] === 'opencode')
+  assert.ok(capsToggle, 'Missing dedicated capabilities toggle button')
 
   invoke(button(collapsed, 'engineSettings.externalNoticeInspect'), 'onClick')
   await setImmediate()
   const expanded = render(null)
+  assert.equal(fetchedProfiles, 0, 'Inspecting capabilities must not require a profile fetch')
   const capItems = expanded.filter(node => node.props.className === 'dchat-engine-cap-item')
   assert.ok(capItems.length > 0)
   assert.equal(capItems.some(node => node.props['data-supported'] === 'true'), true)
   assert.equal(capItems.some(node => node.props['data-supported'] === 'false'), true)
   assert.equal(capItems.some(node => node.props['data-supported'] === 'pending'), true)
 
-  invoke(button(expanded, 'engineSettings.externalNoticeDismiss'), 'onClick')
+  invoke(expanded.find(node => node.tag === 'Button' && node.props['data-engine-caps-toggle'] === 'opencode')!, 'onClick')
+  const recollapsed = render(null)
+  assert.equal(recollapsed.some(node => node.props.className === 'dchat-engine-cap-item'), false)
+
+  invoke(button(recollapsed, 'engineSettings.externalNoticeDismiss'), 'onClick')
   const afterDismiss = render(null)
   assert.equal(afterDismiss.some(node => node.props.className === 'dchat-engine-notice'), false)
   render.unmount()

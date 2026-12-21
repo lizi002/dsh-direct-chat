@@ -127,6 +127,41 @@ export function modelAccountWindow(engine: string, model?: string, displayName?:
   return tightest
 }
 
+export function summaryAccountWindows(engine: string, model?: string, displayName?: string, limits: readonly AccountLimit[] = []): AccountWindow[] {
+  const matched = modelAccountWindows(engine, model, displayName, limits)
+  if (matched.length > 0) return matched
+  const pools = accountLimitGroups(limits).map(pool => {
+    const windows: AccountWindow[] = []
+    for (const row of pool.windows) {
+      const remaining = accountRemainingPercent(row.usedPercent)
+      if (remaining !== undefined) {
+        windows.push({ remaining, pool: pool.name, window: row.windowLabel })
+      }
+    }
+    return { pool, windows }
+  }).filter(entry => entry.windows.length > 0)
+  if (pools.length === 0) return []
+  if (engine === 'codex') {
+    const codexPool = pools.find(entry => entry.pool.windows[0]?.poolId === 'codex')
+    if (codexPool) return codexPool.windows
+  }
+  if (engine === 'agy' && modelKey(model).startsWith('gemini ')) {
+    const geminiPool = pools.find(entry => modelKey(entry.pool.name) === 'gemini models')
+    if (geminiPool) return geminiPool.windows
+  }
+  if (pools.length === 1) return pools[0].windows
+  let tightest = pools[0]
+  let tightestRemaining = Math.min(...tightest.windows.map(row => row.remaining))
+  for (const entry of pools.slice(1)) {
+    const minRemaining = Math.min(...entry.windows.map(row => row.remaining))
+    if (minRemaining < tightestRemaining) {
+      tightest = entry
+      tightestRemaining = minRemaining
+    }
+  }
+  return tightest.windows
+}
+
 export function transcriptCounts(messages: readonly TranscriptMessage[] | null = []) {
   const counts = { turns: 0, replies: 0, commentary: 0, tools: 0 }
   for (const message of messages ?? []) {

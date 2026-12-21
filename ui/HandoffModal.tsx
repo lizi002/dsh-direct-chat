@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import {
   Button, FishLogo, IconBranchOutlineRegular, IconCheckOutlineRegular,
   IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCloseOutlineRegular,
-  IconRightUpOutlineRegular, IconSparkleRegular, Menu, Modal, StateDot,
+  IconRightUpOutlineRegular, IconSparkleRegular, Menu, Modal, StateDot, Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { previewHandoff } from './chat-api.mts'
 import { cachedContext, loadContext, type createInstantHandoffController, type HandoffContext, type HandoffRequest } from './handoff-controller.mts'
-import { engineLabel, type CatalogEngine, type createEngineCatalog } from './engine-catalog.mts'
+import { engineLabel, isExternalEngine, type CatalogEngine, type createEngineCatalog } from './engine-catalog.mts'
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
 import type { HandoffSource } from '../server/handoff.mjs'
 import { EngineLogo } from './EngineHero.tsx'
@@ -58,11 +58,11 @@ function useCachedHandoffContext(id?: string | null, initial?: HandoffContext | 
   return { context, loading: Boolean(id && !context && settled !== id) }
 }
 
-function AgentAvatar({ engine, size = 14 }: { engine?: string | null; size?: number }) {
+function AgentAvatar({ engine, icon, size = 14 }: { engine?: string | null; icon?: string | null; size?: number }) {
   if (engine === 'native' || engine === null) {
     return <FishLogo size={size} />
   }
-  return <EngineLogo engine={engine} size={size} />
+  return <EngineLogo engine={engine} icon={icon} size={size} />
 }
 
 function agentDisplayName(engines: Audience['engines'], engine: string | null | undefined, t: Translate) {
@@ -76,8 +76,10 @@ function availableTargets(engines: Audience['engines'], currentEngine: string | 
     { id: 'native', label: t('handoff.nativeAgent'), icon: <FishLogo size={14} /> },
     ...installed.map(item => ({
       id: item.id,
-      label: item.label || item.id,
-      icon: <EngineLogo engine={item.id} size={14} />,
+      label: isExternalEngine(item)
+        ? <span className="dchat-menu-item-row"><span className="dchat-menu-item-name">{item.label || item.id}</span><Tag tone="neutral" className="dchat-route-tag">{t('engineSettings.externalPlugin')}</Tag></span>
+        : item.label || item.id,
+      icon: <EngineLogo engine={item.id} label={item.label || item.id} icon={item.meta?.icon} size={14} />,
     })),
   ]
   return list.map(item => ({ ...item, current: item.id === currentEngine }))
@@ -96,10 +98,12 @@ export function AgentSwitchControl({
   switching = false,
   summarizing = false,
   onSelectTarget,
+  onInspectCapabilities,
   t,
 }: Audience & {
   currentEngine: string; hasMessages?: boolean; disabled?: boolean; switching?: boolean; summarizing?: boolean
   onSelectTarget(id: string, options: { summarize: boolean }): void
+  onInspectCapabilities?(): void
 }) {
   const [open, setOpen] = useState(false)
   const summarize = useSyncExternalStore(summarizePrefStore.subscribe, summarizePrefStore.getSnapshot, summarizePrefStore.getSnapshot)
@@ -107,6 +111,7 @@ export function AgentSwitchControl({
   const hasOther = targets.some(item => !item.current)
   if (!hasOther) return null
 
+  const currentIcon = engines.find(item => item.id === currentEngine)?.meta?.icon
   const label = agentDisplayName(engines, currentEngine, t)
   const items = [
     ...targets,
@@ -119,6 +124,10 @@ export function AgentSwitchControl({
           ? <IconCheckOutlineRegular size={14} className="dchat-handoff-check-on" />
           : <IconSparkleRegular size={14} />,
       },
+    ] : []),
+    ...(onInspectCapabilities ? [
+      { type: 'separator' as const, id: '__caps_sep' },
+      { id: '__inspect_capabilities', label: t('engineSettings.viewCapabilities') },
     ] : []),
   ]
 
@@ -141,6 +150,11 @@ export function AgentSwitchControl({
           summarizePrefStore.set(!summarize)
           return
         }
+        if (targetId === '__inspect_capabilities') {
+          setOpen(false)
+          onInspectCapabilities?.()
+          return
+        }
         setOpen(false)
         if (!targetId || targetId === currentEngine) return
         onSelectTarget?.(targetId, { summarize: hasMessages && summarize })
@@ -156,7 +170,7 @@ export function AgentSwitchControl({
           onClick={() => setOpen(value => !value)}
         >
           <span className="dchat-agent-switch-icon" aria-hidden="true">
-            {switching ? <StateDot state="ongoing" /> : <AgentAvatar engine={currentEngine} size={14} />}
+            {switching ? <StateDot state="ongoing" /> : <AgentAvatar engine={currentEngine} icon={currentIcon} size={14} />}
           </span>
           <span className="dchat-agent-switch-label">{buttonText}</span>
           {!switching && <IconChevronDownOutlineRegular size={12} />}

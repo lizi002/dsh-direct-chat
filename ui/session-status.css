@@ -38,6 +38,17 @@ button.dchat-stat-pill:focus-visible {
   justify-self: auto;
 }
 
+.dchat-stat-panel-body {
+  display: block;
+  min-width: 0;
+}
+
+.dchat-context-ring {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
 .dchat-stat-details dd {
   text-align: end;
   overflow-wrap: anywhere;

@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { compileFunction } from 'node:vm'
 import { transform } from 'esbuild'
 import { usageEndpoint } from './account-report.mts'
-import { accountRemainingPercent, contextPercent, modelAccountWindow, modelAccountWindows, accountLimitGroups, sessionStatus, transcriptCounts, turnTokenUsage } from './session-status.mts'
+import { accountRemainingPercent, contextPercent, modelAccountWindow, modelAccountWindows, accountLimitGroups, sessionStatus, summaryAccountWindows, transcriptCounts, turnTokenUsage } from './session-status.mts'
 
 test('derives turn and context readings from available CLI measurements', () => {
   const status = sessionStatus({ inputTokens: 75, outputTokens: 5, cacheReadTokens: 15, cacheWriteTokens: 10,
@@ -135,6 +135,45 @@ test('remaining quota preserves unknown values and handles full and exhausted wi
   assert.equal(accountRemainingPercent(undefined),undefined)
 })
 
+test('summaryAccountWindows shows fallback quota for AGY orchestrator, Codex default pool, and multi-pool engines', () => {
+  const row = (poolId: string, poolLabel: string, usedPercent: number, windowLabel = 'weekly') =>
+    ({ poolId, poolLabel, usedPercent, windowLabel })
+  const agyLimits = [
+    row('0:Gemini Models', 'Gemini Models', 18, '5h'),
+    row('0:Gemini Models', 'Gemini Models', 42, 'weekly'),
+    row('1:Claude and GPT', 'Claude and GPT', 5, '5h'),
+  ]
+  assert.deepEqual(
+    summaryAccountWindows('agy', 'gemini-pro-orchestrator-neon', 'Gemini Orchestrator', agyLimits),
+    [
+      { remaining: 82, pool: 'Gemini Models', window: '5h' },
+      { remaining: 58, pool: 'Gemini Models', window: 'weekly' },
+    ],
+  )
+  assert.deepEqual(
+    summaryAccountWindows('codex', 'gpt-6.2-sol', 'GPT-6.2 Sol', [
+      row('other', 'Other', 10, '5h'),
+      row('codex', 'Codex', 25, '5h'),
+      row('codex', 'Codex', 40, '7d'),
+    ]),
+    [
+      { remaining: 75, pool: 'Codex', window: '5h' },
+      { remaining: 60, pool: 'Codex', window: '7d' },
+    ],
+  )
+  assert.deepEqual(
+    summaryAccountWindows('agy', 'auto', undefined, [
+      row('a', 'Pool A', 15, '5h'),
+      row('b', 'Pool B', 70, '5h'),
+    ]),
+    [{ remaining: 30, pool: 'Pool B', window: '5h' }],
+  )
+  assert.deepEqual(
+    summaryAccountWindows('custom', 'm', undefined, [row('only', 'Only', 20, '5h')]),
+    [{ remaining: 80, pool: 'Only', window: '5h' }],
+  )
+})
+
 type Node = { tag: unknown; props: Record<string, unknown> }
 type Effect = { deps: readonly unknown[]; cleanup?: () => void }
 function isNode(value: unknown): value is Node {
@@ -228,7 +267,7 @@ test('SessionStatus renders clickable buttons for all pills, uses idle mode, and
       },
     }],
     ['./account-report.mts', { usageEndpoint }],
-    ['./session-status.mts', { contextPercent, modelAccountWindows, sessionStatus, transcriptCounts }],
+    ['./session-status.mts', { contextPercent, modelAccountWindows, summaryAccountWindows, sessionStatus, transcriptCounts }],
   ])
   const mod: { exports: Record<string, unknown> } = { exports: {} }
   evaluate(mod, mod.exports, (name: string) => {
@@ -269,16 +308,23 @@ test('SessionStatus renders clickable buttons for all pills, uses idle mode, and
     t: (key: string, params?: Record<string, unknown>) => `${key}:${JSON.stringify(params ?? {})}`,
   }
 
-  // Compact mode with no sessionTokens: all 4 pills still render clickable <button> triggers and use 'idle'.
-  const compactTree = renderTree(baseProps)
+  // Cold/reopened sessions (engineReady: false) still request 'idle' so quota displays without clicking.
+  const coldTree = renderTree({ ...baseProps, engineReady: false })
   assert.equal(observedMode, 'idle')
   assert.equal(refreshCount, 0)
   for (const stat of ['activity', 'usage', 'context', 'account']) {
-    const anchor = compactTree.find(n => n.props['data-dchat-stat'] === stat)
+    const anchor = coldTree.find(n => n.props['data-dchat-stat'] === stat)
     assert.ok(anchor, `Missing stat anchor ${stat}`)
     const btn = nodes(anchor).find(n => n.tag === 'button')
     assert.ok(btn && btn.props['aria-haspopup'] === 'dialog', `Stat ${stat} should render a clickable dialog button in compact mode`)
   }
+  // Context ring must be wrapped inside .dchat-context-ring so dsh-claude-style does not claim the button.
+  const contextAnchor = coldTree.find(n => n.props['data-dchat-stat'] === 'context')
+  const contextBtn = contextAnchor ? nodes(contextAnchor).find(n => n.tag === 'button') : undefined
+  assert.ok(contextBtn)
+  assert.equal(nodes(contextBtn).some(n => n.props.className === 'dchat-context-ring'), true)
+  const directContextBtnKids = Array.isArray(contextBtn.props.children) ? contextBtn.props.children : [contextBtn.props.children]
+  assert.equal(directContextBtnKids.some(c => isNode(c) && c.tag === 'svg'), false)
 
   // Finishing the busy turn on the same session refreshes quota once.
   renderTree({ ...baseProps, busy: false })
@@ -292,8 +338,28 @@ test('SessionStatus renders clickable buttons for all pills, uses idle mode, and
   assert.ok(usageBtn, 'Detailed usage pill should render via StatusPill')
   assert.equal(refreshCount, 1)
 
+  // Clicking activity, usage, and context wraps <dl> inside .dchat-stat-panel-body and tags native data attrs.
+  for (const [stat, attr] of [['activity', 'data-session-stats-details'], ['usage', 'data-session-stats-usage'], ['context', null]] as const) {
+    const current = renderTree({ ...baseProps, busy: false })
+    const anchor = current.find(n => n.props['data-dchat-stat'] === stat)
+    const btn = anchor ? nodes(anchor).find(n => n.tag === 'button') : undefined
+    assert.ok(btn && typeof btn.props.onClick === 'function')
+    ;(btn.props.onClick as () => void)()
+    const opened = renderTree({ ...baseProps, busy: false })
+    const dialog = opened.find(n => n.props['data-stat-panel'] === stat)
+    assert.ok(dialog, `Missing open dialog for ${stat}`)
+    const directKids = Array.isArray(dialog.props.children) ? dialog.props.children : [dialog.props.children]
+    assert.equal(directKids.some(c => isNode(c) && c.tag === 'dl'), false, `${stat} dialog must not have direct <dl> child`)
+    assert.equal(directKids.some(c => isNode(c) && c.props.className === 'dchat-stat-panel-body'), true)
+    if (attr) {
+      const dlNodes = nodes(dialog).filter(n => n.tag === 'dl')
+      assert.ok(dlNodes.length > 0 && dlNodes.every(dl => dl.props[attr] === ''), `${stat} <dl> should carry ${attr}`)
+    }
+  }
+
   // Clicking account pill switches hook mode to 'open'.
-  const accountAnchor = detailedTree.find(n => n.props['data-dchat-stat'] === 'account')
+  const latestTree = renderTree({ ...baseProps, busy: false })
+  const accountAnchor = latestTree.find(n => n.props['data-dchat-stat'] === 'account')
   const accountBtn = accountAnchor ? nodes(accountAnchor).find(n => n.tag === 'button') : undefined
   assert.ok(accountBtn && typeof accountBtn.props.onClick === 'function')
   ;(accountBtn.props.onClick as () => void)()

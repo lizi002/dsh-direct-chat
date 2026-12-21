@@ -242,8 +242,10 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 0 10px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  padding: 8px 12px 10px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-module-platform);
 }
 
 .dchat-engine-cap-header {

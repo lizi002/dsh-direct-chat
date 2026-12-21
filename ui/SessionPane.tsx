@@ -1125,24 +1125,24 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
             />
           </div>}
         </div>
-        {draftEngineInfo && isExternalEngine(draftEngineInfo) && !dismissedExternalNotices.has(draftEngineInfo.id) && (
-          <div className="dchat-external-hero-notice" role="status">
-            <div className="dchat-external-hero-notice-text">
-              <strong>{t('engineSettings.externalNoticeTitle', { engine: draftEngineInfo.label })}</strong>
-              <span>{externalEngineNoticeBody(draftEngineInfo, t)}</span>
-            </div>
-            <div className="dchat-external-hero-notice-actions">
-              <Button variant="outline" size="sm" onClick={() => setAccountSettingsOpen(true)}>
-                {t('engineSettings.externalNoticeInspect')}
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => dismissExternalEngineNotice(draftEngineInfo.id)}>
-                {t('engineSettings.externalNoticeDismiss')}
-              </Button>
-            </div>
-          </div>
-        )}
       </>}
       <div className="dchat-composer-notices">
+      {engineInfo && isExternalEngine(engineInfo) && !dismissedExternalNotices.has(engineInfo.id) && (
+        <div className="dchat-external-hero-notice" role="status">
+          <div className="dchat-external-hero-notice-text">
+            <strong>{t('engineSettings.externalNoticeTitle', { engine: engineInfo.label })}</strong>
+            <span>{externalEngineNoticeBody(engineInfo, t)}</span>
+          </div>
+          <div className="dchat-external-hero-notice-actions">
+            <Button variant="outline" size="sm" onClick={() => setAccountSettingsOpen(true)}>
+              {t('engineSettings.externalNoticeInspect')}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => dismissExternalEngineNotice(engineInfo.id)}>
+              {t('engineSettings.externalNoticeDismiss')}
+            </Button>
+          </div>
+        </div>
+      )}
       {needsEngine && engines.some(item => item.id === target.engine && item.status?.installed === false) && <p role="alert" className="dchat-error">
         {t('engine.cliMissing', { engine: target.engine })}
       </p>}
@@ -1413,6 +1413,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
                   if (blank && configId !== 'default') selectDraftConfig(next, nextCwd, configId)
                   navigation.switchDraftEngine(target, currentEngine, next, nextCwd, blank ? undefined : session?.id)
                 }}
+                onInspectCapabilities={engineInfo?.features ? () => setAccountSettingsOpen(true) : undefined}
                 t={t}
               />
             )}
