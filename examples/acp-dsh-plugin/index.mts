@@ -20,6 +20,8 @@ export function apply(
     label: config.label ?? 'My ACP Agent',
     command: config.command ?? 'my-acp-cli',
     args: config.args ?? ['acp'],
+    // Optional: mount selected named Session Config skills into a per-session directory via env var.
+    // skillsDir: { env: 'MY_ACP_SKILLS_DIR', subdir: 'skills' },
     // Optional: declare a DSH bridge protocol to let users enable DSH providers in Direct Chat Settings.
     // dshProtocol: 'openai-responses',
   })

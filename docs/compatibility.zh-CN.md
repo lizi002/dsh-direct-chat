@@ -12,7 +12,7 @@
 | `0.2.0-pre.1` | `0.2.2-rc.5` | 本地预览包 | Linux Web 试装；Windows、macOS 待验 |
 | `0.1.0` | 未记录 | 历史开发版本 | 不追认兼容范围 |
 
-`pre.6` 适配 DSH `0.3.0-rc.4`，拆分内置引擎为独立可开关子插件并新增 Cordis `directChat` 动态注册服务、通用 ACP 引擎工厂（`dsh-direct-chat/acp`）、4 个公开前端 UI 插槽（`dsh-direct-chat/ui-slots`）、设置页一键授权 DSH 模型源、CLI 分叉显式恢复（`adopt-native`）与崩溃前缀自愈、AGY 搜索摘要与结果预览、发送消息乐观上屏及终端关闭优化。
+`pre.6` 适配 DSH `0.3.0-rc.4`，拆分内置引擎为独立可开关子插件并新增 Cordis `directChat` 动态注册服务、通用 ACP 引擎工厂（`dsh-direct-chat/acp`，含 `skillsDir` 命名配置、规范通用工具/搜索/抓取/用量归一化）、4 个公开前端 UI 插槽（`dsh-direct-chat/ui-slots`）、统一模型菜单速度档位（如 Codex/Claude Fast）、对齐 DSH 原生的底部统计与冷会话配额展示、2 列 `✓ / —` 适配能力弹窗与右下角新引擎加载打勾浮层（支持一键授权 DSH 模型源）、进入会话后台自动加载模型（含断连空闲释放修复）、CLI 分叉显式恢复（`adopt-native`）与崩溃前缀自愈、AGY 搜索摘要与结果预览、发送消息乐观上屏及终端关闭优化。
 
 `pre.5` 为桌面宿主的 AGY 会话保存插件自带 MCP 服务所需的 Electron 启动模式。不会批量改写旧会话或修改系统环境。
 

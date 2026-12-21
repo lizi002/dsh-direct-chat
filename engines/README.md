@@ -29,8 +29,10 @@ export function apply(ctx) {
 如果接入的 CLI 支持 **Agent Client Protocol (ACP)**，使用 `dsh-direct-chat/acp` 的 `createAcpEngine` 即可开箱获得以下通用能力：
 - 自动完成 JSON-RPC 握手、能力协商（图片/音频附件、`session/fork`、`session/close`、MCP 传输过滤）与流式更新；
 - 默认启用 `forkCapability: 'negotiated'`、`replayHistory: true`、`localArchive: true` 与 `acpHistory: true`（握手声明 `sessionCapabilities.list` 时自动通过 `session/list` + `session/load` 发现并回放本机历史，过滤占位空草稿）；
-- 自动兼容新版 `configOptions` 与旧版 `models`/`modes`（`session/set_model` / `session/set_mode` / `current_mode_update`），并将 `tool_call` 执行输出与退出码归一化到命令卡片；
-- 当会话使用 DSH 模型源（`context.dsh`）时，自动接管模型与推理强度（`category: 'thought_level'`）选择并按协议注入标准环境变量默认值（`ANTHROPIC_*` / `OPENAI_*` / `GEMINI_*`），插件也可通过 `env(context)` 自定义注入格式。
+- 自动兼容新版 `configOptions` 与旧版 `models`/`modes`（`session/set_model` / `session/set_mode` / `current_mode_update`），按 ACP 规范通用归一化搜索/抓取摘要与预览、结构化错误提取、`tool_call` 执行输出与退出码、diff、elicitation 以及每轮 Token 用量统计；
+- 支持可选配置 `skillsDir`（`{ env, subdir? }` 或 `(context) => env`），将通用 ACP 引擎接入命名会话配置：每次启动按会话暂存选中 Skills 目录并在 `session/new` / `session/load` 中透传会话级 MCP 服务器，会话关闭时自动清理；
+- 当会话使用 DSH 模型源（`context.dsh`）时，自动接管模型与推理强度（`category: 'thought_level'`）选择并按协议注入标准环境变量默认值（`ANTHROPIC_*` / `OPENAI_*` / `GEMINI_*`），插件也可通过 `env(context)` 自定义注入格式；
+- 注册后会自动生成适配能力矩阵（`features`），在右下角新引擎加载浮层、设置页低调 `✓ X/Y` 胶囊弹窗以及输入框引擎菜单中展示 2 列 `✓ / —` 清单（声明 `dshProtocol` 时可直接在浮层或弹窗内一键授权 DSH 模型源）。
 
 需要非 ACP 协议时，直接向 `ctx.directChat.registerEngine(definition)` 传入满足 `EngineDefinition` / `PermissionEngineDefinition` 的对象即可。
 
@@ -94,7 +96,7 @@ npx tsc echo-engine.mts --strict --module NodeNext --target ES2022 --types node 
 
 模块导出的 `EngineDefinition` 声明 `id: 'my-agent'` 和 `dshProtocol: 'anthropic-messages'`（或 `'openai-responses'` / `'google-generative-ai'`）。可通过以下任一方式显式授权：
 
-1. **设置页一键授权（推荐）**：通过 `ctx.directChat.registerEngine` 注册且声明了 `dshProtocol` 的外部插件，会在「设置 → CLI 直连 → 引擎与账号」展开卡片顶部自动出现 **「允许使用 DSH 模型源」** 开关。点击后按精确协议持久化授权到 `profiles.json`，无需修改配置或重启，随时可撤销。
+1. **一键授权（推荐）**：通过 `ctx.directChat.registerEngine` 注册且声明了 `dshProtocol` 的外部插件，会在右下角新引擎加载清单卡、适配能力弹窗以及「设置 → CLI 直连 → 引擎与账号」展开卡片顶部自动出现 **「允许使用 DSH 模型源」** 按钮。点击后按精确协议持久化授权到 `profiles.json`，无需修改配置或重启，随时可撤销。
 2. **DSH 插件静态配置**：在 `direct-chat` 配置中声明 `dshGrants`：
    ```yaml
    - id: direct-chat
