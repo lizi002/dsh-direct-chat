@@ -4,7 +4,7 @@
 
 | Direct Chat | 适配 DSH（精确版本） | 发布状态 | 验证范围 |
 | --- | --- | --- | --- |
-| `0.2.0-rc.1` | `0.3.0-rc.4` | 候选发布包，待验收 | 精简新引擎加载浮层、重写双语首页 README 并拆分深度文档、补充使用边界与图标署名声明；待完成干净检出升级与浏览器实机验收 |
+| `0.2.0-rc.1` | `0.3.0-rc.4` | 候选发布包 | Linux 干净检出通过：服务端/UI 可复现构建、严格 TS 检查、`npm test`（1,696 项，1,683 通过 / 13 跳过 / 0 失败）、`release-upgrade.mts`（`611f8af` → SQLite）、6 项隔离浏览器冒烟（`--session-groups`、`--message-handoff`、`--native-message-handoff`、`--sidebar-terminal`、`--turn-footer`、`--terminal-resume`）及 `shared-assets-settings.browser.ts`（31/31）；桌面窗口、真实外部供应商与 Windows/macOS 待验 |
 | `0.2.0-pre.6` | `0.3.0-rc.4` | 本地预览包，未发布 | Linux 依赖对齐、服务端/UI 补丁构建、严格 TS 检查与全量自动化测试通过；实机 DSH `0.3.0-rc.4` 宿主、桌面端与 Windows/macOS 待验 |
 | `0.2.0-pre.5` | `0.3.0-rc.3` | 本地预览包，未发布 | [Windows Web 和隔离桌面宿主](windows-preview.zh-CN.md) 新建 AGY 会话可从外部 CLI 续聊。旧会话仍有限制。桌面窗口、真实模型与其他平台待验 |
 | `0.2.0-pre.4` | `0.3.0-rc.3` | 本地预览包，未发布 | [Windows Web](windows-preview.zh-CN.md) 三种真实 CLI 通过本机模拟服务续聊。桌面宿主部分通过，AGY 从外部终端接手会超时。桌面窗口、真实模型和其他平台待验 |
