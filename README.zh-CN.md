@@ -2,121 +2,81 @@
 
 [English](./README.md) | 简体中文
 
-一个面向 DeepSeek Harness (`dsh`) 的插件，用于在 DSH Web 端与桌面端中直接连接 **Claude Code**、**Codex** 和 **Antigravity CLI (`agy`)**，提供统一的会话管理、多账号隔离、工作区工具链以及移动端适配界面。
+把 [DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness) 从单个 Agent 客户端，升级为所有编程 Agent 的统一工作台——**原生终端双向活会话**、**DSH 模型源与跨 Agent 协作**、**开放 ACP 插件生态**。
 
-## 核心特性
+## 三个核心能力
 
-- **工作区侧栏**：侧栏刷新时，能从 CLI 工作目录确认的项目（如 Git 仓库根目录）会自动登记到 DSH 一次。其余会话平铺在「未分组」，已有会话组保留。删除工作区只移除登记，不删除文件、会话或会话组。要恢复，在会话菜单选「添加到 DSH 工作区」。首次升级时无法识别此前已删除的登记，符合条件的旧项目可能出现一次。
-- **会话组**：工作区内用一级可折叠的组整理 DSH 原生和 CLI 会话。未分组会话留在原处；解散组不删除会话。发送到已有 CLI 会话时可按组名搜索，但不能向整组发送。
-- **DSH 原生单条发送**：在支持的宿主中，原生助手轮末可把最终正文发给已有或新建的 CLI 会话；CLI 也可发给已有的原生会话。原生回执表示目标已持久接收，不代表模型已执行完成。此操作不提供原生用户消息栏按钮，也不新建原生目标。
-- **多引擎直连与插件化扩展**：在同一个输入框和侧边栏中统一运行与管理内置的 `claude`、`codex`、`agy`（各自作为独立可开关子插件注册）以及通过标准 DSH 插件接入的第三方 / **通用 ACP（Agent Client Protocol）** 引擎（支持 `skillsDir` 接入命名会话配置），并自动记住上次使用的引擎；加载新引擎时右下角浮层会展示加载状态及 2 列 `✓ / —` 适配能力清单（声明 `dshProtocol` 时支持直接授权 DSH 模型源），设置页与输入框引擎菜单也提供低调的 `✓ X/Y` 能力清单弹窗入口；同时公开 4 个前端 UI 插槽（`dsh-direct-chat/ui-slots`）供外部插件扩展消息操作、工具卡片、输入框按钮与设置区。
-- **跨 Agent 交接**：输入框和侧栏的交接入口可将整段对话交给新会话（包括 DSH 原生会话），也可先用来源模型生成摘要。
-- **消息操作**：用户消息各有一组操作，助手每个已完成的轮次只在轮末显示一组。复制和默认发送只取用户正文或最终答复。助手分段发言时，发送预览可改选「本轮全部正文」，包含公开的中途发言，不包含思考、工具输出或附件。只显示有可靠记录的时间。
-- **发送到会话**：已有会话按工作区、会话组折叠，可搜索或只看关联会话。发送到新会话时可选工作区、引擎、连接源和配置，展开模型或权限选择框时自动查询可选项，不改默认设置。可发送原文、自定义内容，或让来源 Agent 整理后发送。整理要求可留空，也可先预览并编辑。只发送正文，不交接整段历史。来源仅在界面显示。已分叉的网页记录可以作为来源，不能作为写入目标；目标忙时不插话、不排队，可在空闲后手动重试。
-- **指定会话**：在直连或 DSH 原生输入框键入 `@`，在「会话」中按 Agent、标题、工作区或组名查找，点击或按 Tab 插入。例如「参考 @A 的方案，让 @B 实现」。提交后，当前 Agent 可查本轮指定会话（最多三个）的状态或近期正文，也可对比。正文会进入当前模型上下文，可能保存在原生历史中。选择或读取不会自动发送。DSH 自带的原生会话引用仍用宿主快照。
-- **旁问**：在已有的 Claude Code 或 Codex 会话输入 `/btw 问题`。回答单独显示，不进入主会话历史或队列。需 CLI 版本支持，仍会消耗模型用量。
-- **多账号管理**：支持为每个 CLI 配置多个独立的 OAuth 或环境变量账号，支持会话级账号绑定、默认账号切换及会话内快捷账号管理。账号和[命名会话配置](#命名会话配置)是独立选择。
-- **Git Worktree 隔离开发**：新建会话时可开启 Worktree 模式并选择基础分支，自动在 `.agents/worktrees/` 下创建独立 Git 工作树。
-- **原生历史互通、分叉恢复与归档**：支持导入本机终端原生 CLI 历史会话（含支持 ACP `session/list` 的外部引擎）、侧边栏合并多来源工作区，并支持会话归档与恢复。当网页端与本机 CLI 历史发生分叉时，除只读查看 CLI 分支外，可在分叉预览弹窗点击「以本机 CLI 历史为准同步」恢复可写；网页末轮崩溃中断留下的前缀/空占位也会在安全校验后自动自愈。其中 **Codex** 与 **Antigravity (`agy`)** 会同步写入各自的 CLI 原生归档；**Claude Code** 本身无原生归档机制，归档仅在 DSH 本地隐藏（可随时在「设置 → CLI 会话归档」中恢复），不会修改本机 `claude` CLI 历史。
-- **状态与用量监控**：底部状态条对齐 DSH 原生口径，实时展示上下文窗口占用、累计与缓存 Token 统计、输出吞吐（`tok/s`）以及冷会话与按池分组的账号配额窗口，并提供跨会话任务小助手（`SessionPet`）。
-- **账户用量与重置卡**：在「设置 → CLI 直连 → 引擎与账号 → 连接源」点「用量」，无需创建会话。列表只展示缓存摘要，展开后刷新。也可以从会话底部打开「账户用量」（手机端为「性能与用量」）。Codex 返回可用卡和账号标识时，点击「使用重置卡」后仍需核对账号、选卡并点击「确认使用」。Claude Code 订阅账号请在官方用量页核对浏览器登录的账号并确认操作。
-- **任务小助手（`SessionPet`）**：支持鹈鹕动态状态（休息 / 骑行 / 举旗 / 完成）、PC 端非当前会话悬浮审批气泡、展开即阅的未读完成角标、可选提示音（默认关闭）、原生 `uiSession` 待审批桥接（支持 EVA 等皮肤/音效插件直接感知审批）、PC 端 `小/中/大` 尺寸切换与视口边界裁剪，以及移动端全屏卡片视图。
-- **完整工作区右侧栏**：支持可拖拽调宽的右侧分栏，内置文件树浏览、代码/Markdown/PDF/表格/音视频与共享目录别名产物预览、Git Diff 审查批注以及嵌入式终端。
-- **增强型输入框**：统一模型菜单集成模型、推理等级与 Codex/Claude 速度档位（如 Fast），进入冷会话或本机导入会话时后台自动准备模型与选项（失败静默回退手动加载），并支持 `/` 斜杠指令、`@` 工作区文件与目录引用（支持逐层进入与面包屑导航）、附件上传及排队/插话发送模式。
-- **跨平台与响应式适配**：包含 CLI 包装器解析、PATH 回退、目录 junction 与凭据管理器 OAuth 检测，支持桌面与手机布局。本预览版在 Linux 验证，Windows、macOS 待实机验证。
+1. **原生终端 ↔ DSH 双向活会话**
+   - 在 DSH Web、桌面端与移动端直接连接本机 **Claude Code**、**Codex** 和 **Antigravity CLI (`agy`)**，沿用真实原生会话 ID。
+   - 终端里开始的会话可直接进 DSH 继续聊，再回到终端 `--resume` 续写，始终是同一段可写历史，而非静态导入导出。
+   - 末轮崩溃前缀自动自愈、冲突分叉可显式「以本机 CLI 历史为准同步」；Codex/AGY 同步原生归档，Claude Code 仅在 DSH 本地隐藏。
+2. **共享 DSH 模型源与跨 Agent 协作**
+   - 内置 CLI 或经授权的 ACP 插件可直接调用 DSH 模型源（**自动 / 直连 / 兼容**），随时切换模型、账号、推理等级或速度档位，不复制工作区。
+   - 支持整段对话交接（可选源模型摘要）、单条回复跨会话发送（目标忙时拒绝而非打断）、`@` 引用最多 3 个会话只读查阅，以及 `/btw` 旁问。
+   - 内置工作区右侧栏（文件树、代码/Markdown/PDF/表格/音视频预览、Git Diff 审查、嵌入式终端）、Git Worktree 隔离、额度监控与跨会话审批小助手（`SessionPet`）。
+3. **开放 Agent 平台（`dsh-direct-chat/acp` + UI 插槽）**
+   - 内置 `claude`、`codex`、`agy` 通过 Cordis `directChat` 服务以独立可开关子插件方式注册。
+   - 基于 `dsh-direct-chat/acp`，只需极简代码即可把任意 **Agent Client Protocol (ACP)** CLI 接入为标准 DSH 插件（支持 `skillsDir` 接入命名会话配置），无需修改 Direct Chat 源码。
+   - 公开 4 个前端 UI 插槽（`dsh-direct-chat/ui-slots`）：消息操作栏、工具卡片、输入框按钮与设置扩展区。
 
-## 升级会话存储
+## 架构概览
 
-首次升级请先结束旧版 Direct Chat 的任务并关闭共用同一个 `DSH_HOME` 的旧实例。新版自动将插件会话迁到 `direct-chat/sessions.sqlite`，重开数据库逐条校验成功后才移除对应旧 JSON。未通过校验或存在冲突的原件保留，不会被同名会话覆盖。不要并行运行新旧版本或直接降级：旧版本不能读取新库。原生 CLI 和 DSH 的会话、账号、媒体和交接文件不随此迁移搬动。
-
-Linux 另有一项[旧隔离账号历史升级](docs/account-boundaries.zh-CN.md)：只处理已登记且能确认布局的独立历史，相关引擎被占用时等待，冲突不自动覆盖。更新插件时请同时更新服务端和客户端，重启 DSH 后刷新已打开的网页。若上传图片时出现 `Unknown action`，先核对运行中的服务端与网页是否为同一版本。
-
-## 命名会话配置
-
-在 DSH「设置 → CLI 直连 → 会话配置」里勾选用户级 Skills 和 MCP。每个 MCP 默认固定到所选服务；想让不同引擎各用自己的同名服务，才把该项改为「跟随引擎」。设置只保存引用，不填写命令、路径或凭据。插件预设只读。仍有会话引用时不能删除；会话正在运行、保有 CLI 进程或正在关闭时也不能编辑。
-
-新会话先选兼容来源，再在输入框的「会话配置」中选择（移动端在「会话选项和账号」中）。支持使用 `ANTHROPIC_API_KEY` 和原生历史的 Claude Code，以及符合[固定 OAuth 条件](docs/PRD.zh-CN.md)的 Linux AGY 隔离账号。声明了 `skillsDir`（或自定义 `sessionConfigAdapter`）的通用 ACP 引擎插件也可接入命名会话配置，按会话暂存选中 Skills 并透传会话级 MCP 服务。Claude 订阅、Codex 和 DSH 来源仍使用原生默认。重开或切换兼容来源会保留配置；固定服务无法匹配时不启动，不用同名服务顶替。旧配置无需迁移。
-
-已有会话写入原生历史后，在同一菜单切换「原生默认」或其他命名配置。先等当前任务、审批和队列结束。插件会用新配置重启该会话的 CLI，保留账号、历史、模型、权限和未发送的草稿，不改变新会话默认值。不能确认原历史或恢复原选项时，保留原配置。来源已禁用或不再兼容时，请先恢复来源或切换到兼容账号。
-
-Linux AGY 使用命名配置时，每次启动会把选中的技能包临时安装到本次会话的私有目录。修改源文件后重开会话生效，副本不写回。只选择可信且不含秘密的技能包，详见[安装限制](docs/account-boundaries.zh-CN.md#agy-命名配置与技能)。
-
-「原生默认」沿用 CLI 的配置发现规则。通过固定 OAuth 检查的 Linux AGY 隔离账号还会在启动时补充本机已配置、账号未登记的独立 MCP 命令（绝对路径、无参数、无自定义环境，详见[账号边界](docs/account-boundaries.zh-CN.md#默认配置与-mcp)）。
-
-命名配置的清单只针对用户级可选 Skills 和 MCP，不是对所有工具的禁用名单；全局提示词、常规设置和权限不在此页编辑。项目配置、项目 Skills、项目 MCP（如 `.mcp.json`）仍由 Claude 按原生规则发现和审批，不需要添加到命名配置。旧会话没有配置标记时沿用原生默认；启用命名配置无需迁移历史或重建原生项目目录。
-
-Claude 命名配置需要已有可读的用户 `settings.json`。如果尚无该文件，请先使用「原生默认」保存一项 Claude 用户设置；插件不会代写权限设置。已有的用户 `CLAUDE.md` 和 `rules/` 继续生效。
-
-## 回到原生终端
-
-对于已被原生历史索引、未归档、可恢复且已释放的兼容会话，侧边栏菜单提供「复制续聊命令（在工作区终端运行）」。在会话的工作目录和对应的原生 CLI 环境中运行。Codex 切换 provider 后可能产生新线程，命令会指向当前原生 ID，并在需要时指定对应 provider。命令不包含凭据；插件临时网关、隔离登录、依赖插件环境覆盖的来源和命名配置会话不提供该快捷方式。
-
-Claude 命名配置会话仍使用本机原生 `projects` 历史。对于已写入历史的会话，可在释放插件侧的 CLI 后，在同一工作目录用能访问相同原生历史且已具备凭据的终端手动执行 `claude --resume <原生会话 ID>`。这读写的是原会话历史，但加载的是终端自身的原生配置，不继承插件的命名清单。不要让两边同时写入同一会话。
-
-各引擎的已测平台、连接源、释放条件及复现步骤见[原生终端续聊验收](docs/native-resume.zh-CN.md)。
-
-## 在直连 CLI 中使用 DSH 模型
-
-外部引擎普通聊天不需要 DSH 授权。声明了 `dshProtocol` 的外部插件可在「设置 → CLI 直连 → 引擎与账号」展开卡片中一键授权使用 DSH 模型源，或由管理员通过 `dshGrants` / `engineModules` [显式授权](engines/README.md#可选使用-dsh-连接源)。
-
-**手填直连地址只允许同源。** 协议、主机名、端口须与该提供商各模型的实际来源一致。旧设置不会被删除；来源不匹配或无法核实时，受影响的模型会被拦截，不会改走兼容模式。在「管理连接源」中清空手填地址或改回自动即可取消覆盖。需要跨域时先清空手填地址，由管理员按下文配置 `nativeEndpoints` 和 `credentialOrigin`。
-
-新建 **Claude Code、Codex 或 Antigravity CLI (AGY)** 会话时，打开输入框的连接源菜单，选择 **dsh · 提供商**，再用右侧模型菜单选择该提供商下的模型。支持推理等级的模型会在同一菜单中列出可选等级。两轮对话之间可以切换模型，选择随会话保存，工具执行和审批仍由所选 CLI 处理。提供商声明支持图片输入的模型可以接收粘贴或上传的图片，也可以查看 CLI 工具返回的图片。如果会话历史含有图片，请选择支持视觉输入的模型继续。
-
-在「管理连接源」中可按引擎设置默认 DSH 提供商、停用连接源，或按提供商配置路由策略：**自动**（优先走 CLI 原生协议，失败时回退到 DSH 转换）、**直连**（强制原生协议，支持填写自定义 `baseUrl`）或**转换**（强制走 DSH 兼容适配器）；Claude Code 在非转换模式下还支持切换默认 / Bearer 鉴权方式。新会话沿用该提供商保存的模型、推理等级和适用的标题模型。经 DSH 适配器转换的请求会标记「兼容模式」，展开用户消息的「请求路由」可查看实际使用的提供商、模型和错误状态。DeepSeek 官方 API Key 账户可以在用量面板查看余额。
-
-pi-ai 账户优先使用配置或已安装模型目录声明的协议。选择可识别的 API Key 账户和模型后，Direct Chat 自动检查同源的其他协议端点，验证成功后使用直连；未能确认时使用 DSH 转换。对于 `opencode`、`opencode-go` 等多协议网关，会自动从已安装目录按引擎推导原生协议端点并附带 `x-opencode-session` 请求头，若上游模型拒绝原生路由（如返回 403/404）则自动回退到 DSH 兼容转换。
-
-如果服务商使用特殊路径，可在 Direct Chat 的 `nativeEndpoints` 中指定 SDK 基址。不同 HTTPS 域名共用同一凭据时，在该条目中将 `credentialOrigin` 设为原账户的精确源，例如 `https://gateway.example`。自动发现不会向其他域名转发凭据。Messages 基址后会追加 `/v1/messages`，Responses 基址后会追加 `/responses`。AGY 的 `google-generative-ai` 使用 Gemini SDK 基址（包含 API 版本，例如 `https://generativelanguage.googleapis.com/v1beta`）。省略 `models` 表示该协议适用于此路由的所有兼容模型。多条配置匹配同一个模型和协议时，最后一条生效。修改后重载插件。
-
-```yaml
-- id: direct-chat
-  name: dsh-direct-chat
-  config:
-    nativeEndpoints:
-      - provider: my-gateway
-        protocol: anthropic-messages
-        baseURL: https://gateway.example/anthropic
-        models: [my-model]
-      - provider: my-gateway
-        protocol: openai-responses
-        baseURL: https://gateway.example/openai/v1
-        models: [my-model]
+```mermaid
+flowchart LR
+  UI["DSH Web / 桌面端 / 移动端"] --> Core["Direct Chat 核心 (SQLite / 路由 / 交接 / UI 插槽)"]
+  Core --> Builtin["内置子插件 (claude / codex / agy)"]
+  Core --> ACP["外部 ACP 插件 (dsh-direct-chat/acp)"]
+  Builtin --> Native["本机 CLI 与原生历史"]
+  ACP --> Native
+  Core --> DSH["DSH 模型源 (需显式授权)"]
 ```
 
-AGY 的模型菜单可以单独选择同一提供商的标题模型，默认跟随会话模型。只有识别为受支持版本的标题请求才使用该选项。如果标题含有候选模型不支持的图片，会继续使用会话模型。
+## 快速开始
 
-## 前置条件
+**前置条件**
+- Direct Chat `0.2.0-rc.1` 仅适配 **DSH `0.3.0-rc.4`**，安装前请用 `dsh --version` 对照[逐版兼容表](docs/compatibility.zh-CN.md)。
+- 本机至少已安装一个支持的 CLI（`claude`、`codex` 或 `agy`），或任意外部 ACP 引擎插件。
 
-- 已安装 [DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness)。
-- Direct Chat `0.2.0-pre.6` 仅适配 DSH `0.3.0-rc.4`。先运行 `dsh --version` 对照[逐版兼容表](docs/compatibility.zh-CN.md)。本地 `.tgz` 见 [Windows 试装指南](docs/windows-preview.zh-CN.md)。
-- 本机至少已安装一个支持的 CLI（`claude`、`codex` 或 `agy`）。
+仓库已包含预编译的 `ui/client.js`，克隆即可使用：
 
-## 安装使用（开箱即用）
+```bash
+git clone https://github.com/lizi002/dsh-direct-chat.git direct-chat
+```
 
-仓库中已包含预编译的前端产物 `ui/client.js`，克隆后无需重新构建即可直接使用：
+在 DSH 插件配置中引入或链接 `direct-chat`（或使用 `dsh plugin --profile web add --offline <路径.tgz>` 安装本地包）并重启 `dsh`。
 
-1. 将本仓库克隆到你的 DSH 插件目录（或任意本地目录）：
-   ```bash
-   git clone https://github.com/lizi002/dsh-direct-chat.git direct-chat
-   ```
-2. 在 DSH 插件配置中引入或链接 `direct-chat` 目录并重启 `dsh`。
+| 平台 | 验证状态 |
+| --- | --- |
+| Linux（`dsh 0.3.0-rc.4`） | 全量自动化测试、干净发布升级演练与隔离浏览器冒烟通过 |
+| Windows | 已通过隔离试装与本机模拟服务验证（[Windows 试装指南](docs/windows-preview.zh-CN.md)），桌面窗口待验 |
+| macOS | 待实机验证 |
+
+## 工程与安全基线
+
+- **全量严格 TypeScript**：服务端、引擎、前端、测试与构建脚本零手写 JS（`npm run check`）。
+- **自动化验证**：1,690+ 项单测与契约测试约 30 秒完成，服务端与前端 `ui/client.js` 可复现构建。
+- **SQLite 事务存储**：旧版 JSON 自动导入并逐条校验后才退役原件，冲突不覆盖（详见[升级说明](docs/upgrading.zh-CN.md)与[会话数据归属](docs/session-data-ownership.zh-CN.md)）。
+- **显式安全边界**：仅 owner 可访问（`connection.admit`）、工作区路径包含校验、秘密问答不写入历史、登录终端一次性私密隔离、外部插件默认无权访问 DSH 模型源。
+
+## 使用边界与署名声明
+
+- Direct Chat 编排的是**用户本机自行安装和持有的 CLI**，以 **API Key、DSH 模型源或用户本机已有 CLI 认证**为主链路；不分发上游 CLI，不代他人转售或共享第三方订阅，请遵守各 CLI 提供方的服务条款。
+- 内置引擎图标来自 [Lobe Icons](ui/engine-logos/README.md)（MIT 许可，96 px 光栅化）。Claude / Anthropic、Codex / OpenAI、Antigravity / Google 与 DeepSeek 均归各自权利人所有；本项目为独立社区插件，与上述厂商无隶属或背书关系。
+
+## 深度文档索引
+
+- [升级会话存储](docs/upgrading.zh-CN.md) · [高级配置（命名会话配置、终端续聊、DSH 模型路由）](docs/advanced-config.zh-CN.md)
+- [逐版兼容表](docs/compatibility.zh-CN.md) · [Windows 试装指南](docs/windows-preview.zh-CN.md)
+- [原生终端续聊验收](docs/native-resume.zh-CN.md) · [账号边界](docs/account-boundaries.zh-CN.md) · [会话数据归属](docs/session-data-ownership.zh-CN.md)
+- [已知问题与架构权衡](docs/known-issues.md) · [项目审查记录](docs/project-review.zh-CN.md)
+- [引擎插件契约](engines/README.md) · [ACP 插件模板](examples/acp-dsh-plugin/README.md) · [AI 适配提示词模板](engines/ADAPTER-PROMPT.zh-CN.md)
 
 ## 本地开发
 
-请编辑 TypeScript 源码，不要手改生成的 JS。修改 `index.mts`、`registry.mts`、`engines/`、`server/` 或 `shared/` 后重建服务端；修改 `ui/` 或其共享依赖后重建 `ui/client.js`。DSH 仍加载 `index.mjs`。
+请编辑 TypeScript 源码（`.mts` / `.ts` / `.tsx`），不要手改生成的 `.mjs` 或 `ui/client.js`：
 
 ```bash
 npm run build:server
 npm run build:ui
-```
-
-接入自己的 CLI 见[引擎契约与独立 TypeScript 示例](engines/README.md)（也可以直接复制 [AI 适配提示词模板](engines/ADAPTER-PROMPT.zh-CN.md) 让 AI 自动生成独立插件），普通聊天不需要改宿主或界面。
-
-检查 JS 清单和服务端生成物，严格检查 Node、浏览器冒烟与 UI 三个 TS 项目，运行自动化测试（浏览器实测另跑）：
-
-```bash
 npm test
 ```
-
-要在临时用户目录验证命名配置，可运行 `node test/smoke/claude-directory-scope.mts`。浏览器全链路用 `node test/smoke/session-config-browser.mts`，需本机已安装 DSH、Codex、Claude 和 Playwright Chromium；可用 `PLAYWRIGHT_MODULE`、`CHROMIUM_PATH` 指定本机 Playwright 模块和浏览器。两者均连接本地测试 provider，不需要真实模型密钥。
