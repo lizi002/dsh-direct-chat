@@ -34,7 +34,7 @@ export function apply(ctx) {
 - 支持轻量自定义钩子：`transformToolUpdate`（在通用归一化后调整工具标题/字段）、`transformUserText`（还原包装过的用户文本）、`autoApprovePermission`（按模式自动允许单次审批）和 `transformStartupError`（自定义启动错误分类）；
 - 当 CLI 在标准 ACP 之上还有专有选项、插话、段级用量或工具语义时，可直接基于 `dsh-direct-chat/acp` 导出的 `startAcpSession`、`createReplayAccumulator` 与 `normalizeAcpTurnUsage` 组合扩展；内置的 Antigravity 适配器（[engines/agy/acp-adapter.mts](./agy/acp-adapter.mts)）即以此作为参考实现；
 - 当会话使用 DSH 模型源（`context.dsh`）时，自动接管模型与推理强度（`category: 'thought_level'`）选择并按协议注入标准环境变量默认值（`ANTHROPIC_*` / `OPENAI_*` / `GEMINI_*`），插件也可通过 `env(context)` 自定义注入格式；
-- 注册后会自动生成适配能力矩阵（`features`），在右下角新引擎加载浮层、设置页低调 `✓ X/Y` 胶囊弹窗以及输入框引擎菜单中展示 2 列 `✓ / —` 清单（声明 `dshProtocol` 时可直接在浮层或弹窗内一键授权 DSH 模型源）。
+- 注册后会自动生成适配能力矩阵（`features`）：右下角新引擎加载浮层简洁显示就绪状态、一键授权 DSH 模型源按钮（若声明 `dshProtocol`）与「查看适配情况」入口，点击后在弹窗中展开 2 列 `✓ / —` 清单；设置页与输入框引擎菜单也提供低调的 `✓ X/Y` 能力清单弹窗入口。
 
 需要非 ACP 协议时，直接向 `ctx.directChat.registerEngine(definition)` 传入满足 `EngineDefinition` / `PermissionEngineDefinition` 的对象即可。
 
@@ -98,7 +98,7 @@ npx tsc echo-engine.mts --strict --module NodeNext --target ES2022 --types node 
 
 模块导出的 `EngineDefinition` 声明 `id: 'my-agent'` 和 `dshProtocol: 'anthropic-messages'`（或 `'openai-responses'` / `'google-generative-ai'`）。可通过以下任一方式显式授权：
 
-1. **一键授权（推荐）**：通过 `ctx.directChat.registerEngine` 注册且声明了 `dshProtocol` 的外部插件，会在右下角新引擎加载清单卡、适配能力弹窗以及「设置 → CLI 直连 → 引擎与账号」展开卡片顶部自动出现 **「允许使用 DSH 模型源」** 按钮。点击后按精确协议持久化授权到 `profiles.json`，无需修改配置或重启，随时可撤销。
+1. **一键授权（推荐）**：通过 `ctx.directChat.registerEngine` 注册且声明了 `dshProtocol` 的外部插件，会在右下角新引擎就绪浮层、适配能力弹窗以及「设置 → CLI 直连 → 引擎与账号」展开卡片顶部自动出现 **「允许使用 DSH 模型源」** 按钮。点击后按精确协议持久化授权到 `profiles.json`，无需修改配置或重启，随时可撤销。
 2. **DSH 插件静态配置**：在 `direct-chat` 配置中声明 `dshGrants`：
    ```yaml
    - id: direct-chat

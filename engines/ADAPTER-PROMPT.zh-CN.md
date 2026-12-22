@@ -57,7 +57,7 @@
     - 新版 `configOptions` 与旧版 `models`/`modes`（`session/set_model`/`session/set_mode`/`current_mode_update`）自动兼容
     - ACP 规范通用的搜索/抓取摘要与预览、结构化错误提取、`tool_call` 执行输出与退出码、diff、elicitation 以及每轮 Token 用量归一化
     - 可选 `skillsDir`（`{ env, subdir? }` 或 `(context) => env`），自动接入命名会话配置（按会话暂存选中 Skills 并在 `session/new`/`session/load` 透传 MCP 服务器，关闭时清理）
-    - 自动生成的适配能力矩阵（`features`），在右下角新引擎加载清单卡、设置页 `✓ X/Y` 胶囊弹窗与输入框引擎菜单中展示 2 列 `✓ / —` 清单
+    - 自动生成的适配能力矩阵（`features`），在右下角新引擎就绪浮层的「查看适配情况」弹窗、设置页 `✓ X/Y` 胶囊弹窗与输入框引擎菜单中按需展示 2 列 `✓ / —` 清单
     - 会话启用 DSH 模型源（`context.dsh`）时，自动接管 `model` 和 `reasoning_effort`（`category: 'thought_level'`）选择并按 `dshProtocol` 注入标准环境变量默认值（`ANTHROPIC_*` / `OPENAI_*` / `GEMINI_*`）
   - 只需填写 `id`、`label`、`command`、`args`，按需补充 `meta`、`skillsDir`、`terminalResumeArgs`、`dshProtocol`、`env(context)`，或轻量钩子 `transformToolUpdate`、`transformUserText`、`autoApprovePermission`、`transformStartupError`。
   - 若目标 CLI 在标准 ACP 之上还有专有选项、插话交接、段级用量或工具语义，直接基于 `dsh-direct-chat/acp` 导出的 `startAcpSession` / `createReplayAccumulator` / `normalizeAcpTurnUsage` 叠加适配；参考内置实现 [engines/agy/acp-adapter.mts](./agy/acp-adapter.mts)。
@@ -73,7 +73,7 @@
    - 模式/权限选项：`category: 'mode'`
 4. **DSH 模型源与安全边界**：
    - 若目标 CLI 支持自定义 `baseURL + apiKey`，在引擎定义中声明 `dshProtocol`（`'openai-responses'`、`'anthropic-messages'` 或 `'google-generative-ai'`）。
-   - **绝对不要**尝试自授权访问 DSH；用户在右下角新引擎加载清单卡、适配能力弹窗或「Direct Chat 设置 → 引擎与账号」里点击「允许使用 DSH 模型源」后，Direct Chat 才会传入 `context.dsh = { protocol, baseUrl, token, controls }`。
+   - **绝对不要**尝试自授权访问 DSH；用户在右下角新引擎就绪浮层、适配能力弹窗或「Direct Chat 设置 → 引擎与账号」里点击「允许使用 DSH 模型源」后，Direct Chat 才会传入 `context.dsh = { protocol, baseUrl, token, controls }`。
    - **绝对不要**把 `context.dsh.token` 写入磁盘文件、日志或持久化配置（需内存级环境变量注入；如目标 CLI 需要 JSON 环境变量声明自定义模型，务必同时声明工具调用、推理、附件支持和上下文 `limit`）。
    - `openai-responses` 的本地桥路径为 `${baseUrl}/v1/responses`（Bearer token），`anthropic-messages` 为 `${baseUrl}/v1/messages`（`x-api-key`），`google-generative-ai` 为 `${baseUrl}/v1beta/models/<model>:streamGenerateContent`（`x-goog-api-key`）。
 5. **可选前端 UI 插槽（`dsh-direct-chat/ui-slots`）**：

@@ -157,7 +157,7 @@ test('EngineCapabilitiesModal grants DSH access via mutateEngineProfile and refr
   unmount()
 })
 
-test('EnginePluginOverlay transitions from live loading card to ready checklist card and persists dismissal', tContext => {
+test('EnginePluginOverlay transitions from live loading card to compact ready card with modal inspection and DSH grant', async tContext => {
   const storage = new Map<string, string>()
   const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   Object.defineProperty(globalThis, 'localStorage', {
@@ -174,6 +174,8 @@ test('EnginePluginOverlay transitions from live loading card to ready checklist 
     else delete (globalThis as { localStorage?: unknown }).localStorage
   })
 
+  const calls: { engineId: string; payload: unknown }[] = []
+  let refreshed = 0
   let statusEngines: readonly string[] = ['agy']
   let catalogSnapshot: { engines: CatalogEngine[]; status: 'idle' | 'loading' | 'ready' | 'error' } = {
     status: 'ready',
@@ -182,14 +184,19 @@ test('EnginePluginOverlay transitions from live loading card to ready checklist 
   const engineSource = {
     subscribe: () => () => false,
     getSnapshot: () => catalogSnapshot,
-    refreshAfterChange: async () => {},
+    refreshAfterChange: async () => { refreshed++ },
   }
   const statusStore = {
     subscribe: () => () => false,
     getSnapshot: () => ({ list: [], byId: new Map(), lastCompleted: null, nativeHandoffs: { pending: {}, links: {} }, engines: statusEngines }),
   }
 
-  const { EngineCapabilityChecklist, EnginePluginOverlay, render, unmount } = loadComponents()
+  const { EngineCapabilitiesModal, EngineCapabilityChecklist, EnginePluginOverlay, render, unmount } = loadComponents({
+    mutateEngineProfile: async (engineId, payload) => {
+      calls.push({ engineId, payload })
+      return []
+    },
+  })
   const draw = () => {
     // First render flushes effects; second render reflects tracker snapshot published from effects.
     render(() => EnginePluginOverlay({ engineSource, statusStore, t }))
@@ -204,8 +211,9 @@ test('EnginePluginOverlay transitions from live loading card to ready checklist 
   assert.ok(loadingTree.some(node => node.props.className === 'dchat-plugin-card' && node.props['data-phase'] === 'loading'))
   assert.ok(loadingTree.some(node => node.tag === 'IconLoadingOutlineRegular' && node.props.className === 'dchat-plugin-spinner'))
   assert.ok(loadingTree.some(node => node.tag === 'strong' && node.props.children === 'engineSettings.loadingPluginTitle'))
+  assert.equal(loadingTree.some(node => node.props.className === 'dchat-plugin-skeleton-grid'), false)
 
-  // Catalog returns full engine metadata -> transitions to ready checklist card (minLoadingMs === 0 under reduced motion)
+  // Catalog returns full engine metadata -> transitions to compact ready card without inline checklist
   catalogSnapshot = {
     status: 'ready',
     engines: [
@@ -216,10 +224,25 @@ test('EnginePluginOverlay transitions from live loading card to ready checklist 
   const readyTree = draw()
   assert.ok(readyTree.some(node => node.props.className === 'dchat-plugin-card' && node.props['data-phase'] === 'ready'))
   assert.ok(readyTree.some(node => node.tag === 'strong' && node.props.children === 'engineSettings.loadedPluginTitle'))
-  const checklist = readyTree.find(node => node.tag === EngineCapabilityChecklist)
-  assert.ok(checklist)
-  assert.equal(checklist.props.compact, true)
-  assert.equal(checklist.props.animate, true)
+  assert.ok(readyTree.some(node => node.props.className === 'dchat-cap-note' && node.props.children === 'engineSettings.dshAccessInlineHint'))
+  assert.equal(readyTree.some(node => node.tag === EngineCapabilityChecklist), false)
+  assert.equal(readyTree.some(node => node.props.className === 'dchat-cap-count'), false)
+
+  const grantBtn = readyTree.find(node => node.tag === 'Button' && node.props.children === 'engineSettings.dshAccessGrant')
+  assert.ok(grantBtn)
+  invoke(grantBtn, 'onClick')
+  await setImmediate()
+  assert.deepEqual(calls, [{ engineId: 'opencode', payload: { action: 'setDshAccess', enabled: true } }])
+  assert.equal(refreshed, 1)
+
+  const inspectBtn = readyTree.find(node => node.tag === 'Button' && node.props.children === 'engineSettings.externalNoticeInspect')
+  assert.ok(inspectBtn)
+  invoke(inspectBtn, 'onClick')
+  const modalTree = draw()
+  const modal = modalTree.find(node => node.tag === EngineCapabilitiesModal)
+  assert.ok(modal)
+  invoke(modal, 'onClose')
+  assert.equal(draw().some(node => node.tag === EngineCapabilitiesModal), false)
 
   const dismissBtn = readyTree.find(node => node.tag === 'Button' && node.props.children === 'engineSettings.externalNoticeDismiss')
   assert.ok(dismissBtn)

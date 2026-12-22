@@ -232,13 +232,6 @@
   font-weight: 600;
 }
 
-.dchat-plugin-card-head-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
 .dchat-plugin-card .dchat-cap-note {
   margin: 0;
   font-size: 11.5px;
@@ -280,25 +273,20 @@
   color: var(--dsw-alias-state-warn-label, #d97706);
 }
 
-.dchat-plugin-skeleton-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 10px;
-}
-
-.dchat-plugin-skeleton {
-  height: 14px;
-  border-radius: 4px;
-  background: var(--dsw-alias-interactive-bg-hover);
-  animation: dchat-plugin-pulse 1.2s ease-in-out infinite;
-}
-
 .dchat-plugin-card-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding-top: 4px;
+}
+
+.dchat-plugin-card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 @keyframes dchat-plugin-card-in {
@@ -318,11 +306,6 @@
   }
 }
 
-@keyframes dchat-plugin-pulse {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 1; }
-}
-
 @keyframes dchat-cap-reveal {
   from {
     opacity: 0;
@@ -338,7 +321,6 @@
   .dchat-cap-pill,
   .dchat-plugin-card,
   .dchat-plugin-spinner,
-  .dchat-plugin-skeleton,
   .dchat-cap-grid[data-animate] .dchat-cap-row {
     transition: none;
     animation: none;

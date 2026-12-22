@@ -2048,6 +2048,7 @@ function EnginePluginOverlay({
   const tracker = trackerRef.current;
   const [grantingId, setGrantingId] = (0, import_react6.useState)(null);
   const [grantErrors, setGrantErrors] = (0, import_react6.useState)({});
+  const [inspectEngineId, setInspectEngineId] = (0, import_react6.useState)(null);
   const statusSnapshot = (0, import_react6.useSyncExternalStore)(statusStore.subscribe, statusStore.getSnapshot, statusStore.getSnapshot);
   const catalogSnapshot = (0, import_react6.useSyncExternalStore)(engineSource.subscribe, engineSource.getSnapshot, engineSource.getSnapshot);
   const persistedDismissed = (0, import_react6.useSyncExternalStore)(
@@ -2063,7 +2064,8 @@ function EnginePluginOverlay({
   (0, import_react6.useEffect)(() => {
     tracker.syncCatalog(catalogSnapshot, persistedDismissed);
   }, [tracker, catalogSnapshot, persistedDismissed]);
-  if (!cards.length) return null;
+  const inspectEngine = inspectEngineId ? catalogSnapshot.engines.find((item) => item.id === inspectEngineId) ?? null : null;
+  if (!cards.length && !inspectEngine) return null;
   const handleGrant = async (engineId) => {
     setGrantingId(engineId);
     setGrantErrors((prev) => {
@@ -2081,76 +2083,75 @@ function EnginePluginOverlay({
       setGrantingId((cur) => cur === engineId ? null : cur);
     }
   };
-  return /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "dchat-plugin-overlay-stack", "aria-live": "polite", children: cards.map((card) => {
-    const dismiss = () => {
-      dismissExternalEngineNotice(card.engineId);
-      tracker.dismiss(card.engineId);
-    };
-    if (card.phase === "loading") {
-      return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card", "data-phase": "loading", role: "status", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-head", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-title", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.IconLoadingOutlineRegular, { size: 16, className: "dchat-plugin-spinner", "aria-hidden": "true" }),
-            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("strong", { children: t("engineSettings.loadingPluginTitle") })
+  return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(import_jsx_runtime6.Fragment, { children: [
+    cards.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "dchat-plugin-overlay-stack", "aria-live": "polite", children: cards.map((card) => {
+      const dismiss = () => {
+        dismissExternalEngineNotice(card.engineId);
+        tracker.dismiss(card.engineId);
+      };
+      if (card.phase === "loading") {
+        return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card", "data-phase": "loading", role: "status", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-head", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-title", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.IconLoadingOutlineRegular, { size: 16, className: "dchat-plugin-spinner", "aria-hidden": "true" }),
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("strong", { children: t("engineSettings.loadingPluginTitle") })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", className: "dchat-plugin-close", "aria-label": t("close"), onClick: () => tracker.dismiss(card.engineId), children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.IconCloseOutlineRegular, { size: 13, "aria-hidden": "true" }) })
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", className: "dchat-plugin-close", "aria-label": t("close"), onClick: () => tracker.dismiss(card.engineId), children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.IconCloseOutlineRegular, { size: 13, "aria-hidden": "true" }) })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dchat-cap-note", children: t("engineSettings.loadingPluginBody", { engine: card.engineId }) }),
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-skeleton-grid", "aria-hidden": "true", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "dchat-plugin-skeleton" }),
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "dchat-plugin-skeleton" }),
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "dchat-plugin-skeleton" }),
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "dchat-plugin-skeleton" })
-        ] })
-      ] }, card.engineId);
-    }
-    if (card.phase === "error" || !card.engine) {
-      return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card", "data-phase": "error", role: "status", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dchat-cap-note", children: t("engineSettings.loadingPluginBody", { engine: card.engineId }) })
+        ] }, card.engineId);
+      }
+      if (card.phase === "error" || !card.engine) {
+        return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card", "data-phase": "error", role: "status", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-head", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-title", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.IconWarningOutlineRegular, { size: 16, className: "dchat-plugin-error-icon", "aria-hidden": "true" }),
+              /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("strong", { children: t("engineSettings.loadPluginFailedTitle", { engine: card.engineId }) })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", className: "dchat-plugin-close", "aria-label": t("close"), onClick: dismiss, children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.IconCloseOutlineRegular, { size: 13, "aria-hidden": "true" }) })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dchat-cap-note", children: t("engineSettings.loadPluginFailedBody") }),
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-footer", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.Button, { variant: "outline", size: "sm", onClick: () => {
+              tracker.retry(card.engineId);
+              void engineSource.refreshAfterChange();
+            }, children: t("engine.retry") }),
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.Button, { variant: "ghost", size: "sm", onClick: dismiss, children: t("engineSettings.externalNoticeDismiss") })
+          ] })
+        ] }, card.engineId);
+      }
+      const eng = card.engine;
+      const canGrant = Boolean(eng.dshGrantable && !eng.dshGranted);
+      const grantError = grantErrors[eng.id];
+      return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card", "data-phase": "ready", role: "status", children: [
         /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-head", children: [
           /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-title", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.IconWarningOutlineRegular, { size: 16, className: "dchat-plugin-error-icon", "aria-hidden": "true" }),
-            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("strong", { children: t("engineSettings.loadPluginFailedTitle", { engine: card.engineId }) })
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(EngineLogo, { engine: eng.id, label: eng.label, icon: eng.meta?.icon, size: 18 }),
+            /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("strong", { children: t("engineSettings.loadedPluginTitle", { engine: eng.label }) })
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", className: "dchat-plugin-close", "aria-label": t("close"), onClick: dismiss, children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.IconCloseOutlineRegular, { size: 13, "aria-hidden": "true" }) })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dchat-cap-note", children: t("engineSettings.loadPluginFailedBody") }),
+        canGrant ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dchat-cap-note", children: t("engineSettings.dshAccessInlineHint", { engine: eng.label }) }) : isExternalEngine(eng) && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dchat-cap-note", children: t("engineSettings.externalPluginNote") }),
+        grantError && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dchat-archive-error dchat-cap-error", role: "alert", children: grantError }),
         /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-footer", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.Button, { variant: "outline", size: "sm", onClick: () => {
-            tracker.retry(card.engineId);
-            void engineSource.refreshAfterChange();
-          }, children: t("engine.retry") }),
+          /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-actions", children: [
+            canGrant && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.Button, { variant: "primary", size: "sm", disabled: grantingId === eng.id, onClick: () => void handleGrant(eng.id), children: t("engineSettings.dshAccessGrant") }),
+            eng.features && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.Button, { variant: "ghost", size: "sm", onClick: () => setInspectEngineId(eng.id), children: t("engineSettings.externalNoticeInspect") })
+          ] }),
           /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.Button, { variant: "ghost", size: "sm", onClick: dismiss, children: t("engineSettings.externalNoticeDismiss") })
         ] })
       ] }, card.engineId);
-    }
-    const eng = card.engine;
-    const items = engineFeatureItems(eng);
-    const adaptedCount = items.filter((item) => item.supported).length;
-    const grantError = grantErrors[eng.id];
-    return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card", "data-phase": "ready", role: "status", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-head", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-title", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(EngineLogo, { engine: eng.id, label: eng.label, icon: eng.meta?.icon, size: 18 }),
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("strong", { children: t("engineSettings.loadedPluginTitle", { engine: eng.label }) })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-head-right", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("span", { className: "dchat-cap-count", children: [
-            adaptedCount,
-            "/",
-            items.length
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", className: "dchat-plugin-close", "aria-label": t("close"), onClick: dismiss, children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.IconCloseOutlineRegular, { size: 13, "aria-hidden": "true" }) })
-        ] })
-      ] }),
-      isExternalEngine(eng) && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dchat-cap-note", children: t("engineSettings.externalPluginNote") }),
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(EngineCapabilityChecklist, { engine: eng, compact: true, animate: card.source === "live", t }),
-      grantError && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("p", { className: "dchat-archive-error dchat-cap-error", role: "alert", children: grantError }),
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "dchat-plugin-card-footer", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { children: eng.dshGrantable && !eng.dshGranted && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.Button, { variant: "primary", size: "sm", disabled: grantingId === eng.id, onClick: () => void handleGrant(eng.id), children: t("engineSettings.dshAccessGrant") }) }),
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(import_dsh_client_ui_primitives6.Button, { variant: "ghost", size: "sm", onClick: dismiss, children: t("engineSettings.externalNoticeDismiss") })
-      ] })
-    ] }, card.engineId);
-  }) });
+    }) }),
+    inspectEngine && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+      EngineCapabilitiesModal,
+      {
+        engine: inspectEngine,
+        engineSource,
+        onClose: () => setInspectEngineId(null),
+        t
+      }
+    )
+  ] });
 }
 
 // connection-menu.mts
@@ -41066,7 +41067,7 @@ var sidebarCopy = {
 };
 
 // engine-capabilities.css
-var engine_capabilities_default = ".dchat-cap-pill {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 999px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  font: inherit;\n  font-size: 11px;\n  line-height: 1;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;\n}\n\n.dchat-cap-pill:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n  border-color: var(--dsw-alias-border-l1, var(--dsw-alias-border-l2));\n}\n\n.dchat-cap-pill:focus-visible {\n  outline: 2px solid var(--dsw-alias-state-business-primary, currentColor);\n  outline-offset: 2px;\n}\n\n.dchat-cap-grid {\n  list-style: none;\n  margin: 0;\n  padding: 0;\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px 14px;\n}\n\n.dchat-cap-grid[data-compact] {\n  gap: 5px 10px;\n}\n\n@media (max-width: 420px) {\n  .dchat-cap-grid {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n\n.dchat-cap-row {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  min-width: 0;\n  font-size: 12.5px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.dchat-cap-grid[data-compact] .dchat-cap-row {\n  font-size: 11.5px;\n  line-height: 16px;\n  gap: 6px;\n}\n\n.dchat-cap-mark {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex: none;\n  width: 16px;\n  height: 16px;\n  border-radius: 999px;\n  font-size: 11px;\n  line-height: 1;\n}\n\n.dchat-cap-grid[data-compact] .dchat-cap-mark {\n  width: 15px;\n  height: 15px;\n}\n\n.dchat-cap-label {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dchat-cap-row[data-supported='true'] .dchat-cap-mark {\n  color: var(--dsw-alias-state-success-label, #16a34a);\n  background: color-mix(in srgb, var(--dsw-alias-state-success-label, #16a34a) 14%, transparent);\n}\n\n.dchat-cap-row[data-supported='pending'] {\n  color: var(--dsw-alias-label-secondary);\n}\n\n.dchat-cap-row[data-supported='pending'] .dchat-cap-mark {\n  color: var(--dsw-alias-state-warn-label, #d97706);\n  background: color-mix(in srgb, var(--dsw-alias-state-warn-label, #d97706) 14%, transparent);\n}\n\n.dchat-cap-row[data-supported='false'] {\n  color: var(--dsw-alias-label-tertiary);\n  opacity: 0.72;\n}\n\n.dchat-cap-row[data-supported='false'] .dchat-cap-mark {\n  color: var(--dsw-alias-label-tertiary);\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.dchat-cap-grid[data-animate] .dchat-cap-row {\n  animation: dchat-cap-reveal 180ms ease both;\n  animation-delay: calc(var(--dchat-cap-index, 0) * 28ms);\n}\n\n.dchat-cap-modal {\n  max-width: 480px;\n}\n\n.dchat-cap-modal-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 10px;\n}\n\n.dchat-cap-modal-identity {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  font-size: 13.5px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.dchat-cap-count {\n  flex: none;\n  padding: 2px 7px;\n  border-radius: 999px;\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-secondary);\n  font-size: 11px;\n  line-height: 15px;\n  font-variant-numeric: tabular-nums;\n}\n\n.dchat-cap-note {\n  margin: 0 0 10px;\n  font-size: 12px;\n  line-height: 17px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.dchat-cap-grant-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  margin-top: 12px;\n  padding-top: 10px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n  font-size: 12px;\n  line-height: 17px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.dchat-cap-error {\n  margin: 8px 0 0;\n  font-size: 12px;\n}\n\n.dchat-plugin-overlay-stack {\n  position: fixed;\n  right: 16px;\n  bottom: 16px;\n  z-index: 910;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  width: min(352px, calc(100vw - 32px));\n  pointer-events: none;\n}\n\n@media (max-width: 640px) {\n  .dchat-plugin-overlay-stack {\n    left: 12px;\n    right: 12px;\n    bottom: 12px;\n    width: auto;\n  }\n}\n\n.dchat-plugin-card {\n  pointer-events: auto;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding: 12px 14px;\n  border-radius: var(--dsw-radius-lg, 12px);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)));\n  backdrop-filter: var(--dsw-menu-backdrop-filter);\n  box-shadow: var(--dsw-elevation-soft);\n  color: var(--dsw-alias-label-primary);\n  animation: dchat-plugin-card-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;\n}\n\n.dchat-plugin-card-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.dchat-plugin-card-title {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  font-size: 13px;\n  line-height: 18px;\n}\n\n.dchat-plugin-card-title strong {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  font-weight: 600;\n}\n\n.dchat-plugin-card-head-right {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex: none;\n}\n\n.dchat-plugin-card .dchat-cap-note {\n  margin: 0;\n  font-size: 11.5px;\n  line-height: 16px;\n}\n\n.dchat-plugin-close {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: var(--dsw-radius-sm, 6px);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.dchat-plugin-close:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.dchat-plugin-close:focus-visible {\n  outline: 2px solid var(--dsw-alias-state-business-primary, currentColor);\n  outline-offset: 1px;\n}\n\n.dchat-plugin-spinner {\n  flex: none;\n  color: var(--dsw-alias-state-business-primary, currentColor);\n  animation: dchat-plugin-spin 900ms linear infinite;\n}\n\n.dchat-plugin-error-icon {\n  flex: none;\n  color: var(--dsw-alias-state-warn-label, #d97706);\n}\n\n.dchat-plugin-skeleton-grid {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px 10px;\n}\n\n.dchat-plugin-skeleton {\n  height: 14px;\n  border-radius: 4px;\n  background: var(--dsw-alias-interactive-bg-hover);\n  animation: dchat-plugin-pulse 1.2s ease-in-out infinite;\n}\n\n.dchat-plugin-card-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding-top: 4px;\n}\n\n@keyframes dchat-plugin-card-in {\n  from {\n    opacity: 0;\n    transform: translateY(10px) scale(0.98);\n  }\n  to {\n    opacity: 1;\n    transform: translateY(0) scale(1);\n  }\n}\n\n@keyframes dchat-plugin-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n@keyframes dchat-plugin-pulse {\n  0%, 100% { opacity: 0.55; }\n  50% { opacity: 1; }\n}\n\n@keyframes dchat-cap-reveal {\n  from {\n    opacity: 0;\n    transform: translateY(3px);\n  }\n  to {\n    opacity: 1;\n    transform: translateY(0);\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dchat-cap-pill,\n  .dchat-plugin-card,\n  .dchat-plugin-spinner,\n  .dchat-plugin-skeleton,\n  .dchat-cap-grid[data-animate] .dchat-cap-row {\n    transition: none;\n    animation: none;\n  }\n}\n";
+var engine_capabilities_default = ".dchat-cap-pill {\n  display: inline-flex;\n  align-items: center;\n  gap: 3px;\n  height: 20px;\n  padding: 0 7px;\n  border-radius: 999px;\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: transparent;\n  color: var(--dsw-alias-label-secondary);\n  font: inherit;\n  font-size: 11px;\n  line-height: 1;\n  font-variant-numeric: tabular-nums;\n  cursor: pointer;\n  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;\n}\n\n.dchat-cap-pill:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n  border-color: var(--dsw-alias-border-l1, var(--dsw-alias-border-l2));\n}\n\n.dchat-cap-pill:focus-visible {\n  outline: 2px solid var(--dsw-alias-state-business-primary, currentColor);\n  outline-offset: 2px;\n}\n\n.dchat-cap-grid {\n  list-style: none;\n  margin: 0;\n  padding: 0;\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  gap: 6px 14px;\n}\n\n.dchat-cap-grid[data-compact] {\n  gap: 5px 10px;\n}\n\n@media (max-width: 420px) {\n  .dchat-cap-grid {\n    grid-template-columns: minmax(0, 1fr);\n  }\n}\n\n.dchat-cap-row {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  min-width: 0;\n  font-size: 12.5px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.dchat-cap-grid[data-compact] .dchat-cap-row {\n  font-size: 11.5px;\n  line-height: 16px;\n  gap: 6px;\n}\n\n.dchat-cap-mark {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  flex: none;\n  width: 16px;\n  height: 16px;\n  border-radius: 999px;\n  font-size: 11px;\n  line-height: 1;\n}\n\n.dchat-cap-grid[data-compact] .dchat-cap-mark {\n  width: 15px;\n  height: 15px;\n}\n\n.dchat-cap-label {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dchat-cap-row[data-supported='true'] .dchat-cap-mark {\n  color: var(--dsw-alias-state-success-label, #16a34a);\n  background: color-mix(in srgb, var(--dsw-alias-state-success-label, #16a34a) 14%, transparent);\n}\n\n.dchat-cap-row[data-supported='pending'] {\n  color: var(--dsw-alias-label-secondary);\n}\n\n.dchat-cap-row[data-supported='pending'] .dchat-cap-mark {\n  color: var(--dsw-alias-state-warn-label, #d97706);\n  background: color-mix(in srgb, var(--dsw-alias-state-warn-label, #d97706) 14%, transparent);\n}\n\n.dchat-cap-row[data-supported='false'] {\n  color: var(--dsw-alias-label-tertiary);\n  opacity: 0.72;\n}\n\n.dchat-cap-row[data-supported='false'] .dchat-cap-mark {\n  color: var(--dsw-alias-label-tertiary);\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.dchat-cap-grid[data-animate] .dchat-cap-row {\n  animation: dchat-cap-reveal 180ms ease both;\n  animation-delay: calc(var(--dchat-cap-index, 0) * 28ms);\n}\n\n.dchat-cap-modal {\n  max-width: 480px;\n}\n\n.dchat-cap-modal-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  margin-bottom: 10px;\n}\n\n.dchat-cap-modal-identity {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  font-size: 13.5px;\n  color: var(--dsw-alias-label-primary);\n}\n\n.dchat-cap-count {\n  flex: none;\n  padding: 2px 7px;\n  border-radius: 999px;\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-secondary);\n  font-size: 11px;\n  line-height: 15px;\n  font-variant-numeric: tabular-nums;\n}\n\n.dchat-cap-note {\n  margin: 0 0 10px;\n  font-size: 12px;\n  line-height: 17px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.dchat-cap-grant-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n  margin-top: 12px;\n  padding-top: 10px;\n  border-top: 0.5px solid var(--dsw-alias-border-l2);\n  font-size: 12px;\n  line-height: 17px;\n  color: var(--dsw-alias-label-secondary);\n}\n\n.dchat-cap-error {\n  margin: 8px 0 0;\n  font-size: 12px;\n}\n\n.dchat-plugin-overlay-stack {\n  position: fixed;\n  right: 16px;\n  bottom: 16px;\n  z-index: 910;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  width: min(352px, calc(100vw - 32px));\n  pointer-events: none;\n}\n\n@media (max-width: 640px) {\n  .dchat-plugin-overlay-stack {\n    left: 12px;\n    right: 12px;\n    bottom: 12px;\n    width: auto;\n  }\n}\n\n.dchat-plugin-card {\n  pointer-events: auto;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding: 12px 14px;\n  border-radius: var(--dsw-radius-lg, 12px);\n  border: 0.5px solid var(--dsw-alias-border-l2);\n  background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)));\n  backdrop-filter: var(--dsw-menu-backdrop-filter);\n  box-shadow: var(--dsw-elevation-soft);\n  color: var(--dsw-alias-label-primary);\n  animation: dchat-plugin-card-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;\n}\n\n.dchat-plugin-card-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.dchat-plugin-card-title {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  font-size: 13px;\n  line-height: 18px;\n}\n\n.dchat-plugin-card-title strong {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  font-weight: 600;\n}\n\n.dchat-plugin-card .dchat-cap-note {\n  margin: 0;\n  font-size: 11.5px;\n  line-height: 16px;\n}\n\n.dchat-plugin-close {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 22px;\n  height: 22px;\n  padding: 0;\n  border: 0;\n  border-radius: var(--dsw-radius-sm, 6px);\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary);\n  cursor: pointer;\n}\n\n.dchat-plugin-close:hover {\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n}\n\n.dchat-plugin-close:focus-visible {\n  outline: 2px solid var(--dsw-alias-state-business-primary, currentColor);\n  outline-offset: 1px;\n}\n\n.dchat-plugin-spinner {\n  flex: none;\n  color: var(--dsw-alias-state-business-primary, currentColor);\n  animation: dchat-plugin-spin 900ms linear infinite;\n}\n\n.dchat-plugin-error-icon {\n  flex: none;\n  color: var(--dsw-alias-state-warn-label, #d97706);\n}\n\n.dchat-plugin-card-footer {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 8px;\n  padding-top: 4px;\n}\n\n.dchat-plugin-card-actions {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n@keyframes dchat-plugin-card-in {\n  from {\n    opacity: 0;\n    transform: translateY(10px) scale(0.98);\n  }\n  to {\n    opacity: 1;\n    transform: translateY(0) scale(1);\n  }\n}\n\n@keyframes dchat-plugin-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n@keyframes dchat-cap-reveal {\n  from {\n    opacity: 0;\n    transform: translateY(3px);\n  }\n  to {\n    opacity: 1;\n    transform: translateY(0);\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .dchat-cap-pill,\n  .dchat-plugin-card,\n  .dchat-plugin-spinner,\n  .dchat-cap-grid[data-animate] .dchat-cap-row {\n    transition: none;\n    animation: none;\n  }\n}\n";
 
 // archive-settings.css
 var archive_settings_default = `.dchat-archive-settings {

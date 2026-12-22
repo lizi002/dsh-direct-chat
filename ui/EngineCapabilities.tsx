@@ -166,6 +166,7 @@ export function EnginePluginOverlay({
   const tracker = trackerRef.current
   const [grantingId, setGrantingId] = useState<string | null>(null)
   const [grantErrors, setGrantErrors] = useState<Readonly<Record<string, string>>>({})
+  const [inspectEngineId, setInspectEngineId] = useState<string | null>(null)
 
   const statusSnapshot = useSyncExternalStore(statusStore.subscribe, statusStore.getSnapshot, statusStore.getSnapshot)
   const catalogSnapshot = useSyncExternalStore(engineSource.subscribe, engineSource.getSnapshot, engineSource.getSnapshot)
@@ -186,7 +187,8 @@ export function EnginePluginOverlay({
     tracker.syncCatalog(catalogSnapshot, persistedDismissed)
   }, [tracker, catalogSnapshot, persistedDismissed])
 
-  if (!cards.length) return null
+  const inspectEngine = inspectEngineId ? catalogSnapshot.engines.find(item => item.id === inspectEngineId) ?? null : null
+  if (!cards.length && !inspectEngine) return null
 
   const handleGrant = async (engineId: string) => {
     setGrantingId(engineId)
@@ -207,101 +209,109 @@ export function EnginePluginOverlay({
   }
 
   return (
-    <div className="dchat-plugin-overlay-stack" aria-live="polite">
-      {cards.map(card => {
-        const dismiss = () => {
-          dismissExternalEngineNotice(card.engineId)
-          tracker.dismiss(card.engineId)
-        }
+    <>
+      {cards.length > 0 && (
+        <div className="dchat-plugin-overlay-stack" aria-live="polite">
+          {cards.map(card => {
+            const dismiss = () => {
+              dismissExternalEngineNotice(card.engineId)
+              tracker.dismiss(card.engineId)
+            }
 
-        if (card.phase === 'loading') {
-          return (
-            <div key={card.engineId} className="dchat-plugin-card" data-phase="loading" role="status">
-              <div className="dchat-plugin-card-head">
-                <div className="dchat-plugin-card-title">
-                  <IconLoadingOutlineRegular size={16} className="dchat-plugin-spinner" aria-hidden="true" />
-                  <strong>{t('engineSettings.loadingPluginTitle')}</strong>
+            if (card.phase === 'loading') {
+              return (
+                <div key={card.engineId} className="dchat-plugin-card" data-phase="loading" role="status">
+                  <div className="dchat-plugin-card-head">
+                    <div className="dchat-plugin-card-title">
+                      <IconLoadingOutlineRegular size={16} className="dchat-plugin-spinner" aria-hidden="true" />
+                      <strong>{t('engineSettings.loadingPluginTitle')}</strong>
+                    </div>
+                    <button type="button" className="dchat-plugin-close" aria-label={t('close')} onClick={() => tracker.dismiss(card.engineId)}>
+                      <IconCloseOutlineRegular size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                  <p className="dchat-cap-note">{t('engineSettings.loadingPluginBody', { engine: card.engineId })}</p>
                 </div>
-                <button type="button" className="dchat-plugin-close" aria-label={t('close')} onClick={() => tracker.dismiss(card.engineId)}>
-                  <IconCloseOutlineRegular size={13} aria-hidden="true" />
-                </button>
-              </div>
-              <p className="dchat-cap-note">{t('engineSettings.loadingPluginBody', { engine: card.engineId })}</p>
-              <div className="dchat-plugin-skeleton-grid" aria-hidden="true">
-                <span className="dchat-plugin-skeleton" />
-                <span className="dchat-plugin-skeleton" />
-                <span className="dchat-plugin-skeleton" />
-                <span className="dchat-plugin-skeleton" />
-              </div>
-            </div>
-          )
-        }
+              )
+            }
 
-        if (card.phase === 'error' || !card.engine) {
-          return (
-            <div key={card.engineId} className="dchat-plugin-card" data-phase="error" role="status">
-              <div className="dchat-plugin-card-head">
-                <div className="dchat-plugin-card-title">
-                  <IconWarningOutlineRegular size={16} className="dchat-plugin-error-icon" aria-hidden="true" />
-                  <strong>{t('engineSettings.loadPluginFailedTitle', { engine: card.engineId })}</strong>
+            if (card.phase === 'error' || !card.engine) {
+              return (
+                <div key={card.engineId} className="dchat-plugin-card" data-phase="error" role="status">
+                  <div className="dchat-plugin-card-head">
+                    <div className="dchat-plugin-card-title">
+                      <IconWarningOutlineRegular size={16} className="dchat-plugin-error-icon" aria-hidden="true" />
+                      <strong>{t('engineSettings.loadPluginFailedTitle', { engine: card.engineId })}</strong>
+                    </div>
+                    <button type="button" className="dchat-plugin-close" aria-label={t('close')} onClick={dismiss}>
+                      <IconCloseOutlineRegular size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                  <p className="dchat-cap-note">{t('engineSettings.loadPluginFailedBody')}</p>
+                  <div className="dchat-plugin-card-footer">
+                    <Button variant="outline" size="sm" onClick={() => {
+                      tracker.retry(card.engineId)
+                      void engineSource.refreshAfterChange()
+                    }}>
+                      {t('engine.retry')}
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={dismiss}>
+                      {t('engineSettings.externalNoticeDismiss')}
+                    </Button>
+                  </div>
                 </div>
-                <button type="button" className="dchat-plugin-close" aria-label={t('close')} onClick={dismiss}>
-                  <IconCloseOutlineRegular size={13} aria-hidden="true" />
-                </button>
-              </div>
-              <p className="dchat-cap-note">{t('engineSettings.loadPluginFailedBody')}</p>
-              <div className="dchat-plugin-card-footer">
-                <Button variant="outline" size="sm" onClick={() => {
-                  tracker.retry(card.engineId)
-                  void engineSource.refreshAfterChange()
-                }}>
-                  {t('engine.retry')}
-                </Button>
-                <Button variant="ghost" size="sm" onClick={dismiss}>
-                  {t('engineSettings.externalNoticeDismiss')}
-                </Button>
-              </div>
-            </div>
-          )
-        }
+              )
+            }
 
-        const eng = card.engine
-        const items = engineFeatureItems(eng)
-        const adaptedCount = items.filter(item => item.supported).length
-        const grantError = grantErrors[eng.id]
+            const eng = card.engine
+            const canGrant = Boolean(eng.dshGrantable && !eng.dshGranted)
+            const grantError = grantErrors[eng.id]
 
-        return (
-          <div key={card.engineId} className="dchat-plugin-card" data-phase="ready" role="status">
-            <div className="dchat-plugin-card-head">
-              <div className="dchat-plugin-card-title">
-                <EngineLogo engine={eng.id} label={eng.label} icon={eng.meta?.icon} size={18} />
-                <strong>{t('engineSettings.loadedPluginTitle', { engine: eng.label })}</strong>
-              </div>
-              <div className="dchat-plugin-card-head-right">
-                <span className="dchat-cap-count">{adaptedCount}/{items.length}</span>
-                <button type="button" className="dchat-plugin-close" aria-label={t('close')} onClick={dismiss}>
-                  <IconCloseOutlineRegular size={13} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-            {isExternalEngine(eng) && <p className="dchat-cap-note">{t('engineSettings.externalPluginNote')}</p>}
-            <EngineCapabilityChecklist engine={eng} compact animate={card.source === 'live'} t={t} />
-            {grantError && <p className="dchat-archive-error dchat-cap-error" role="alert">{grantError}</p>}
-            <div className="dchat-plugin-card-footer">
-              <div>
-                {eng.dshGrantable && !eng.dshGranted && (
-                  <Button variant="primary" size="sm" disabled={grantingId === eng.id} onClick={() => void handleGrant(eng.id)}>
-                    {t('engineSettings.dshAccessGrant')}
+            return (
+              <div key={card.engineId} className="dchat-plugin-card" data-phase="ready" role="status">
+                <div className="dchat-plugin-card-head">
+                  <div className="dchat-plugin-card-title">
+                    <EngineLogo engine={eng.id} label={eng.label} icon={eng.meta?.icon} size={18} />
+                    <strong>{t('engineSettings.loadedPluginTitle', { engine: eng.label })}</strong>
+                  </div>
+                  <button type="button" className="dchat-plugin-close" aria-label={t('close')} onClick={dismiss}>
+                    <IconCloseOutlineRegular size={13} aria-hidden="true" />
+                  </button>
+                </div>
+                {canGrant
+                  ? <p className="dchat-cap-note">{t('engineSettings.dshAccessInlineHint', { engine: eng.label })}</p>
+                  : isExternalEngine(eng) && <p className="dchat-cap-note">{t('engineSettings.externalPluginNote')}</p>}
+                {grantError && <p className="dchat-archive-error dchat-cap-error" role="alert">{grantError}</p>}
+                <div className="dchat-plugin-card-footer">
+                  <div className="dchat-plugin-card-actions">
+                    {canGrant && (
+                      <Button variant="primary" size="sm" disabled={grantingId === eng.id} onClick={() => void handleGrant(eng.id)}>
+                        {t('engineSettings.dshAccessGrant')}
+                      </Button>
+                    )}
+                    {eng.features && (
+                      <Button variant="ghost" size="sm" onClick={() => setInspectEngineId(eng.id)}>
+                        {t('engineSettings.externalNoticeInspect')}
+                      </Button>
+                    )}
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={dismiss}>
+                    {t('engineSettings.externalNoticeDismiss')}
                   </Button>
-                )}
+                </div>
               </div>
-              <Button variant="ghost" size="sm" onClick={dismiss}>
-                {t('engineSettings.externalNoticeDismiss')}
-              </Button>
-            </div>
-          </div>
-        )
-      })}
-    </div>
+            )
+          })}
+        </div>
+      )}
+      {inspectEngine && (
+        <EngineCapabilitiesModal
+          engine={inspectEngine}
+          engineSource={engineSource}
+          onClose={() => setInspectEngineId(null)}
+          t={t}
+        />
+      )}
+    </>
   )
 }
