@@ -2,6 +2,17 @@
 
 审查对象为 `direct-chat` 当前工作树，包含已提交代码和未提交文件，不含宿主仓库。本轮按模块抽查实现，并运行仓库测试；不是逐行审计或发布验收。
 
+## Linux 0.2.0-rc.1 验收（2026-12-22）
+
+- [x] **打包与提交**　打包提交 `c108d190e818b989909102d25ec80b3436476b4d`（干净工作树，`build:server` / `build:ui` 重建无差异）。产物 `dist/dsh-direct-chat-0.2.0-rc.1.tgz`：239 个文件，909.6 kB（解包 3.9 MB），SHA-256 `e7fd298bd1cc82a78262a4eb1341bb9b45bc3afc73d7041e83418c297ecf9d37`。本文不进入 `package.json` 的 `files` 清单，补记后包内容不变。
+- [x] **自动化测试与静态检查**　`npm test`（`check:migration` 0 个手写 JS、`check:engine-types` / `check:browser-types` / `check:ui-types` 三个严格 TS 项目与全部单测）在 `c108d19` 上通过：**1,696 项，1,683 通过、13 跳过（平台限定）、0 失败、0 取消，31.44 s**。
+- [x] **干净检出升级与浏览器冒烟（DSH `0.3.0-rc.4`，Linux 隔离回环）**
+  - `release-upgrade.mts 611f8af --require-clean`：234 个运行文件，JSON → SQLite 迁移、续聊与重挂载通过（`b180940`）。
+  - `session-config-browser.mts --release --require-clean`：`--session-groups`、`--native-message-handoff`、`--turn-footer`、`--terminal-resume` 通过（`b180940`）；`--message-handoff`、`--sidebar-terminal`（终端关闭 511 ms）通过（`7359ddd`，更新了 2 处适配 `0.3.0-rc.4` 的冒烟选择器：窄屏侧栏抽屉 `data-shortcut-modal="sidebar"` 及终端关闭状态在标签页与正文同时显示）。
+  - `node --test ui/shared-assets-settings.browser.ts`：31/31 通过（`b180940`）。
+- [x] **离线压缩包安装（DSH `0.3.0-rc.4`）**　在临时 `DSH_HOME` 中执行 `dsh plugin --profile web add --offline dist/dsh-direct-chat-0.2.0-rc.1.tgz` 与 `list`（`pnpm v11.24.0`，746 ms）：安装成功，`name: dsh-direct-chat`、`version: 0.2.0-rc.1`、`engines.dsh: 0.3.0-rc.4`，无版本绕过。
+- [ ] **未验证范围**　Windows / macOS、桌面端原生窗口交互与真实外部模型供应商 / 账号凭据仍待验证；AGY 纯元数据登录探测仍作为 RC 后跟进项保留。
+
 ## Windows pre.5 升级与隔离验收（2026-12-18）
 
 - [x] **日常桌面版升级**　DSH `0.3.0-rc.3` 完全退出后，备份并校验 Direct Chat 数据及 desktop profile，从 pre.3 更新到 pre.5。原安装使用 GitHub 依赖，直接 `add --offline` 在双插件副本上仍会请求远程地址。此次仅更新 Direct Chat 的依赖声明和锁定条目，通过宿主包管理器执行离线冻结安装。重启后核对了已登记的本地包和 229 个插件文件，另一插件及其 yaml 依赖与备份一致。保留原包路径及备份。此操作使用同版签名安装包中的临时运行环境，未修复本机缺失的 runtime。
