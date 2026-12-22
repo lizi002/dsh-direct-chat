@@ -61,3 +61,91 @@ export function planReviewContent(plan:Plan, value:string, feedback?:string) {
   const note = plan.supportsFeedback && value === plan.revise.value ? feedback?.trim() : ''
   return { decision: value, ...(note ? { decision_other: note } : {}) }
 }
+
+export type SubmittedPlanCard = { key: string; title: string; markdown: string }
+
+function plainPlanTitle(markdown: string, fallback: string) {
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const line = rawLine.trim()
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^>\s*/, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .trim()
+    if (line && !/^[-*_]{3,}$/.test(line)) return line.slice(0, 120)
+  }
+  return fallback
+}
+
+type PlanMessageLike = {
+  steps?: readonly ({
+    kind: string
+    question?: { id?: string; kind?: string; message?: string; planText?: string; requestedSchema?: unknown }
+    tool?: { toolCallId?: string | null; title?: string | null; planText?: string }
+  } | null | undefined)[]
+}
+
+export function extractSubmittedPlans(
+  message: PlanMessageLike | null | undefined,
+  messageIndex: number,
+  activeElicitationIds?: ReadonlySet<string>,
+  { skipToolPlans = false } = {},
+): SubmittedPlanCard[] {
+  const steps = message?.steps
+  if (!Array.isArray(steps) || !steps.length) return []
+  const cards: SubmittedPlanCard[] = []
+  const seen = new Set<string>()
+  for (const [stepIndex, step] of steps.entries()) {
+    if (!step) continue
+    if (step.kind === 'question' && step.question) {
+      const q = step.question
+      if (q.id && activeElicitationIds?.has(q.id)) continue
+      const parsed = elicitationPlanReview(q)
+      if (!parsed?.markdown) continue
+      const norm = parsed.markdown.trim()
+      if (!norm || seen.has(norm)) continue
+      seen.add(norm)
+      cards.push({
+        key: `question:${q.id || `${messageIndex}:${stepIndex}`}`,
+        title: plainPlanTitle(norm, parsed.title || 'Plan'),
+        markdown: norm,
+      })
+    } else if (!skipToolPlans && step.kind === 'tool' && step.tool?.planText) {
+      const norm = step.tool.planText.trim()
+      if (!norm || seen.has(norm)) continue
+      seen.add(norm)
+      cards.push({
+        key: `tool:${step.tool.toolCallId || `${messageIndex}:${stepIndex}`}`,
+        title: plainPlanTitle(norm, step.tool.title || 'Plan'),
+        markdown: norm,
+      })
+    }
+  }
+  return cards
+}
+
+type ModeChoice = { value?: string; options?: readonly ({ value?: string } | null | undefined)[] }
+type ModeOptionLike = {
+  id: string
+  currentValue?: string
+  options?: readonly (ModeChoice | null | undefined)[]
+}
+
+const preferredExitModes = ['auto', 'default', 'build', 'on-request', 'manual']
+
+export function planModeInfo(modeOption?: ModeOptionLike | null): { supported: boolean; active: boolean; fallbackValue?: string } {
+  if (!modeOption || !Array.isArray(modeOption.options)) return { supported: false, active: false }
+  const values: string[] = []
+  for (const item of modeOption.options) {
+    if (!item) continue
+    if (Array.isArray(item.options)) {
+      for (const sub of item.options) if (typeof sub?.value === 'string' && sub.value) values.push(sub.value)
+    } else if (typeof item.value === 'string' && item.value) {
+      values.push(item.value)
+    }
+  }
+  const supported = values.includes('plan')
+  const active = supported && modeOption.currentValue === 'plan'
+  const fallbackValue = preferredExitModes.find(value => values.includes(value)) ?? values.find(value => value !== 'plan')
+  return { supported, active, ...(fallbackValue ? { fallbackValue } : {}) }
+}

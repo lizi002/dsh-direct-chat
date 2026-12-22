@@ -3,7 +3,13 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, normalize } from "node:path";
-import { startAcpSession } from "./client.mjs";
+import {
+  startAcpSession,
+  createAcpToolNormalizer,
+  createReplayAccumulator,
+  extractAcpPlanEntries,
+  normalizeAcpTurnUsage
+} from "./client.mjs";
 import { createAcpHistory } from "./history.mjs";
 const ACP_LAUNCH_MCP_KEY = "__DSH_ACP_SESSION_MCP_TOKEN__";
 function resolveArgs(args, context) {
@@ -129,6 +135,10 @@ function createAcpEngine(options) {
     skillsDir,
     sessionConfigAdapter,
     requestTimeoutMs,
+    transformToolUpdate,
+    transformUserText,
+    autoApprovePermission,
+    transformStartupError,
     capabilities,
     forkCapability = "negotiated",
     replayHistory = true,
@@ -175,6 +185,15 @@ function createAcpEngine(options) {
         replayHistory: context.replayHistory,
         mcpServers: resolveMcpServers(mcpServers, context, pendingMcp),
         requestTimeoutMs,
+        transformUserText,
+        autoApprovePermission,
+        ...transformToolUpdate ? {
+          createToolNormalizer: () => {
+            const base = createAcpToolNormalizer();
+            return (rawUpdate) => transformToolUpdate(rawUpdate, base(rawUpdate));
+          }
+        } : {},
+        ...transformStartupError ? { hooks: { onStartupError: transformStartupError } } : {},
         signal: context.signal,
         emit: context.emit
       });
@@ -191,6 +210,15 @@ function createAcpEngine(options) {
           forkFrom: context.sourceId,
           mcpServers: resolveMcpServers(mcpServers, context, pendingMcp),
           requestTimeoutMs,
+          transformUserText,
+          autoApprovePermission,
+          ...transformToolUpdate ? {
+            createToolNormalizer: () => {
+              const base = createAcpToolNormalizer();
+              return (rawUpdate) => transformToolUpdate(rawUpdate, base(rawUpdate));
+            }
+          } : {},
+          ...transformStartupError ? { hooks: { onStartupError: transformStartupError } } : {},
           signal: context.signal,
           emit: context.emit
         });
@@ -201,5 +229,10 @@ function createAcpEngine(options) {
 }
 export {
   convertSessionMcpServers,
-  createAcpEngine
+  createAcpEngine,
+  createAcpToolNormalizer,
+  createReplayAccumulator,
+  extractAcpPlanEntries,
+  normalizeAcpTurnUsage,
+  startAcpSession
 };

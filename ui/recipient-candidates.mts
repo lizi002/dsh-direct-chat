@@ -16,7 +16,11 @@ export type RecipientContext = {
 
 export function recipientQuery(query: string, quoted = false) {
   if (quoted || /[/\\「」]/.test(query)) return undefined
-  return /^(会话|session)$/i.test(query) ? '' : query
+  const zh = /^会话[:：]?(.*)$/.exec(query)
+  if (zh) return zh[1]
+  const en = /^session(?:[:：](.*))?$/i.exec(query)
+  if (en) return en[1] ?? ''
+  return query
 }
 
 export function recipientCandidates(rows: readonly SessionSummary[], source: string, query: string,

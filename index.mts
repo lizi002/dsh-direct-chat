@@ -1788,7 +1788,9 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
         terminalResumeCommand(resumeEngines.get(r.engine) ?? engines.get(r.engine), {...r, modelProvider:r.modelProvider ?? indexed.modelProvider},
           r.profileId ?? (r.imported || r === indexed || r.engine === 'agy' ? 'default' : nativeDefaultProfileId(r.engine,source?.defaultProfileId ?? 'default')), source?.overrides ?? {})
       const group=memberships.size && groupMemberIds(r).map(id=>memberships.get(id)).find(g=>g && g.workspace===normalizeCwdKey(r.cwd))
-      rows.push({id:r.id,engine:r.engine,title:displayTitle(r,indexed),pinned:Boolean(preferences.get(r.id)?.pinnedAt),pinnedAt:preferences.get(r.id)?.pinnedAt,canFork:canFork(r) && !sessions.get(r.id)?.busy,cwd:r.cwd,origin:r.id.startsWith('local-')?'terminal':'web',
+      const title = displayTitle(r, indexed)
+      const alternateTitle = cleanNativeTitle(indexed?.nativeTitle) ?? cleanNativeTitle(r.nativeTitle) ?? (typeof r.title === 'string' && r.title.trim() ? r.title.trim() : undefined)
+      rows.push({id:r.id,engine:r.engine,title,...(alternateTitle && alternateTitle !== title ? {alternateTitle} : {}),pinned:Boolean(preferences.get(r.id)?.pinnedAt),pinnedAt:preferences.get(r.id)?.pinnedAt,canFork:canFork(r) && !sessions.get(r.id)?.busy,cwd:r.cwd,origin:r.id.startsWith('local-')?'terminal':'web',
         ...(group ? {sessionGroup:{id:group.id,name:group.name}} : {}),
         ...(related?.has(r.id) ? {related:true} : {}),
         ...(resumeCommand ? {resumeCommand} : {}),

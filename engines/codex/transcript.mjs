@@ -9,6 +9,7 @@ import {
   codexCommandResult,
   codexExecution,
   codexFileActivity,
+  codexMcpTitle,
   codexPatchActivity,
   codexWebSearchLabel,
   codexWebSearchTitle
@@ -64,7 +65,7 @@ function nativeToolActivity(item) {
   if (isOneOf(item.type, "FileChange", "patch_apply_end", "patch_apply_begin")) {
     return { title: "File changes", ...codexFileActivity(item.changes) };
   }
-  if (item.type === "McpToolCall") return { title: item.tool || "MCP tool", kind: "other" };
+  if (item.type === "McpToolCall") return { title: codexMcpTitle(item), kind: "other" };
   if (item.type === "ImageView") return { title: "View image", kind: "read", locations: [{ path: item.path }] };
 }
 function isNativeWebSearch(item) {

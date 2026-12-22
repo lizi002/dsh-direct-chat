@@ -20,7 +20,7 @@ type Login = { engineId: string; loginId: string; profileId: string; status: str
 type LoginTerminalSize = { cols: number; rows: number }
 export type LoginTerminalInput = { action: 'write'; data: string } | ({ action: 'resize' } & LoginTerminalSize)
 export type LoginTerminalAccess = { engineId: string; loginId: string; terminalKey: string }
-export type SessionSummary = { id: string; engine: string; title: string; cwd: string; updatedAt: number; createdAt?: number;
+export type SessionSummary = { id: string; engine: string; title: string; alternateTitle?: string; cwd: string; updatedAt: number; createdAt?: number;
   origin?: 'terminal' | 'web'; readOnly?: boolean; canFork?: boolean; forkUnavailableReason?: string; resumeCommand?: string;
   actions?: { delete: boolean; rename: boolean }; renameMode?: string; archiveMode?: string; canNativeArchive?: boolean;
   native?: boolean; nativeSessionId?: string; related?: boolean; sessionGroup?: { id: string; name: string };

@@ -21,6 +21,7 @@ export type Tool = {
   execution?: NonNullable<ReturnType<typeof commandExecution>>
   _meta?: { background?: boolean }
   locations?: readonly { path: string; line?: number }[]
+  planText?: string
 }
 type SessionUpdate = Tool & Pick<Usage, 'used' | 'size'> & {
   sessionUpdate: string
@@ -43,7 +44,7 @@ export type Message = {
   steps?: readonly MessageStep[]
 }
 export type MessageStep = { kind: 'thought'; text: string } | { kind: 'tool'; tool: Tool } | PlanStep |
-  { kind: 'question'; question: { id?: string; status?: string; message?: string; requestedSchema?: unknown; answer?: Record<string, unknown> } }
+  { kind: 'question'; question: { id?: string; status?: string; message?: string; kind?: string; planText?: string; requestedSchema?: unknown; answer?: Record<string, unknown> } }
 export type Capabilities = {
   refreshModels?: boolean
   commandDialogs?: readonly string[]

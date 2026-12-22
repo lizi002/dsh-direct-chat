@@ -1,9 +1,10 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState, type ComponentProps } from 'react'
 import {
-  Button, FileTypeIcon, IconChevronRightOutlineRegular, IconCloseOutlineRegular,
-  IconEditOutlineRegular, Modal, SegmentedTabs, StateDot,
+  Button, FileTypeIcon, IconCloseOutlineRegular, SegmentedTabs, StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { artifactDisplay, formatAgyReviewQuote } from './agy-review.mts'
+import type { QuestionComposerSource, QuestionTranslate } from './NativeQuestion.tsx'
+import { DirectPlanReview } from './PlanReview.tsx'
 
 type Translate = Parameters<typeof artifactDisplay>[1]
 type ReviewArtifact = Parameters<typeof artifactDisplay>[0] & {
@@ -50,186 +51,68 @@ export function AgyArtifactCards<Artifact extends ReviewArtifact>({ artifacts, o
   )
 }
 
-const openedAgySidebarReviews = new Set<string>()
-
 export function AgyPendingReviewCard<Artifact extends ReviewArtifact>({
-  artifacts, sessionId, onOpen, autoOpen = false, onApprove, onSubmitFeedback, onDismiss, disabled, t,
+  artifacts, source, preview, sessionId, onOpen, autoOpen = false, onApprove, onSubmitFeedback, onDismiss, disabled, t,
 }: {
-  artifacts: readonly Artifact[]; sessionId?: string | null; onOpen?(artifact: Artifact): void; autoOpen?: boolean
+  artifacts: readonly Artifact[]; source?: QuestionComposerSource | null
+  preview: ComponentProps<typeof DirectPlanReview>['preview']
+  sessionId?: string | null; onOpen?(artifact: Artifact): void; autoOpen?: boolean
   onApprove(artifact: Artifact): unknown; onSubmitFeedback(artifact: Artifact, feedback: string): unknown
   onDismiss(artifact: Artifact): void; disabled?: boolean; t: Translate
 }) {
   const tabsId = useId()
   const [selectedPath, setSelectedPath] = useState('')
-  const [reviseOpen, setReviseOpen] = useState(false)
-  const [feedback, setFeedback] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState('')
-  const [reviseError, setReviseError] = useState('')
-
   const active = artifacts.find(item => item.path === selectedPath) ?? artifacts[0]
-  useEffect(() => {
-    setError('')
-    setReviseError('')
-  }, [active?.path, active?.updatedAt])
-  useEffect(() => {
-    if (!autoOpen || !onOpen || !active?.path) return
-    const identity = `${sessionId || ''}:${active.path}:${active.updatedAt ?? ''}`
-    if (openedAgySidebarReviews.has(identity)) return
-    openedAgySidebarReviews.add(identity)
-    onOpen(active)
-  }, [autoOpen, onOpen, sessionId, active])
-
   if (!active) return null
   const info = artifactDisplay(active, t)
-  const blocked = disabled || submitting
+  const description = info.summary || info.subtitle
   const [firstTab, ...otherTabs] = artifacts.length > 1 ? artifacts.map((item, index) => ({
     value: item.path, label: item.name, id: tabsId + '-tab-' + index, panelId: tabsId + '-panel',
   })) : []
-
-  const handleApprove = async () => {
-    if (blocked) return
-    setSubmitting(true)
-    setError('')
-    try {
-      await onApprove(active)
-    } catch (err) {
-      setError(errorMessage(err) || t('request.failed'))
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  const handleFeedback = async () => {
-    const trimmed = feedback.trim()
-    if (blocked || !trimmed) return
-    setSubmitting(true)
-    setReviseError('')
-    try {
-      await onSubmitFeedback(active, trimmed)
-      setFeedback('')
-      setReviseOpen(false)
-    } catch (err) {
-      setReviseError(errorMessage(err) || t('request.failed'))
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
+  const requestKey = `agy-review:${active.path}:${active.updatedAt ?? 0}`
+  const headerTabs = firstTab ? (
+    <SegmentedTabs label={t('agy.reviewDocuments')} value={active.path} onChange={setSelectedPath}
+      items={[firstTab, ...otherTabs]} />
+  ) : undefined
+  const headerExtra = (
+    <button
+      type="button"
+      className="dchat-agy-review-dismiss"
+      aria-label={t('agy.reviewDismiss')}
+      title={t('agy.reviewDismiss')}
+      disabled={disabled}
+      onClick={() => onDismiss(active)}
+    >
+      <IconCloseOutlineRegular size={14} />
+    </button>
+  )
   return (
-    <>
-      <div className="dchat-agy-review-frame">
-        <section className="dchat-agy-review-card" aria-label={info.title} aria-busy={submitting || undefined}>
-          <div className="dchat-agy-review-strip">
-            <StateDot state={submitting ? 'ongoing' : 'warning'} />
-            <span>{t('agy.reviewPending')}</span>
-            <div className="dchat-agy-review-strip-actions">
-              {onOpen && (
-                <button
-                  type="button"
-                  className="dchat-agy-review-link"
-                  onClick={() => onOpen(active)}
-                >
-                  {t('planReview.preview')}
-                  <IconChevronRightOutlineRegular size={14} />
-                </button>
-              )}
-              <button
-                type="button"
-                className="dchat-agy-review-dismiss"
-                aria-label={t('agy.reviewDismiss')}
-                title={t('agy.reviewDismiss')}
-                disabled={submitting}
-                onClick={() => onDismiss(active)}
-              >
-                <IconCloseOutlineRegular size={14} />
-              </button>
-            </div>
-          </div>
-
-          {firstTab && (
-            <div className="dchat-agy-review-tabs">
-              <SegmentedTabs label={t('agy.reviewDocuments')} value={active.path} onChange={setSelectedPath}
-                items={[firstTab, ...otherTabs]} />
-            </div>
-          )}
-
-          <div className="dchat-agy-review-summary" id={tabsId + '-panel'}
-            role={artifacts.length > 1 ? 'tabpanel' : undefined}
-            aria-labelledby={artifacts.length > 1 ? tabsId + '-tab-' + artifacts.indexOf(active) : undefined}>
-            <div className="dchat-agy-review-title-row">
-              <h4 className="dchat-agy-review-title">{info.title}</h4>
-              {info.title !== active.name && <span className="dchat-agy-review-file">{active.name}</span>}
-            </div>
-            {(info.summary || info.subtitle) && (
-              <p className="dchat-agy-review-desc">{info.summary || info.subtitle}</p>
-            )}
-          </div>
-
-          <div className="dchat-agy-review-footer">
-            <div className="dchat-agy-review-feedback" role={error ? 'alert' : 'status'}>{error}</div>
-            <div className="dchat-agy-review-actions">
-              <Button
-                size="sm"
-                variant="outline"
-                className="dchat-agy-review-discuss"
-                icon={<IconEditOutlineRegular size={14} />}
-                disabled={blocked}
-                onClick={() => { setReviseError(''); setReviseOpen(true) }}
-              >
-                {t('planReview.requestChanges')}
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={blocked}
-                onClick={() => void handleApprove()}
-              >
-                {t('agy.reviewProceed')}
-              </Button>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <Modal
-        open={reviseOpen}
-        title={t('planReview.requestChanges')}
-        onClose={() => { if (!submitting) setReviseOpen(false) }}
-        closeLabel={t('close')}
-        className="dchat-command-dialog"
-        contentClassName="dchat-command-dialog-content"
-        footer={(
-          <>
-            <Button variant="outline" disabled={submitting} onClick={() => setReviseOpen(false)}>
-              {t('cancel')}
-            </Button>
-            <Button variant="primary" disabled={blocked || !feedback.trim()} onClick={() => void handleFeedback()}>
-              {t('agy.reviewSendFeedback')}
-            </Button>
-          </>
-        )}
-      >
-        <label className="dchat-review-argument">
-          {active.name}
-          <textarea
-            data-modal-autofocus=""
-            rows={4}
-            disabled={submitting}
-            placeholder={t('agy.reviewFeedbackPlaceholder')}
-            value={feedback}
-            onChange={event => setFeedback(event.target.value)}
-            onKeyDown={event => {
-              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
-                event.preventDefault()
-                void handleFeedback()
-              }
-            }}
-          />
-        </label>
-        {reviseError && <p className="dchat-error" role="alert">{reviseError}</p>}
-      </Modal>
-    </>
+    <DirectPlanReview
+      key={requestKey}
+      source={source}
+      sessionId={sessionId}
+      requestKey={requestKey}
+      plan={{
+        title: info.title,
+        description,
+        markdown: `# ${info.title}\n\n${description}`,
+        approve: { value: 'approve', label: t('agy.reviewProceed'), description: undefined },
+        revise: { value: 'revise', label: t('planReview.requestChanges'), description: undefined },
+        supportsFeedback: true,
+      }}
+      disabled={disabled}
+      preview={preview}
+      openSidebar={onOpen ? () => onOpen(active) : undefined}
+      autoOpen={autoOpen}
+      headerTabs={headerTabs}
+      headerExtra={headerExtra}
+      requireFeedback
+      feedbackLabel={active.name}
+      feedbackPlaceholder={t('agy.reviewFeedbackPlaceholder')}
+      sendFeedbackLabel={t('agy.reviewSendFeedback')}
+      submit={(decision, note) => decision === 'approve' ? onApprove(active) : onSubmitFeedback(active, note ?? '')}
+      t={t as QuestionTranslate}
+    />
   )
 }
 

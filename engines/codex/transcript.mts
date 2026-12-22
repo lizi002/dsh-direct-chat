@@ -4,7 +4,7 @@ import type { EngineEvents } from '../types.mjs'
 import { codexPaths } from './environment.mjs'
 import { codexUsageSnapshot, recordCodexTurnUsage, zeroCodexUsage, turnUsage, type CodexTurnCounter } from '../common/turn-usage.mjs'
 import { messageClock, messageText, nativeUuid, openNativeDatabase, transcriptFiles, transcriptLines } from '../../server/native-history.mjs'
-import { codexCommandActivity, codexCommandResult, codexExecution, codexFileActivity, codexPatchActivity,
+import { codexCommandActivity, codexCommandResult, codexExecution, codexFileActivity, codexMcpTitle, codexPatchActivity,
   codexWebSearchLabel, codexWebSearchTitle } from '../../server/codex-tool-activity.mjs'
 import { appendExecutionText, completeExecution } from '../../server/command-execution.mjs'
 import { titlePrefix } from '../../server/preview-text.mjs'
@@ -98,7 +98,7 @@ function nativeToolActivity(item: Row): ToolMetadata | undefined {
   if (isOneOf(item.type, 'FileChange', 'patch_apply_end', 'patch_apply_begin')) {
     return { title: 'File changes', ...codexFileActivity(item.changes) }
   }
-  if (item.type === 'McpToolCall') return { title: item.tool || 'MCP tool', kind: 'other' }
+  if (item.type === 'McpToolCall') return { title: codexMcpTitle(item), kind: 'other' }
   if (item.type === 'ImageView') return { title: 'View image', kind: 'read', locations: [{ path: item.path }] }
 }
 

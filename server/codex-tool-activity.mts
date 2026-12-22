@@ -1,7 +1,7 @@
 import { posix, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandExecution } from './command-execution.mjs'
-import { textPrefix } from './preview-text.mjs'
+import { textPrefix, titlePrefix } from './preview-text.mjs'
 import { activity } from './tool-preview.mjs'
 import { resultText } from './tool-result-text.mjs'
 
@@ -51,6 +51,25 @@ function webActionDetail(action: unknown) {
       return pattern ? `'${pattern}'${url ? ` in ${url}` : ''}` : url
     }
   }
+}
+
+const mcpDetailKeys = ['skill', 'query', 'path', 'url', 'sessionId', 'action', 'title', 'name']
+
+export function codexMcpTitle(item: Record<string, unknown>, original?: Record<string, unknown>) {
+  const server = webDetail(item.server ?? original?.server)
+  const tool = webDetail(item.tool ?? original?.tool)
+  const base = tool ? (server && !tool.includes('/') ? `${server}/${tool}` : tool) : (server || 'MCP tool')
+  const rawArgs = item.arguments ?? item.args ?? original?.arguments ?? original?.args
+  let args: Record<string, unknown> | undefined
+  if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) args = rawArgs as Record<string, unknown>
+  else if (typeof rawArgs === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(rawArgs)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>
+    } catch { /* Ignore malformed argument JSON. */ }
+  }
+  const detail = args ? mcpDetailKeys.map(key => webDetail(args[key])).find(Boolean) ?? '' : ''
+  return detail ? `${base}: ${titlePrefix(detail, 80)}` : base
 }
 
 export function codexWebSearchTitle(item: Record<string, unknown>, original?: Record<string, unknown>) {

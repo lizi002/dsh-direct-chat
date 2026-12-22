@@ -3,7 +3,18 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, normalize } from 'node:path'
 import type { DshConnection, EngineEvents, EngineSessionConfigAdapter, EngineStartContext, PermissionEngineDefinition } from '../types.mjs'
-import { startAcpSession, type AcpMcpServer } from './client.mjs'
+import {
+  startAcpSession, createAcpToolNormalizer, createReplayAccumulator, extractAcpPlanEntries, normalizeAcpTurnUsage,
+  type AcpCapabilities, type AcpExtensionContext, type AcpInitializeReply, type AcpMcpServer, type AcpPlanEntry,
+  type AcpPromptBlock, type AcpReplayOptions, type AcpRequestFn, type AcpSessionHooks, type AcpSessionLaunch,
+  type AcpSessionReply, type AcpToolNormalizerState, type AcpTurnReply,
+} from './client.mjs'
+export { startAcpSession, createAcpToolNormalizer, createReplayAccumulator, extractAcpPlanEntries, normalizeAcpTurnUsage }
+export type {
+  AcpCapabilities, AcpExtensionContext, AcpInitializeReply, AcpMcpServer, AcpPlanEntry,
+  AcpPromptBlock, AcpReplayOptions, AcpRequestFn, AcpSessionHooks, AcpSessionLaunch,
+  AcpSessionReply, AcpToolNormalizerState, AcpTurnReply,
+}
 import { createAcpHistory } from './history.mjs'
 
 type AcpStartContext = EngineStartContext<keyof EngineEvents>
@@ -35,6 +46,10 @@ export interface AcpEngineOptions {
   readonly skillsDir?: AcpSkillsDirConfig
   readonly sessionConfigAdapter?: EngineSessionConfigAdapter
   readonly requestTimeoutMs?: number
+  readonly transformToolUpdate?: (rawUpdate: Record<string, unknown>, normalized: Record<string, unknown>) => Record<string, unknown>
+  readonly transformUserText?: (text: string) => string
+  readonly autoApprovePermission?: (params: EngineEvents['permission']) => string | undefined
+  readonly transformStartupError?: (error: unknown) => unknown
   readonly meta?: PermissionEngineDefinition['meta']
   readonly capabilities?: PermissionEngineDefinition['capabilities']
   readonly dshProtocol?: PermissionEngineDefinition['dshProtocol']
@@ -196,6 +211,7 @@ function resolveMcpServers(
 export function createAcpEngine(options: AcpEngineOptions): PermissionEngineDefinition {
   const {
     id, label, command, args, env, mcpServers, skillsDir, sessionConfigAdapter, requestTimeoutMs,
+    transformToolUpdate, transformUserText, autoApprovePermission, transformStartupError,
     capabilities,
     forkCapability = 'negotiated',
     replayHistory = true,
@@ -244,6 +260,15 @@ export function createAcpEngine(options: AcpEngineOptions): PermissionEngineDefi
         replayHistory: context.replayHistory,
         mcpServers: resolveMcpServers(mcpServers, context, pendingMcp),
         requestTimeoutMs,
+        transformUserText,
+        autoApprovePermission,
+        ...(transformToolUpdate ? {
+          createToolNormalizer: () => {
+            const base = createAcpToolNormalizer()
+            return rawUpdate => transformToolUpdate(rawUpdate, base(rawUpdate))
+          },
+        } : {}),
+        ...(transformStartupError ? { hooks: { onStartupError: transformStartupError } } : {}),
         signal: context.signal,
         emit: context.emit,
       })
@@ -260,6 +285,15 @@ export function createAcpEngine(options: AcpEngineOptions): PermissionEngineDefi
           forkFrom: context.sourceId,
           mcpServers: resolveMcpServers(mcpServers, context, pendingMcp),
           requestTimeoutMs,
+          transformUserText,
+          autoApprovePermission,
+          ...(transformToolUpdate ? {
+            createToolNormalizer: () => {
+              const base = createAcpToolNormalizer()
+              return rawUpdate => transformToolUpdate(rawUpdate, base(rawUpdate))
+            },
+          } : {}),
+          ...(transformStartupError ? { hooks: { onStartupError: transformStartupError } } : {}),
           signal: context.signal,
           emit: context.emit,
         })

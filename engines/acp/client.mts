@@ -3,6 +3,7 @@ import { commandExecution, completeExecution } from '../../server/command-execut
 import { jsonFrame, jsonLines } from '../../server/json-lines.mjs'
 import { pluginVersion } from '../../server/plugin-version.mjs'
 import { metricCount, totalInput } from '../../server/persisted-metrics.mjs'
+import { titlePrefix } from '../../server/preview-text.mjs'
 import { toolDiffs, toolLocations, toolRead, toolSearch } from '../../server/tool-preview.mjs'
 import { resultText } from '../../server/tool-result-text.mjs'
 import { spawnSessionCli } from '../common/cli-process.mjs'
@@ -24,8 +25,78 @@ export type AcpMcpServer =
     readonly headers?: readonly { readonly name: string; readonly value: string }[]
   }
 
+export type AcpPlanEntry = { content: string; status: 'pending' | 'in_progress' | 'completed'; priority: 'medium' }
+export type AcpPromptBlock = Pick<EngineMedia, 'type' | 'mimeType' | 'data'> | { type: 'text'; text: string }
+export type AcpCapabilities = { image: boolean; audio: boolean; imageMimeTypes?: readonly string[]; fork?: boolean }
+export type AcpInitializeReply = Replies['initialize']
+export type AcpSessionReply = SessionReply
+export type AcpTurnReply = TurnReply
+export type AcpRequestFn = <M extends keyof Replies>(method: M, params: Record<string, unknown>, timeout?: number, explicitId?: RequestId) => Promise<Replies[M]>
+
+export interface AcpReplayOptions {
+  readonly normalizeUpdate?: (update: Record<string, unknown>) => Record<string, unknown>
+  readonly transformUserText?: (text: string) => string
+  readonly extractPlanEntries?: (rawUpdate: Record<string, unknown>, normalized: Record<string, unknown>) => AcpPlanEntry[] | undefined
+}
+
+export interface AcpToolNormalizerState {
+  readonly turnActive: boolean
+  readonly replaying: boolean
+  readonly onPlan?: (entries: AcpPlanEntry[]) => void
+}
+
+export interface AcpExtensionContext {
+  readonly sessionId: string
+  readonly request: AcpRequestFn
+  readonly nextRequestId: () => number
+  readonly hasPending: (id: RequestId) => boolean
+  readonly deletePending: (id: RequestId) => boolean
+  readonly promptContent: (text: string, attachments?: readonly EngineMedia[]) => AcpPromptBlock[]
+  readonly requireOpen: () => void
+  readonly isTurnSent: () => boolean
+  readonly isTurnCancelled: () => boolean
+}
+
+export interface AcpSession {
+  readonly id: string
+  readonly options: EngineOption[]
+  readonly capabilities: AcpCapabilities
+  prompt(text: string, attachments?: readonly EngineMedia[]): Promise<{ stopReason: string }>
+  configure(configId: string, value: string): Promise<EngineOption[]>
+  approve(toolCallId: string, optionId: string): void
+  elicit(id: string, response?: { action?: string; content?: unknown }): void
+  cancel(): void
+  close(): Promise<void>
+  readonly disconnected: Promise<true>
+  steer?: NonNullable<EngineSession['steer']>
+  steeringConfirmation?: EngineSession['steeringConfirmation']
+}
+
+export interface AcpSessionHooks {
+  onInitialize?(reply: AcpInitializeReply): Promise<void> | void
+  onSessionReady?(session: AcpSessionReply | undefined, ctx: {
+    sessionId: string
+    request: AcpRequestFn
+    isTurnActive: () => boolean
+    replayForkUpdates: () => void
+  }): Promise<void> | void
+  onUpdate?(params: { sessionId?: string; update: Record<string, unknown> }, ctx: { replaying: boolean; turnActive: boolean }): { handled?: boolean; update?: Record<string, unknown> } | void
+  getOptions?(): EngineOption[]
+  configure?(configId: string, value: string): Promise<EngineOption[]>
+  getCapabilities?(base: AcpCapabilities): AcpCapabilities
+  isBusy?(): boolean
+  beforePrompt?(content: readonly AcpPromptBlock[], ctx: { isCancelled: () => boolean; requireOpen: () => void }): Promise<void>
+  onPromptResult?(result: AcpTurnReply, ctx: { isCancelled: () => boolean }): { handoffRpc?: Promise<AcpTurnReply>; skipUsage?: boolean } | void
+  onTurnEnd?(): void
+  onCancel?(): void
+  onForkError?(error: unknown): unknown
+  onStartupError?(error: unknown): unknown
+  buildSession?(ctx: AcpExtensionContext): Partial<Pick<EngineSession, 'steer' | 'steeringConfirmation'>>
+}
+
 export interface AcpSessionLaunch {
   readonly label: string
+  readonly processLabel?: string
   readonly command: string
   readonly args: readonly string[]
   readonly cwd: string
@@ -36,14 +107,22 @@ export interface AcpSessionLaunch {
   readonly replayHistory?: boolean
   readonly mcpServers?: readonly AcpMcpServer[]
   readonly requestTimeoutMs?: number
-  readonly signal: AbortSignal
+  readonly resumeMethod?: 'negotiated' | 'resume'
+  readonly closeAlways?: boolean
+  readonly redactTokens?: readonly (string | undefined)[]
+  readonly signal?: AbortSignal
+  readonly onSpawn?: (exited: Promise<true>, pid: number | undefined) => void
+  readonly transformUserText?: (text: string) => string
+  readonly createToolNormalizer?: () => (rawUpdate: Record<string, unknown>, state: AcpToolNormalizerState) => Record<string, unknown>
+  readonly autoApprovePermission?: (params: Permission) => string | undefined
+  readonly hooks?: AcpSessionHooks
   readonly emit: EngineEmit<keyof EngineEvents>
 }
 
 type RequestId = number | string
-type PromptBlock = Pick<EngineMedia, 'type' | 'mimeType' | 'data'> | { type: 'text'; text: string }
+type PromptBlock = AcpPromptBlock
 type Permission = EngineEvents['permission'] & { sessionId?: string }
-type Elicitation = { sessionId?: string; mode?: string; elicitationId?: string; requestedSchema?: unknown; message?: string; url?: string; toolCallId?: string }
+type Elicitation = { sessionId?: string; mode?: string; elicitationId?: string; requestedSchema?: unknown; message?: string; url?: string; toolCallId?: string; kind?: string; planText?: string; _meta?: Record<string, unknown> }
 type Frame = { id?: RequestId; method?: string; params?: unknown; result?: unknown; error?: { message?: string; code?: number } }
 type RawOption = {
   id?: unknown; name?: unknown; category?: unknown; description?: unknown; type?: unknown
@@ -73,6 +152,7 @@ type Replies = {
       loadSession?: boolean
       sessionCapabilities?: { fork?: unknown; load?: unknown; close?: unknown; list?: unknown; resume?: unknown }
       session_capabilities?: { fork?: unknown; load?: unknown; close?: unknown; list?: unknown; resume?: unknown }
+      _meta?: Record<string, unknown>
     }
   }
   'session/new': SessionReply
@@ -428,6 +508,39 @@ function buildSearchOrFetchPreview(kind: string, title: string | undefined, rawI
   }
 }
 
+const acpPlanToolNames = /^(?:Run\s+)?(?:todowrite|todo_write|update_steps|update_plan|write_todos)$/i
+const acpBareDetailKeys = ['skill', 'description', 'subagent_type', 'role', 'Role', 'action', 'Action', 'subject', 'task_id', 'taskId', 'query', 'url', 'name', 'title']
+
+function parseAcpPlanList(raw: unknown): AcpPlanEntry[] | undefined {
+  let list = raw
+  if (typeof raw === 'string') {
+    try { list = JSON.parse(raw) } catch { return undefined }
+  }
+  if (!Array.isArray(list)) return undefined
+  const entries: AcpPlanEntry[] = []
+  for (const item of list) {
+    if (!isRecord(item)) continue
+    const content = firstNonEmptyString(item.content, item.title, item.step)
+    if (!content) continue
+    const rawStatus = typeof item.status === 'string' ? item.status.toLowerCase() : ''
+    const status: AcpPlanEntry['status'] = rawStatus === 'done' || rawStatus === 'completed'
+      ? 'completed'
+      : rawStatus === 'in_progress' || rawStatus === 'inprogress'
+        ? 'in_progress'
+        : 'pending'
+    entries.push({ content, status, priority: 'medium' })
+  }
+  return entries.length ? entries : undefined
+}
+
+export function extractAcpPlanEntries(title: unknown, rawInput: Record<string, unknown> | undefined): AcpPlanEntry[] | undefined {
+  if (!rawInput) return undefined
+  const nameMatch = typeof title === 'string' && acpPlanToolNames.test(title.trim())
+  const rawList = rawInput.todos ?? rawInput.steps ?? rawInput.plan
+  if (!nameMatch && !Array.isArray(rawList)) return undefined
+  return parseAcpPlanList(rawList)
+}
+
 export function createAcpToolNormalizer() {
   type Execution = ReturnType<typeof commandExecution>
   const toolMeta = new Map<string, { kind?: string; title?: string; rawInput?: Record<string, unknown>; execution?: Execution; hasLocations?: boolean }>()
@@ -462,6 +575,22 @@ export function createAcpToolNormalizer() {
       if (url) {
         if (!resolvedTitle || /^(?:web[ _-]fetch|http[ _-]fetch)$/i.test(resolvedTitle)) resolvedTitle = `Fetch: ${url}`
         else if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(resolvedTitle) && !resolvedTitle.includes(':')) resolvedTitle = `${resolvedTitle}: ${url}`
+      }
+    }
+    if (resolvedTitle && !resolvedTitle.includes(':') && (!kind || !['read', 'edit', 'write', 'delete', 'execute'].includes(kind))) {
+      const bareMatch = /^(?:Run\s+)?([A-Za-z_][A-Za-z0-9_./-]*)$/.exec(resolvedTitle)
+      if (bareMatch && rawInput) {
+        const skill = firstNonEmptyString(rawInput.skill)
+        const skillArgs = skill ? firstNonEmptyString(rawInput.args) : undefined
+        const detail = skill
+          ? (skillArgs ? `${skill} ${skillArgs}` : skill)
+          : acpBareDetailKeys.map(key => firstNonEmptyString(rawInput[key])).find(Boolean)
+        if (detail) {
+          const clean = detail.replace(/\s+/g, ' ').trim()
+          if (clean && clean.toLowerCase() !== bareMatch[1].toLowerCase()) {
+            resolvedTitle = `${bareMatch[1]}: ${titlePrefix(clean, 80)}`
+          }
+        }
       }
     }
 
@@ -539,14 +668,37 @@ export function createAcpToolNormalizer() {
   }
 }
 
-export function createReplayAccumulator() {
-  type ReplayStep = { kind: 'thought'; text: string } | { kind: 'tool'; tool: Record<string, unknown> }
-  type ReplayRow = { role: 'user' | 'assistant'; text: string; phase?: 'commentary'; thought?: string; tools?: Record<string, unknown>[]; steps?: ReplayStep[] }
+export function createReplayAccumulator(options: AcpReplayOptions = {}) {
+  type ReplayStep = { kind: 'thought'; text: string } | { kind: 'tool'; tool: Record<string, unknown> } | { kind: 'plan'; entries: readonly AcpPlanEntry[] }
+  type ReplayRow = { role: 'user' | 'assistant'; text: string; phase?: 'commentary'; thought?: string; plan?: readonly AcpPlanEntry[]; tools?: Record<string, unknown>[]; steps?: ReplayStep[] }
   const messages: ReplayRow[] = []
-  const normalizeTool = createAcpToolNormalizer()
-  const newActivity = () => ({ thought: '', tools: new Map<string, Record<string, unknown>>(), steps: [] as ReplayStep[], toolStepById: new Map<string, Extract<ReplayStep, { kind: 'tool' }>>() })
+  const normalizeTool = options.normalizeUpdate ?? createAcpToolNormalizer()
+  const extractPlan = options.extractPlanEntries ?? ((raw, normalized) =>
+    extractAcpPlanEntries(raw.title ?? normalized.title, isRecord(raw.rawInput) ? raw.rawInput : undefined))
+  const transformUserText = options.transformUserText
+  const newActivity = () => ({
+    thought: '',
+    plan: [] as readonly AcpPlanEntry[],
+    planStep: undefined as Extract<ReplayStep, { kind: 'plan' }> | undefined,
+    tools: new Map<string, Record<string, unknown>>(),
+    steps: [] as ReplayStep[],
+    toolStepById: new Map<string, Extract<ReplayStep, { kind: 'tool' }>>(),
+  })
+  const planHashes = new Map<string, string>()
   let activity = newActivity()
   let afterActivity = false
+
+  const applyPlan = (entries: readonly AcpPlanEntry[]) => {
+    activity.plan = entries
+    if (!entries.length) return
+    markActivity()
+    if (!activity.planStep) {
+      activity.planStep = { kind: 'plan', entries }
+      activity.steps.push(activity.planStep)
+    } else {
+      activity.planStep.entries = entries
+    }
+  }
 
   const markActivity = () => {
     const last = messages.at(-1)
@@ -557,24 +709,30 @@ export function createReplayAccumulator() {
   }
   const flushActivity = (target?: ReplayRow) => {
     const thought = activity.thought.trim()
+    const plan = activity.plan
     const tools = [...activity.tools.values()]
     const steps = activity.steps
       .map((step): ReplayStep => step.kind === 'thought' ? { kind: 'thought', text: step.text.trim() } : step)
-      .filter(step => step.kind !== 'thought' || step.text)
+      .filter(step => (step.kind !== 'thought' || step.text) && (step.kind !== 'plan' || step.entries.length))
     activity = newActivity()
     afterActivity = false
-    if (!target && (thought || tools.length || steps.length)) {
+    if (!target && (thought || plan.length || tools.length || steps.length)) {
       target = { role: 'assistant', text: '' }
       messages.push(target)
     }
     if (!target) return
     if (thought) target.thought = target.thought ? `${target.thought}\n\n${thought}` : thought
+    if (plan.length) target.plan = plan
     if (tools.length) target.tools = [...(target.tools ?? []), ...tools]
     if (steps.length) target.steps = [...(target.steps ?? []), ...steps]
   }
   return {
     receive(rawUpdate: Record<string, unknown>) {
       const update = normalizeTool(rawUpdate)
+      if (update.sessionUpdate === 'plan' && Array.isArray(update.entries)) {
+        applyPlan(update.entries as AcpPlanEntry[])
+        return
+      }
       if (update.sessionUpdate === 'agent_thought_chunk') {
         const text = chunkText(update.content)
         if (!text) return
@@ -604,6 +762,15 @@ export function createReplayAccumulator() {
           activity.toolStepById.set(toolCallId, step)
           activity.steps.push(step)
         }
+        const entries = extractPlan(rawUpdate, update)
+        if (entries) {
+          const hash = JSON.stringify(entries)
+          if (planHashes.get(toolCallId) !== hash) {
+            planHashes.set(toolCallId, hash)
+            if (planHashes.size > 128) planHashes.delete(planHashes.keys().next().value!)
+            applyPlan(entries)
+          }
+        }
         return
       }
       const role = update.sessionUpdate === 'user_message_chunk' ? 'user'
@@ -623,19 +790,23 @@ export function createReplayAccumulator() {
     },
     finish() {
       flushActivity()
-      return messages.filter(message => message.text || message.thought || message.tools?.length)
+      const mapped = transformUserText
+        ? messages.map(message => message.role === 'user' ? { ...message, text: transformUserText(message.text) } : message)
+        : messages
+      return mapped.filter(message => message.text.trim() || message.thought || message.tools?.length || message.plan?.length)
     },
   }
 }
 
 export async function startAcpSession({
-  label, command, args, cwd, env, dsh, resumeId, forkFrom, replayHistory, mcpServers = [],
-  requestTimeoutMs = 30_000, signal, emit,
-}: AcpSessionLaunch): Promise<EngineSession & { approve: NonNullable<EngineSession['approve']> }> {
-  signal.throwIfAborted()
+  label, processLabel = label, command, args, cwd, env, dsh, resumeId, forkFrom, replayHistory, mcpServers = [],
+  requestTimeoutMs = 30_000, resumeMethod = 'negotiated', closeAlways = false, redactTokens = [], signal, onSpawn,
+  transformUserText, createToolNormalizer, autoApprovePermission, hooks, emit,
+}: AcpSessionLaunch): Promise<AcpSession> {
+  signal?.throwIfAborted()
   const directory = resolve(cwd)
   const spawnEnv = env ? { ...process.env, ...env } : undefined
-  const child = spawnSessionCli(label, command, [...args], {
+  const child = spawnSessionCli(processLabel, command, [...args], {
     cwd: directory,
     ...(spawnEnv ? { env: spawnEnv } : {}),
     stdio: ['pipe', 'pipe', 'ignore'],
@@ -644,7 +815,28 @@ export async function startAcpSession({
   const pending = new Map<RequestId, { resolve(reply: unknown): void; reject(cause: unknown): void; timer: NodeJS.Timeout | 0 }>()
   const permissions = new Map<string, { id: RequestId; options: Permission['options'] }>()
   const elicitations = new Map<string, { id: RequestId }>()
-  const normalizeToolUpdate = createAcpToolNormalizer()
+  const forkUpdates: Frame[] = []
+  const planHashes = new Map<string, string>()
+  const defaultNormalizer = createToolNormalizer ? undefined : createAcpToolNormalizer()
+  const customNormalizer = createToolNormalizer?.()
+  const normalizeIncoming = (rawUpdate: Record<string, unknown>, state: AcpToolNormalizerState) => {
+    if (customNormalizer) return customNormalizer(rawUpdate, state)
+    const normalized = defaultNormalizer!(rawUpdate)
+    if (state.onPlan && (rawUpdate.sessionUpdate === 'tool_call' || rawUpdate.sessionUpdate === 'tool_call_update')) {
+      const entries = extractAcpPlanEntries(rawUpdate.title ?? normalized.title, isRecord(rawUpdate.rawInput) ? rawUpdate.rawInput : undefined)
+      if (entries) {
+        const key = typeof rawUpdate.toolCallId === 'string' ? rawUpdate.toolCallId : '__plan__'
+        const hash = JSON.stringify(entries)
+        if (planHashes.get(key) !== hash) {
+          planHashes.set(key, hash)
+          if (planHashes.size > 128) planHashes.delete(planHashes.keys().next().value!)
+          state.onPlan(entries)
+        }
+      }
+    }
+    return normalized
+  }
+  const secretTokens = [dsh?.token, ...redactTokens].filter((token): token is string => typeof token === 'string' && token.length > 0)
   let requestId = 0
   let elicitationSeq = 0
   let sessionId: string | undefined
@@ -660,26 +852,30 @@ export async function startAcpSession({
   let transportError: unknown
   let closing: Promise<void> | undefined
 
-  function currentCapabilities() {
+  function currentCapabilities(): AcpCapabilities {
     const imageMimeTypes = dsh?.controls.imageMimeTypes
     const image = agentSupportsImage && (!dsh || Boolean(imageMimeTypes?.length))
-    return {
+    const base: AcpCapabilities = {
       image,
       audio: agentSupportsAudio,
       ...(image && imageMimeTypes?.length ? { imageMimeTypes } : {}),
       ...(agentSupportsFork ? { fork: true } : {}),
     }
+    return hooks?.getCapabilities ? hooks.getCapabilities(base) : base
   }
 
   function redactError(message: string): string {
-    return dsh?.token ? message.replaceAll(dsh.token, '[redacted]') : message
+    let redacted = message
+    for (const token of secretTokens) redacted = redacted.replaceAll(token, '[redacted]')
+    return redacted
   }
 
   const exited = new Promise<true>(done => child.once('close', async (code, exitSignal) => {
     await reading
-    failTransport(new Error(`${label} ACP exited (${exitSignal ?? code})`))
+    failTransport(Object.assign(new Error(`${label} ACP exited (${exitSignal ?? code})`), { acpExited: true }))
     done(true)
   }))
+  onSpawn?.(exited, child.pid)
 
   child.stdin.on('error', failTransport)
 
@@ -703,7 +899,7 @@ export async function startAcpSession({
     for await (const line of jsonLines(child.stdout)) receiveLine(line)
   })().catch(failTransport)
 
-  signal.addEventListener('abort', abort, { once: true })
+  signal?.addEventListener('abort', abort, { once: true })
 
   function send(message: Record<string, unknown>) {
     if (transportError) throw transportError
@@ -715,17 +911,39 @@ export async function startAcpSession({
     }
   }
 
-  function request<M extends keyof Replies>(method: M, params: Record<string, unknown>, timeout = requestTimeoutMs): Promise<Replies[M]> {
+  function request<M extends keyof Replies>(method: M, params: Record<string, unknown>, timeout = requestTimeoutMs, explicitId?: RequestId): Promise<Replies[M]> {
     if (transportError) return Promise.reject(transportError)
-    const id = ++requestId
+    const id = explicitId ?? ++requestId
     return new Promise((resolvePromise, rejectPromise) => {
       const timer = timeout ? setTimeout(() => {
         pending.delete(id)
-        rejectPromise(new Error(`${label} ACP timed out during ${method}`))
+        rejectPromise(Object.assign(new Error(`${label} ACP timed out during ${method}`), { acpTimeout: true, method }))
       }, timeout).unref() : 0
       pending.set(id, { resolve: value => resolvePromise(value as Replies[M]), reject: rejectPromise, timer })
       send({ id, method, params })
     })
+  }
+
+  function promptContent(text: string, attachments: readonly EngineMedia[] = []): PromptBlock[] {
+    const content: PromptBlock[] = text ? [{ type: 'text', text }] : []
+    const caps = currentCapabilities()
+    for (const { type, mimeType, data } of attachments) {
+      if ((type !== 'image' && type !== 'audio') || !caps[type]) {
+        throw new Error(`${label} ACP does not support ${type} attachments`)
+      }
+      if (type === 'image' && caps.imageMimeTypes?.length && !caps.imageMimeTypes.includes(mimeType)) {
+        throw new Error(`${label} ACP does not support ${mimeType} image attachments`)
+      }
+      content.push({ type, mimeType, data })
+    }
+    if (!content.length) throw new Error('Enter a message or attach a file')
+    return content
+  }
+
+  function flushForkUpdates() {
+    if (!forkUpdates.length) return
+    const queued = forkUpdates.splice(0)
+    for (const update of queued) receive(update)
   }
 
   function receive(message: Frame) {
@@ -734,29 +952,53 @@ export async function startAcpSession({
       const params = isRecord(message.params) ? message.params : undefined
       const rawUpdate = params && isRecord(params.update) ? params.update : undefined
       if (!rawUpdate || typeof rawUpdate.sessionUpdate !== 'string') return
+      if (forkFrom && !sessionId) {
+        if (controlUpdates.has(rawUpdate.sessionUpdate)) forkUpdates.push(message)
+        return
+      }
       const expected = sessionId ?? resumeId
       if (expected && typeof params?.sessionId === 'string' && params.sessionId !== expected) return
+      const sessionMeta = typeof params?.sessionId === 'string' ? { sessionId: params.sessionId } : {}
+      let derivedPlan: AcpPlanEntry[] | undefined
+      const normalized = normalizeIncoming(rawUpdate, {
+        turnActive: Boolean(turn),
+        replaying: Boolean(replay),
+        onPlan: entries => { derivedPlan = entries },
+      })
       if (replay && !controlUpdates.has(rawUpdate.sessionUpdate)) {
-        replay.receive(rawUpdate)
-        return
-      }
-      if (rawUpdate.sessionUpdate === 'config_option_update') {
-        if (!Array.isArray(rawUpdate.configOptions)) return
-        acpOptions = normalizeOptions(rawUpdate.configOptions)
-        legacyConfig = false
-        currentOptions = mergeSessionOptions(acpOptions, dsh)
-        emit('update', { update: { sessionUpdate: 'config_option_update', configOptions: currentOptions } })
-        return
-      }
-      if (rawUpdate.sessionUpdate === 'current_mode_update') {
-        if (typeof rawUpdate.currentModeId !== 'string') return
-        acpOptions = acpOptions.map(option => (option.id === 'mode' || option.category === 'mode') ? { ...option, currentValue: rawUpdate.currentModeId as string } : option)
-        currentOptions = mergeSessionOptions(acpOptions, dsh)
-        emit('update', { update: { sessionUpdate: 'config_option_update', configOptions: currentOptions } })
+        replay.receive(normalized)
+        if (derivedPlan) replay.receive({ sessionUpdate: 'plan', entries: derivedPlan })
         return
       }
       if (!turn && !controlUpdates.has(rawUpdate.sessionUpdate) && (!sessionId || closing)) return
-      emit('update', { update: normalizeToolUpdate(rawUpdate) as unknown as EngineUpdate })
+      let outgoing = normalized
+      if (hooks?.configure && (outgoing.sessionUpdate === 'config_option_update' || outgoing.sessionUpdate === 'current_mode_update')) {
+        const hooked = hooks.onUpdate?.({ ...sessionMeta, update: outgoing }, { replaying: false, turnActive: Boolean(turn) })
+        if (hooked?.handled) return
+        if (hooked?.update) outgoing = hooked.update
+        emit('update', { ...sessionMeta, update: outgoing as unknown as EngineUpdate })
+        return
+      }
+      if (outgoing.sessionUpdate === 'config_option_update') {
+        if (!Array.isArray(outgoing.configOptions)) return
+        acpOptions = normalizeOptions(outgoing.configOptions)
+        legacyConfig = false
+        currentOptions = mergeSessionOptions(acpOptions, dsh)
+        emit('update', { ...sessionMeta, update: { sessionUpdate: 'config_option_update', configOptions: currentOptions } })
+        return
+      }
+      if (outgoing.sessionUpdate === 'current_mode_update') {
+        if (typeof outgoing.currentModeId !== 'string') return
+        acpOptions = acpOptions.map(option => (option.id === 'mode' || option.category === 'mode') ? { ...option, currentValue: outgoing.currentModeId as string } : option)
+        currentOptions = mergeSessionOptions(acpOptions, dsh)
+        emit('update', { ...sessionMeta, update: { sessionUpdate: 'config_option_update', configOptions: currentOptions } })
+        return
+      }
+      const hooked = hooks?.onUpdate?.({ ...sessionMeta, update: outgoing }, { replaying: false, turnActive: Boolean(turn) })
+      if (hooked?.handled) return
+      if (hooked?.update) outgoing = hooked.update
+      emit('update', { ...sessionMeta, update: outgoing as unknown as EngineUpdate })
+      if (derivedPlan) emit('update', { ...sessionMeta, update: { sessionUpdate: 'plan', entries: derivedPlan } as EngineUpdate })
       return
     }
     if (method === 'session/request_permission' && id != null) {
@@ -765,8 +1007,14 @@ export async function startAcpSession({
       if (!turn?.sent || turn.cancelled || closing || !key || !Array.isArray(params?.options) || (params.sessionId && params.sessionId !== sessionId) || permissions.has(key)) {
         send({ id, result: cancelledPermission })
       } else {
-        permissions.set(key, { id, options: params.options })
-        emit('permission', params)
+        const autoOptionId = autoApprovePermission?.(params)
+        const allowed = autoOptionId && params.options.find(option => option.optionId === autoOptionId)
+        if (allowed) {
+          send({ id, result: { outcome: { outcome: 'selected', optionId: allowed.optionId } } })
+        } else {
+          permissions.set(key, { id, options: params.options })
+          emit('permission', params)
+        }
       }
       return
     }
@@ -786,6 +1034,15 @@ export async function startAcpSession({
         return
       }
       const requestedSchema = isRecord(params?.requestedSchema) ? params.requestedSchema : {}
+      const meta = isRecord(params?._meta) ? params._meta : undefined
+      const rawKind = params?.kind ?? meta?.kind
+      const rawPlanText = params?.planText ?? meta?.planText
+      const props = isRecord(requestedSchema.properties) ? requestedSchema.properties : undefined
+      const decision = props && isRecord(props.decision) ? props.decision : undefined
+      const hasPlanDecision = Array.isArray(decision?.oneOf) && decision.oneOf.length === 2 &&
+        decision.oneOf.some(item => isRecord(item) && (item.const === 'approve' || item.const === 'implement')) &&
+        decision.oneOf.some(item => isRecord(item) && (item.const === 'revise' || item.const === 'stay'))
+      const isPlanReview = rawKind === 'plan-review' || (hasPlanDecision && typeof rawPlanText === 'string' && rawPlanText.trim().length > 0)
       elicitations.set(key, { id })
       emit('elicitation', {
         id: key,
@@ -793,6 +1050,7 @@ export async function startAcpSession({
         mode: (params?.mode === 'url' ? 'url' : 'form'),
         message: typeof params?.message === 'string' ? params.message : '',
         ...(typeof params?.url === 'string' && params.url ? { url: params.url } : {}),
+        ...(isPlanReview ? { kind: 'plan-review' as const, ...(typeof rawPlanText === 'string' && rawPlanText.trim() ? { planText: rawPlanText } : {}) } : {}),
         requestedSchema,
         ...(typeof params?.toolCallId === 'string' && params.toolCallId ? { toolCallId: params.toolCallId } : {}),
       })
@@ -848,7 +1106,7 @@ export async function startAcpSession({
   }
 
   function abort() {
-    if (!sessionId) failTransport(signal.reason)
+    if (!sessionId) failTransport(signal?.reason)
     else void close().catch(() => {})
   }
 
@@ -859,6 +1117,7 @@ export async function startAcpSession({
   }
 
   function cancel() {
+    hooks?.onCancel?.()
     if (!turn || turn.cancelled || transportError) return
     turn.cancelled = true
     if (!turn.sent) return
@@ -872,10 +1131,10 @@ export async function startAcpSession({
 
   function close() {
     closing ??= Promise.resolve().then(async () => {
-      signal.removeEventListener('abort', abort)
+      signal?.removeEventListener('abort', abort)
       try {
         cancel()
-        if (sessionId && supportsClose && !transportError) await request('session/close', { sessionId }, 2_000)
+        if (sessionId && (supportsClose || closeAlways) && !transportError) await request('session/close', { sessionId }, 2_000)
       } catch {
         // Closing stdin ends the ACP session cleanly when session/close is unsupported.
       } finally {
@@ -892,33 +1151,43 @@ export async function startAcpSession({
 
   async function prompt(text: string, attachments: readonly EngineMedia[] = []) {
     requireOpen()
-    if (turn) throw new Error(`A ${label} turn is already running`)
-    const content: PromptBlock[] = text ? [{ type: 'text', text }] : []
-    const caps = currentCapabilities()
-    for (const { type, mimeType, data } of attachments) {
-      if ((type !== 'image' && type !== 'audio') || !caps[type]) {
-        throw new Error(`${label} ACP does not support ${type} attachments`)
-      }
-      if (type === 'image' && caps.imageMimeTypes?.length && !caps.imageMimeTypes.includes(mimeType)) {
-        throw new Error(`${label} ACP does not support ${mimeType} image attachments`)
-      }
-      content.push({ type, mimeType, data })
-    }
-    if (!content.length) throw new Error('Enter a message or attach a file')
-    turn = { sent: true, cancelled: false }
+    if (turn || hooks?.isBusy?.()) throw new Error(`A ${label} turn is already running`)
+    const content = promptContent(text, attachments)
+    turn = { sent: false, cancelled: false }
     try {
-      const result = await request('session/prompt', { sessionId, prompt: content }, 0)
-      const normalizedUsage = normalizeAcpTurnUsage(result?.usage)
-      if (normalizedUsage) {
-        emit('usage', normalizedUsage.counts)
-        if (result?.stopReason === 'end_turn' && !turn.cancelled && normalizedUsage.footerUsage) {
-          emit('turn_usage', normalizedUsage.footerUsage)
+      if (hooks?.beforePrompt) {
+        await hooks.beforePrompt(content, { isCancelled: () => Boolean(turn?.cancelled), requireOpen })
+        if (turn.cancelled) return { stopReason: 'cancelled' }
+        requireOpen()
+      }
+      turn.sent = true
+      let activeRpc = request('session/prompt', { sessionId, prompt: content }, 0)
+      let result: TurnReply
+      let skipUsage = false
+      for (;;) {
+        result = await activeRpc
+        const hookResult = hooks?.onPromptResult?.(result, { isCancelled: () => Boolean(turn?.cancelled) })
+        if (hookResult?.handoffRpc) {
+          activeRpc = hookResult.handoffRpc
+          continue
+        }
+        skipUsage = Boolean(hookResult?.skipUsage)
+        break
+      }
+      if (!skipUsage) {
+        const normalizedUsage = normalizeAcpTurnUsage(result?.usage)
+        if (normalizedUsage) {
+          emit('usage', normalizedUsage.counts)
+          if (result?.stopReason === 'end_turn' && !turn.cancelled && normalizedUsage.footerUsage) {
+            emit('turn_usage', normalizedUsage.footerUsage)
+          }
         }
       }
       return { stopReason: result?.stopReason ?? 'end_turn' }
     } finally {
       clearTimeout(turn.timer)
       turn = undefined
+      hooks?.onTurnEnd?.()
       cancelPermissions()
       cancelElicitations()
     }
@@ -926,6 +1195,7 @@ export async function startAcpSession({
 
   async function configure(configId: string, value: string) {
     requireOpen()
+    if (hooks?.configure) return hooks.configure(configId, value)
     if (dsh) {
       if (configId === 'model') {
         await dsh.controls.setModel(value)
@@ -996,6 +1266,7 @@ export async function startAcpSession({
       clientInfo: { name: 'dsh-direct-chat', version: pluginVersion },
     })
     if (initialized?.protocolVersion !== 1) throw new Error(`Unsupported ${label} ACP protocol version`)
+    await hooks?.onInitialize?.(initialized)
     const agent = initialized.agentCapabilities
     agentSupportsFork = Boolean(agent?.sessionCapabilities?.fork || agent?.session_capabilities?.fork)
     const closeCap = agent?.sessionCapabilities?.close ?? agent?.session_capabilities?.close
@@ -1008,7 +1279,11 @@ export async function startAcpSession({
     let session: SessionReply | undefined
     let replayed: { role: 'user' | 'assistant'; text: string }[] | undefined
     const loadSession = async (captureHistory: boolean) => {
-      replay = createReplayAccumulator()
+      replay = createReplayAccumulator({
+        normalizeUpdate: update => update,
+        transformUserText,
+        extractPlanEntries: () => undefined,
+      })
       try {
         const reply = await request('session/load', { ...params, sessionId: resumeId }, 90_000)
         if (captureHistory) replayed = replay.finish()
@@ -1018,8 +1293,16 @@ export async function startAcpSession({
       }
     }
     if (forkFrom) {
-      if (!agentSupportsFork) throw Object.assign(new Error(`${label} ACP does not support session forking`), { status: 409 })
-      session = await request('session/fork', { ...params, sessionId: forkFrom }, 90_000)
+      if (!agentSupportsFork) {
+        const error = Object.assign(new Error(`${label} ACP does not support session forking`), { status: 409 })
+        throw hooks?.onForkError ? hooks.onForkError(error) : error
+      }
+      try {
+        session = await request('session/fork', { ...params, sessionId: forkFrom }, 90_000)
+      } catch (error) {
+        throw hooks?.onForkError ? hooks.onForkError(error) : error
+      }
+      if (session?.sessionId === forkFrom) throw new Error(`${label} did not return an independent session`)
     } else if (resumeId) {
       let loaded = false
       if (replayHistory && supportsLoad) {
@@ -1027,18 +1310,18 @@ export async function startAcpSession({
           session = await loadSession(true)
           loaded = true
         } catch {
-          signal.throwIfAborted()
+          signal?.throwIfAborted()
           requireOpen()
         }
       }
       if (!loaded) {
-        if (supportsResume || !supportsLoad) {
+        if (resumeMethod === 'resume' || supportsResume || !supportsLoad) {
           try {
             session = await request('session/resume', { ...params, sessionId: resumeId })
             loaded = true
           } catch (error) {
-            if ((error as { rpcCode?: unknown })?.rpcCode === -32601 && supportsLoad) {
-              signal.throwIfAborted()
+            if (resumeMethod !== 'resume' && (error as { rpcCode?: unknown })?.rpcCode === -32601 && supportsLoad) {
+              signal?.throwIfAborted()
               requireOpen()
               session = await loadSession(Boolean(replayHistory))
               loaded = true
@@ -1057,18 +1340,40 @@ export async function startAcpSession({
     sessionId = session?.sessionId ?? resumeId
     if (typeof sessionId !== 'string' || !sessionId) throw new Error(`${label} ACP did not return a session ID`)
     if (resumeId && sessionId !== resumeId) throw new Error(`${label} did not reopen the requested conversation`)
-    const normalized = normalizeLegacySessionOptions(session)
-    if (normalized.hasOptions) {
-      acpOptions = normalized.options
-      legacyConfig = normalized.legacy
+    if (hooks?.onSessionReady) {
+      await hooks.onSessionReady(session, {
+        sessionId,
+        request,
+        isTurnActive: () => Boolean(turn),
+        replayForkUpdates: flushForkUpdates,
+      })
+      flushForkUpdates()
+    } else {
+      const normalized = normalizeLegacySessionOptions(session)
+      if (normalized.hasOptions) {
+        acpOptions = normalized.options
+        legacyConfig = normalized.legacy
+      }
+      currentOptions = mergeSessionOptions(acpOptions, dsh)
+      flushForkUpdates()
     }
-    currentOptions = mergeSessionOptions(acpOptions, dsh)
-    signal.throwIfAborted()
+    signal?.throwIfAborted()
     requireOpen()
     if (replayed?.length) emit('history', { messages: replayed })
+    const ext = hooks?.buildSession?.({
+      sessionId,
+      request,
+      nextRequestId: () => ++requestId,
+      hasPending: id => pending.has(id),
+      deletePending: id => pending.delete(id),
+      promptContent,
+      requireOpen,
+      isTurnSent: () => Boolean(turn?.sent),
+      isTurnCancelled: () => Boolean(turn?.cancelled),
+    })
     return {
       id: sessionId,
-      get options() { return currentOptions },
+      get options() { return hooks?.getOptions ? hooks.getOptions() : currentOptions },
       get capabilities() { return currentCapabilities() },
       prompt,
       configure,
@@ -1076,9 +1381,11 @@ export async function startAcpSession({
       elicit,
       cancel,
       close,
+      disconnected: exited,
+      ...(ext ?? {}),
     }
   } catch (error) {
     await close().catch(() => {})
-    throw error
+    throw hooks?.onStartupError ? hooks.onStartupError(error) : error
   }
 }

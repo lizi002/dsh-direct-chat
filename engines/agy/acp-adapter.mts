@@ -1,39 +1,51 @@
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
-import { jsonFrame, jsonLines } from '../../server/json-lines.mjs';
 import { fileURLToPath } from 'node:url';
-import { spawnSessionCli } from '../common/cli-process.mjs';
-import { pluginVersion } from '../../server/plugin-version.mjs';
-import { metricCount, totalInput } from '../../server/persisted-metrics.mjs';
-import { turnUsage } from '../common/turn-usage.mjs';
-import type { EngineEvents, EngineMedia } from '../types.mjs';
+import type { EngineEmit, EngineEvents, EngineMedia } from '../types.mjs';
+import {
+  normalizeAcpTurnUsage,
+  startAcpSession,
+  type AcpMcpServer,
+  type AcpRequestFn,
+  type AcpTurnReply,
+} from '../acp/client.mjs';
 import type { AgyStdioServer } from '../../server/agy-default-mcp.mjs';
 import { chatToolServerName, chatToolTokenKey, chatToolUrl, type ChatTool } from '../../server/cli-launch.mjs';
+import type { AgyPlanEntry } from '../../server/agy-tool-activity.mjs';
 import { createAgyOptions, visibleCapabilities, type RawAgyOption, type AgyDsh } from './acp-options.mjs';
-import { createAgyReplay, matchesPromptEcho, newAgyToolUpdates, trackPromptEcho, type AgyUpdate } from './acp-replay.mjs';
+import { matchesPromptEcho, newAgyToolUpdates, trackPromptEcho, type AgyUpdate } from './acp-replay.mjs';
+import { unwrapAgyUserText } from './user-text.mjs';
 
 type PromptEcho = ReturnType<typeof trackPromptEcho>;
-type PromptBlock = Pick<EngineMedia, 'type' | 'mimeType' | 'data'> | { type: 'text'; text: string };
-type RequestId = number | string;
-type Permission = EngineEvents['permission'] & { sessionId?: string };
-type Elicitation = { sessionId?: string; mode?: string; elicitationId?: string; requestedSchema?: unknown; message?: string; url?: string; toolCallId?: string };
-type Frame = { id?: RequestId; method?: string; params?: unknown; result?: unknown; error?: { message?: string; code?: number } };
-type SessionReply = { sessionId?: string; configOptions?: RawAgyOption[] };
-type TurnReply = { stopReason: string; usage?: Partial<Record<'inputTokens' | 'outputTokens' | 'cachedReadTokens' | 'cachedWriteTokens' | 'thoughtTokens', number>> };
-type Replies = {
-  initialize: { protocolVersion: number; authMethods?: { id: string }[]; agentCapabilities?: {
-    promptCapabilities?: { image?: boolean; audio?: boolean }; loadSession?: boolean;
-    sessionCapabilities?: { fork?: unknown; load?: unknown }; session_capabilities?: { fork?: unknown };
-    _meta?: { antigravity?: { turnUsage?: boolean } };
-  } };
-  'session/new': SessionReply; 'session/resume': SessionReply; 'session/fork': SessionReply; 'session/load': SessionReply;
-  'session/set_config_option': SessionReply; 'session/close': unknown; 'session/prompt': TurnReply;
-};
 type Events = Pick<EngineEvents, 'permission' | 'elicitation' | 'turn_usage' | 'usage' | 'history' | 'agentIndexChanged'> & { update: { sessionId?: string; update: AgyUpdate } };
-type Launch = { cwd: string; env?: NodeJS.ProcessEnv; resumeId?: string; forkFrom?: string; replayHistory?: boolean; appDataDirectory?: string;
-  geminiDirectory?: string; agyMcpServers?: AgyStdioServer[]; agyDsh?: AgyDsh; chatTool?: ChatTool; signal?: AbortSignal; emit(...event: { [K in keyof Events]: [K, Events[K]] }[keyof Events]): void };
-const cancelledPermission = { outcome: { outcome: 'cancelled' } };
-const replayUpdates = new Set(['available_commands_update', 'config_option_update', 'session_info_update', 'usage_update']);
+type Launch = {
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  resumeId?: string;
+  forkFrom?: string;
+  replayHistory?: boolean;
+  appDataDirectory?: string;
+  geminiDirectory?: string;
+  agyMcpServers?: AgyStdioServer[];
+  agyDsh?: AgyDsh;
+  chatTool?: ChatTool;
+  signal?: AbortSignal;
+  emit(...event: { [K in keyof Events]: [K, Events[K]] }[keyof Events]): void;
+};
+
+type Steering = {
+  id: number;
+  echo: PromptEcho;
+  accepted?: () => void;
+  timer?: NodeJS.Timeout;
+  rpc: Promise<AcpTurnReply>;
+  confirm: (result?: AcpTurnReply) => void;
+  reject: (cause: unknown) => void;
+  confirmed?: boolean;
+  handedOff?: boolean;
+  ended?: boolean;
+};
+
 const forkUnavailable = () => Object.assign(new Error('Antigravity ACP does not support session forking'), {
   status: 409, code: 'AGY_FORK_UNAVAILABLE',
 });
@@ -54,24 +66,31 @@ const cliMissing = (cause: unknown) => Object.assign(
   { status: 503, code: 'agy_cli_missing', cause },
 );
 
-function isConnectivityFailure(error?: {code?: string; message?: string}) {
+function isConnectivityFailure(error?: { code?: string; message?: string }) {
   if (!error) return false;
   if (error.code && connectivityCodes.has(error.code)) return true;
   return connectivityMessage.test(typeof error.message === 'string' ? error.message : '');
 }
 
 function startupFailure(cause: unknown) {
-  const error = cause as { code?: string; message?: string; agyTimeout?: boolean; agyExited?: boolean } | undefined;
+  const error = cause as { code?: string; message?: string; acpTimeout?: boolean; acpExited?: boolean } | undefined;
   if (error?.code === 'agy_unreachable' || error?.code === 'agy_cli_missing') return error;
   if (error?.code === 'ENOENT') return cliMissing(error);
-  if (error?.agyExited || error?.agyTimeout || error?.code === 'EPIPE') {
+  if (error?.acpExited || error?.acpTimeout || error?.code === 'EPIPE') {
     return Object.assign(new Error(`Antigravity failed to start: ${error.message}`, { cause }), { status: 503, code: 'agy_startup_failed' });
   }
   return isConnectivityFailure(error) ? unreachable(error) : cause;
 }
 
-export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, appDataDirectory, geminiDirectory, agyMcpServers, agyDsh, chatTool, emit, signal }: Launch,
-  onSpawn?: (exited: Promise<true>, pid: number | undefined) => void) {
+/**
+ * Antigravity ACP adapter built on top of the shared `startAcpSession` runtime.
+ * Only AGY-specific launch flags, options overlay, deferred steering, segment usage,
+ * tool normalization, and error classification live here.
+ */
+export async function startAgy(
+  { cwd, env, resumeId, forkFrom, replayHistory, appDataDirectory, geminiDirectory, agyMcpServers, agyDsh, chatTool, emit, signal }: Launch,
+  onSpawn?: (exited: Promise<true>, pid: number | undefined) => void,
+) {
   signal?.throwIfAborted();
   if (forkFrom !== undefined && (typeof forkFrom !== 'string' || !forkFrom || resumeId !== undefined)) {
     throw new Error('Invalid Antigravity fork request');
@@ -117,297 +136,54 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
   const useTool = chatTool && !existing.some(server => server.name === chatToolServerName);
   // AGY persists the entire ACP server definition, including headers and env.
   // Keep the endpoint and capability in the launch environment only.
-  if (useTool) spawnEnv = { ...(spawnEnv ?? process.env), [chatToolTokenKey]:chatTool.token,
-    DSH_DIRECT_CHAT_MCP_URL:chatToolUrl(chatTool) };
-  const child = spawnSessionCli('Antigravity', 'agy', args, {
-    cwd: directory,
-    ...(spawnEnv ? { env: spawnEnv } : {}),
-    stdio: ['pipe', 'pipe', 'ignore'],
-  }, failTransport);
-  const pending = new Map<RequestId, {resolve(reply: unknown): void; reject(cause: unknown): void; timer: NodeJS.Timeout | 0}>();
-  const permissions = new Map<string, { id: RequestId; options: Permission['options'] }>();
-  const elicitations = new Map<string, { id: RequestId }>();
-  const toolUpdate = newAgyToolUpdates(() => emit('agentIndexChanged', {}));
-  const forkUpdates: Frame[] = [];
-  let requestId = 0;
-  let elicitationSeq = 0;
-  let sessionId: string | undefined;
-  let capabilities: { image: boolean; audio: boolean; fork?: boolean; imageMimeTypes?: readonly string[] };
+  if (useTool) {
+    spawnEnv = {
+      ...(spawnEnv ?? process.env),
+      [chatToolTokenKey]: chatTool.token,
+      DSH_DIRECT_CHAT_MCP_URL: chatToolUrl(chatTool),
+    };
+  }
+  const mcpServers: readonly AcpMcpServer[] = useTool
+    ? [...existing, {
+      name: chatToolServerName,
+      command: process.execPath,
+      args: [fileURLToPath(new URL('../../server/chat-tool-stdio.mjs', import.meta.url))],
+      env: process.versions.electron ? [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }] : [],
+    }]
+    : existing;
+
   let supportsTurnUsage = false;
-  let history: ReturnType<typeof createAgyReplay> | undefined;
-  let turn: { sent: boolean; cancelled: boolean; echo?: PromptEcho; timer?: NodeJS.Timeout; agentCalls: Set<string> } | undefined;
-  type Steering = {
-    id: number;
-    echo: PromptEcho;
-    accepted?: () => void;
-    timer?: NodeJS.Timeout;
-    rpc: Promise<TurnReply>;
-    confirm: (result?: TurnReply) => void;
-    reject: (cause: unknown) => void;
-    confirmed?: boolean;
-    handedOff?: boolean;
-    ended?: boolean;
-  };
+  let turnEcho: PromptEcho | undefined;
+  let agentCalls = new Set<string>();
   let steering: Steering | undefined;
-  const activeSteering = () => steering;
-  const options = createAgyOptions(agyDsh, { requireOpen, getTurn: () => turn,
-    setOption: (configId, value) => request('session/set_config_option', { sessionId, configId, value }) });
+  let sessionId = '';
+  let requestRef: AcpRequestFn | undefined;
+  let requireOpenRef: (() => void) | undefined;
+  let isTurnSentRef: (() => boolean) | undefined;
+  let deletePendingRef: ((id: number | string) => boolean) | undefined;
+  let hasPendingRef: ((id: number | string) => boolean) | undefined;
+  let steerRef: ((text: string, attachments?: readonly EngineMedia[], accepted?: () => void, wait?: AbortSignal) => Promise<void>) | undefined;
 
-  let transportError: unknown;
-  let closing: Promise<void> | undefined;
+  const options = createAgyOptions(agyDsh, {
+    requireOpen: () => requireOpenRef?.(),
+    getTurn: () => isTurnSentRef?.() ? { sent: true } : undefined,
+    setOption: async (configId, value) => {
+      if (!requestRef) throw new Error('AGY ACP session is not ready');
+      const reply = await requestRef('session/set_config_option', { sessionId, configId, value });
+      return { configOptions: reply?.configOptions as RawAgyOption[] | undefined };
+    },
+  });
 
-  const exited = new Promise<true>(done => child.once('close', async (code, exitSignal) => {
-    await reading;
-    failTransport(Object.assign(new Error(`AGY ACP exited (${exitSignal ?? code})`), { agyExited: true }));
-    done(true);
-  }));
-  onSpawn?.(exited, child.pid);
-  child.stdin.on('error', failTransport);
-  function receiveLine(line: string) {
-    if (!line.trim() || transportError) return;
-    let message: Frame;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      failTransport(new Error('Invalid AGY ACP message'));
-      return;
-    }
-    try {
-      receive(message);
-    } catch (error) {
-      failTransport(error);
-    }
-  }
-  const reading = (async () => {
-    for await (const line of jsonLines(child.stdout)) receiveLine(line);
-  })().catch(failTransport);
-  signal?.addEventListener('abort', abort, { once: true });
-
-  function send(message: Record<string, unknown>) {
-    if (transportError) throw transportError;
-    try {
-      child.stdin.write(jsonFrame({ jsonrpc: '2.0', ...message }));
-    } catch (error) {
-      failTransport(error);
-      throw error;
-    }
-  }
-
-  function request<M extends keyof Replies>(method: M, params: Record<string, unknown>, timeout = 30_000, id = ++requestId): Promise<Replies[M]> {
-    if (transportError) return Promise.reject(transportError);
-    return new Promise((resolve, reject) => {
-      const timer = timeout && setTimeout(() => {
-        pending.delete(id);
-        reject(Object.assign(new Error(`AGY ACP timed out during ${method}`), { agyTimeout: true, method }));
-      }, timeout).unref();
-      pending.set(id, { resolve: value => resolve(value as Replies[M]), reject, timer });
-      send({ id, method, params });
-    });
-  }
-
-  function receive(message: Frame) {
-    const { id, method, result, error } = message;
-    if (method === 'session/update') {
-      const params = message.params as { sessionId?: string; update: AgyUpdate };
-      if (forkFrom && !sessionId) {
-        if (replayUpdates.has(params.update?.sessionUpdate)) forkUpdates.push(message);
-        return;
-      }
-      const expectedSession = sessionId ?? resumeId;
-      if (expectedSession && params.sessionId !== expectedSession) return;
-      let update = toolUpdate(params.update, closing || history ? undefined : turn?.agentCalls);
-      if (history && !replayUpdates.has(update.sessionUpdate)) {
-        history.receive(update);
-        return;
-      }
-      if (!turn && !replayUpdates.has(update.sessionUpdate) && (!sessionId || closing)) return;
-      if (update.sessionUpdate === 'user_message_chunk') {
-        // ACP user input updates omit the prompt request ID.
-        if (turn?.echo && matchesPromptEcho(turn.echo, update.content)) {
-          turn.echo = undefined;
-        } else if (!supportsTurnUsage && steering && !steering.confirmed && !steering.ended && matchesPromptEcho(steering.echo, update.content)) {
-          const current = steering;
-          if (!pending.has(current.id)) return;
-          current.confirmed = true;
-          pending.delete(current.id);
-          try {
-            current.accepted?.();
-            current.confirm(undefined);
-          } catch (error) {
-            current.reject(error);
-          }
-        }
-      } else if (turn && ['agent_message_chunk', 'agent_thought_chunk', 'tool_call'].includes(update.sessionUpdate)) {
-        turn.echo = undefined;
-      }
-      if (update.sessionUpdate === 'usage_update' && turn) {
-        const meta = (update as { _meta?: { antigravity?: { turnUsage?: TurnReply['usage'] } } })._meta
-        const liveTurnUsage = meta?.antigravity?.turnUsage
-        if (liveTurnUsage) emitTurnUsage(liveTurnUsage)
-      }
-      if (update.sessionUpdate === 'config_option_update') {
-        if (!Array.isArray(update.configOptions)) return;
-        options.replace(update.configOptions);
-        update = { ...update, configOptions: options.visibleOptions() };
-      }
-      emit('update', { ...params, update });
-      return;
-    }
-    if (method === 'session/request_permission' && id != null) {
-      const params = message.params as Permission;
-      const key = params.toolCall.toolCallId;
-      if (!turn?.sent || turn.cancelled || closing || params.sessionId !== sessionId || permissions.has(key)) {
-        send({ id, result: cancelledPermission });
-      } else {
-        const allowed = options.fullAccess && params.options?.find(option => option.kind === 'allow_once');
-        if (allowed) {
-          send({ id, result: { outcome: { outcome: 'selected', optionId: allowed.optionId } } });
-        } else {
-          permissions.set(key, { id, options: params.options });
-          emit('permission', params);
-        }
-      }
-      return;
-    }
-    if (method === 'elicitation/create' && id != null) {
-      const params = message.params as Elicitation | undefined;
-      if (!turn?.sent || turn.cancelled || closing || (params?.sessionId && params.sessionId !== sessionId)) {
-        send({ id, result: { action: 'cancel' } });
-        return;
-      }
-      if (params?.mode && !['form', 'url'].includes(params.mode)) {
-        send({ id, result: { action: 'decline' } });
-        return;
-      }
-      const key = String(params?.elicitationId || `elicitation-${++elicitationSeq}`);
-      if (elicitations.has(key)) {
-        send({ id, result: { action: 'cancel' } });
-        return;
-      }
-      const requestedSchema = params?.requestedSchema && typeof params.requestedSchema === 'object' && !Array.isArray(params.requestedSchema)
-        ? params.requestedSchema : {};
-      const payload = {
-        id: key,
-        sessionId,
-        mode: params?.mode || 'form',
-        message: typeof params?.message === 'string' ? params.message : '',
-        ...(typeof params?.url === 'string' && params.url ? { url: params.url } : {}),
-        requestedSchema,
-        ...(typeof params?.toolCallId === 'string' && params.toolCallId ? { toolCallId: params.toolCallId } : {}),
-      };
-      elicitations.set(key, { id });
-      emit('elicitation', payload);
-      return;
-    }
-    if (method && id != null) {
-      send({ id, error: { code: -32601, message: 'Method not found' } });
-      return;
-    }
-    if (method || id == null) return;
-    const entry = pending.get(id);
-    if (!entry) return;
-    pending.delete(id);
-    clearTimeout(entry.timer);
-    if (error) {
-      const message = typeof error.message === 'string' ? error.message : 'AGY ACP request failed';
-      entry.reject(Object.assign(new Error(chatTool?.token ? message.replaceAll(chatTool.token, '[redacted]') : message), { rpcCode: error.code }));
-    } else entry.resolve(result);
-  }
-
-  function normalizeAgyUsage(raw: TurnReply['usage']) {
-    const { inputTokens: uncachedInput, outputTokens, cachedReadTokens: cacheReadTokens,
-      cachedWriteTokens: cacheWriteTokens, thoughtTokens: reasoningTokens } = raw ?? {};
-    // AGY reports cached input separately and includes thoughts in outputTokens.
-    const inputTokens = totalInput(uncachedInput, cacheReadTokens ?? 0, cacheWriteTokens ?? 0);
-    const counts = Object.entries({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens })
-      .filter(([, count]) => metricCount(count));
-    return {
-      counts: counts.length ? Object.fromEntries(counts) : undefined,
-      footerUsage: turnUsage({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens }),
-    };
-  }
-
-  function emitTurnUsage(raw: TurnReply['usage']) {
-    const normalized = normalizeAgyUsage(raw);
-    if (normalized.counts) emit('usage', normalized.counts);
-    return normalized.footerUsage;
-  }
-
-  function requireOpen() {
-    if (transportError) throw transportError;
-    if (closing) throw new Error('AGY ACP session is closing');
-  }
-
-  function promptContent(text: string, attachments: readonly EngineMedia[]) {
-    const content: PromptBlock[] = text ? [{ type: 'text', text }] : [];
-    const media = visibleCapabilities(capabilities, agyDsh);
-    for (const { type, mimeType, data } of attachments) {
-      if ((type !== 'image' && type !== 'audio') || !media[type] ||
-          (type === 'image' && media.imageMimeTypes && !media.imageMimeTypes.includes(mimeType))) {
-        throw new Error(`AGY ACP does not support ${type} attachments`);
-      }
-      content.push({ type, mimeType, data });
-    }
-    if (!content.length) throw new Error('Enter a message or attach a file');
-    return content;
-  }
-
-  async function steer(text: string, attachments: readonly EngineMedia[] = [], accepted?: () => void, wait?: AbortSignal) {
-    requireOpen();
-    wait?.throwIfAborted();
-    if (!turn?.sent || turn.cancelled) {
-      throw Object.assign(new Error('The AGY turn is no longer accepting messages'), { status: 409 });
-    }
-    if (steering) throw Object.assign(new Error('AGY steering is in progress'), { status: 409 });
-    const prompt = promptContent(text, attachments);
-    const id = ++requestId;
-    const settled = Promise.withResolvers<TurnReply | undefined>();
-    const rpc = request('session/prompt', { sessionId, prompt }, 0, id);
-    const attempt: Steering = {
-      id,
-      echo: trackPromptEcho(prompt),
-      accepted,
-      rpc,
-      confirm: settled.resolve,
-      reject: settled.reject,
-    };
-    rpc.then(
-      result => {
-        if (attempt.handedOff) return;
-        attempt.ended = true;
-        if (steering === attempt) steering = undefined;
-        settled.resolve(result);
-      },
-      error => {
-        if (attempt.handedOff) return;
-        attempt.ended = true;
-        if (steering === attempt) steering = undefined;
-        settled.reject(error);
-      },
-    );
-    steering = attempt;
-    const abortWait = () => endSteering(attempt);
-    wait?.addEventListener('abort', abortWait, { once: true });
-    // Either the input echo, a turn-ownership handoff, or the RPC reply settles the same request.
-    try {
-      const result = await settled.promise;
-      if (result?.stopReason === 'cancelled') throw Object.assign(new Error('AGY cancelled the follow-up'), { status: 409 });
-    } finally {
-      wait?.removeEventListener('abort', abortWait);
-      clearTimeout(attempt.timer);
-      if (!attempt.handedOff) {
-        attempt.ended = true;
-        pending.delete(attempt.id);
-      }
-      if (steering === attempt) steering = undefined;
-    }
+  function emitSegmentUsage(raw: AcpTurnReply['usage']) {
+    const normalized = normalizeAcpTurnUsage(raw);
+    if (normalized) emit('usage', normalized.counts);
   }
 
   function endSteering(attempt: Steering) {
     if (attempt.handedOff || attempt.confirmed || attempt.ended) return;
     attempt.ended = true;
     if (steering === attempt) steering = undefined;
-    pending.delete(attempt.id);
+    deletePendingRef?.(attempt.id);
     attempt.reject(Object.assign(new Error('AGY did not confirm the follow-up. Check the conversation before retrying.'),
       { status: 409, code: 'steering_unconfirmed' }));
   }
@@ -417,41 +193,130 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
     if (steering) steering.timer = setTimeout(endSteering, 1500, steering).unref();
   }
 
-  async function prompt(text: string, attachments: readonly EngineMedia[] = []) {
-    requireOpen();
-    if (turn || steering) throw new Error('An AGY turn is already running');
-    const content = promptContent(text, attachments);
-    turn = { sent: false, cancelled: false, echo: trackPromptEcho(content), agentCalls: new Set() };
-    try {
-      await options.wait();
-      if (turn.cancelled) return { stopReason: 'cancelled' };
-      requireOpen();
-      let dshModel;
-      if (agyDsh) {
-        dshModel = await options.selectDshGeminiModel();
-        if (turn.cancelled) return { stopReason: 'cancelled' };
+  const emitAgy: EngineEmit<keyof EngineEvents> = (type, data) => {
+    if (type === 'update') emit('update', data as Events['update']);
+    else if (type === 'permission') emit('permission', data as Events['permission']);
+    else if (type === 'elicitation') emit('elicitation', data as Events['elicitation']);
+    else if (type === 'usage') emit('usage', data as Events['usage']);
+    else if (type === 'turn_usage') emit('turn_usage', data as Events['turn_usage']);
+    else if (type === 'history') emit('history', data as Events['history']);
+    else if (type === 'agentIndexChanged') emit('agentIndexChanged', data as Events['agentIndexChanged']);
+  };
+
+  const session = await startAcpSession({
+    label: 'AGY',
+    processLabel: 'Antigravity',
+    command: 'agy',
+    args,
+    cwd: directory,
+    env: spawnEnv,
+    resumeId,
+    forkFrom,
+    replayHistory,
+    mcpServers,
+    resumeMethod: 'resume',
+    closeAlways: true,
+    redactTokens: [chatTool?.token],
+    signal,
+    onSpawn,
+    transformUserText: unwrapAgyUserText,
+    createToolNormalizer: () => {
+      const toolUpdate = newAgyToolUpdates(() => emit('agentIndexChanged', {}));
+      return (rawUpdate, state) => toolUpdate(
+        rawUpdate as Parameters<typeof toolUpdate>[0],
+        state.replaying ? undefined : agentCalls,
+        state.onPlan as ((entries: AgyPlanEntry[]) => void) | undefined,
+      );
+    },
+    autoApprovePermission: params => options.fullAccess
+      ? params.options?.find(option => option.kind === 'allow_once')?.optionId
+      : undefined,
+    emit: emitAgy,
+    hooks: {
+      onInitialize(initialized) {
+        if (agyDsh && !initialized.authMethods?.some(method => method.id === 'gemini-api-key')) {
+          throw Object.assign(new Error('This Antigravity CLI version does not support the Gemini Developer API'), { status: 409 });
+        }
+        const meta = initialized.agentCapabilities?._meta?.antigravity;
+        supportsTurnUsage = Boolean(meta && typeof meta === 'object' && (meta as Record<string, unknown>).turnUsage === true);
+      },
+      async onSessionReady(session, ctx) {
+        sessionId = ctx.sessionId;
+        requestRef = ctx.request;
+        isTurnSentRef = ctx.isTurnActive;
+        if (Array.isArray(session?.configOptions)) options.replace(session.configOptions as RawAgyOption[]);
+        ctx.replayForkUpdates();
+        if (agyDsh) {
+          await options.selectDshGeminiModel();
+        } else {
+          await options.selectAvailable('model', resumeId || forkFrom ? undefined : 'gemini-3.8-flash');
+          await options.selectAvailable('thought_level', resumeId || forkFrom ? undefined : 'low');
+        }
+      },
+      onUpdate({ update }, { turnActive }) {
+        if (update.sessionUpdate === 'config_option_update') {
+          if (!Array.isArray(update.configOptions)) return { handled: true };
+          options.replace(update.configOptions as RawAgyOption[]);
+          return { update: { ...update, configOptions: options.visibleOptions() } };
+        }
+        if (turnActive) {
+          if (update.sessionUpdate === 'user_message_chunk') {
+            // ACP user input updates omit the prompt request ID.
+            if (turnEcho && matchesPromptEcho(turnEcho, update.content)) {
+              turnEcho = undefined;
+            } else if (!supportsTurnUsage && steering && !steering.confirmed && !steering.ended && matchesPromptEcho(steering.echo, update.content)) {
+              const current = steering;
+              if (!hasPendingRef?.(current.id)) return { handled: true };
+              current.confirmed = true;
+              deletePendingRef?.(current.id);
+              try {
+                current.accepted?.();
+                current.confirm(undefined);
+              } catch (error) {
+                current.reject(error);
+              }
+            }
+          } else if (['agent_message_chunk', 'agent_thought_chunk', 'tool_call'].includes(String(update.sessionUpdate))) {
+            turnEcho = undefined;
+          }
+          if (update.sessionUpdate === 'usage_update') {
+            const meta = (update as { _meta?: { antigravity?: { turnUsage?: AcpTurnReply['usage'] } } })._meta;
+            if (meta?.antigravity?.turnUsage) emitSegmentUsage(meta.antigravity.turnUsage);
+          }
+        }
+        return undefined;
+      },
+      getOptions: () => options.visibleOptions(),
+      configure: options.configure,
+      getCapabilities: base => visibleCapabilities(base, agyDsh),
+      isBusy: () => Boolean(steering),
+      async beforePrompt(content, { isCancelled, requireOpen }) {
+        turnEcho = trackPromptEcho(content);
+        agentCalls = new Set();
+        await options.wait();
+        if (isCancelled()) return;
         requireOpen();
-      }
-      if (!options.currentModelAvailable(dshModel)) {
-        throw Object.assign(new Error('Select an AGY model available to this account before sending a message'), { status: 409 });
-      }
-      const emitSegmentUsage = (raw: TurnReply['usage']) => emitTurnUsage(raw);
-      turn.sent = true;
-      let activeRpc = request('session/prompt', { sessionId, prompt: content }, 0);
-      let result: TurnReply;
-      for (;;) {
-        result = await activeRpc;
+        let dshModel;
+        if (agyDsh) {
+          dshModel = await options.selectDshGeminiModel();
+          if (isCancelled()) return;
+          requireOpen();
+        }
+        if (!options.currentModelAvailable(dshModel)) {
+          throw Object.assign(new Error('Select an AGY model available to this account before sending a message'), { status: 409 });
+        }
+      },
+      onPromptResult(result, { isCancelled }) {
         // AGY 1.6+ hands off turn ownership on follow-up session/prompt: the previous
         // prompt RPC resolves immediately with stopReason: "end_turn" (with or without
         // accumulated usage), while the follow-up RPC owns the remaining cascade.
-        const next = activeSteering();
-        if (supportsTurnUsage && next && !next.ended && pending.has(next.id) && !turn.cancelled && result?.stopReason === 'end_turn') {
+        const next = steering;
+        if (supportsTurnUsage && next && !next.ended && hasPendingRef?.(next.id) && !isCancelled() && result?.stopReason === 'end_turn') {
           if (result.usage) emitSegmentUsage(result.usage);
           steering = undefined;
           next.handedOff = true;
           clearTimeout(next.timer);
-          turn.echo = next.echo;
-          activeRpc = next.rpc;
+          turnEcho = next.echo;
           if (!next.confirmed) {
             next.confirmed = true;
             try {
@@ -461,191 +326,99 @@ export async function startAgy({ cwd, env, resumeId, forkFrom, replayHistory, ap
               next.reject(error);
             }
           }
-          continue;
+          return { handoffRpc: next.rpc };
         }
-        break;
-      }
-      const footerUsage = emitSegmentUsage(result?.usage);
-      if (result?.stopReason === 'end_turn' && !turn.cancelled && footerUsage) emit('turn_usage', footerUsage);
-      return result;
-    } finally {
-      clearTimeout(turn.timer);
-      turn = undefined;
-      finishSteeringAfterGrace();
-      cancelPermissions();
-      cancelElicitations();
-    }
-  }
-
-  function approve(id: string, optionId: string) {
-    requireOpen();
-    const permission = permissions.get(id);
-    if (!permission) throw new Error('AGY permission request has expired');
-    if (!permission.options.some(option => option.optionId === optionId)) {
-      throw new Error('Unknown AGY permission option');
-    }
-    permissions.delete(id);
-    send({ id: permission.id, result: { outcome: { outcome: 'selected', optionId } } });
-  }
-
-  function cancelPermissions() {
-    for (const { id } of permissions.values()) send({ id, result: cancelledPermission });
-    permissions.clear();
-  }
-
-  function elicit(id: string, response: { action?: string; content?: unknown } = {}) {
-    requireOpen();
-    const entry = elicitations.get(id);
-    if (!entry) throw new Error('AGY elicitation request has expired');
-    const action = response?.action;
-    if (action !== 'accept' && action !== 'decline' && action !== 'cancel') {
-      throw new Error('Unknown AGY elicitation action');
-    }
-    elicitations.delete(id);
-    if (action === 'accept') {
-      const content = response?.content && typeof response.content === 'object' && !Array.isArray(response.content)
-        ? response.content : {};
-      send({ id: entry.id, result: { action: 'accept', content } });
-    } else {
-      send({ id: entry.id, result: { action } });
-    }
-  }
-
-  function cancelElicitations() {
-    for (const { id } of elicitations.values()) send({ id, result: { action: 'cancel' } });
-    elicitations.clear();
-  }
-
-  function cancel() {
-    if (steering) endSteering(steering);
-    if (!turn || turn.cancelled || transportError) return;
-    turn.cancelled = true;
-    if (!turn.sent) return;
-    send({ method: 'session/cancel', params: { sessionId } });
-    cancelPermissions();
-    cancelElicitations();
-    turn.timer = setTimeout(() => {
-      failTransport(new Error('AGY ACP did not finish the cancelled turn'));
-    }, 15_000).unref();
-  }
-
-  function failTransport(error: unknown) {
-    if (transportError) return;
-    transportError = error;
-    for (const entry of pending.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(error);
-    }
-    pending.clear();
-    permissions.clear();
-    elicitations.clear();
-    void close().catch(() => {});
-  }
-
-  function abort() {
-    if (!sessionId) failTransport(signal?.reason);
-    else void close().catch(() => {});
-  }
-
-  function waitForExit(timeout: number) {
-    let timer: NodeJS.Timeout | undefined;
-    const elapsed = new Promise(done => { timer = setTimeout(() => done(false), timeout).unref(); });
-    return Promise.race([exited, elapsed]).finally(() => clearTimeout(timer));
-  }
-
-  function close() {
-    closing ??= Promise.resolve().then(async () => {
-      signal?.removeEventListener('abort', abort);
-      try {
-        cancel();
-        if (sessionId && !transportError) {
-          await request('session/close', { sessionId }, 2_000);
+        return undefined;
+      },
+      onTurnEnd() {
+        turnEcho = undefined;
+        agentCalls.clear();
+        finishSteeringAfterGrace();
+      },
+      onCancel() {
+        if (steering) endSteering(steering);
+      },
+      onForkError(error) {
+        if (error && typeof error === 'object') {
+          if (('rpcCode' in error && error.rpcCode === -32601) || ('status' in error && error.status === 409)) {
+            return forkUnavailable();
+          }
         }
-      } catch {
-        // Closing the stdio transport also releases the ACP session.
-      } finally {
-        child.stdin.end();
-      }
-      if (await waitForExit(1_000)) return;
-      child.kill('SIGTERM');
-      if (await waitForExit(1_000)) return;
-      child.kill('SIGKILL');
-      if (!await waitForExit(1_000)) throw new Error('AGY ACP did not exit');
-    });
-    return closing;
-  }
-
-  try {
-    const initialized = await request('initialize', {
-      protocolVersion: 1,
-      clientCapabilities: { elicitation: { form: {} } },
-      clientInfo: { name: 'dsh-direct-chat', version: pluginVersion },
-    });
-    if (initialized?.protocolVersion !== 1) throw new Error('Unsupported AGY ACP protocol version');
-    if (agyDsh && !initialized.authMethods?.some(method => method.id === 'gemini-api-key')) {
-      throw Object.assign(new Error('This Antigravity CLI version does not support the Gemini Developer API'), { status: 409 });
-    }
-    const agent = initialized.agentCapabilities;
-    supportsTurnUsage = agent?._meta?.antigravity?.turnUsage === true;
-    const promptCapabilities = agent?.promptCapabilities;
-    const supportsFork = Boolean(agent?.sessionCapabilities?.fork || agent?.session_capabilities?.fork);
-    capabilities = { image: promptCapabilities?.image === true, audio: promptCapabilities?.audio === true,
-      ...(supportsFork ? { fork: true } : {}) };
-    // An external AGY resume replays this command without the desktop host's environment.
-    const mcpServers = useTool
-      ? [...existing, { name: chatToolServerName, command:process.execPath,
-        args:[fileURLToPath(new URL('../../server/chat-tool-stdio.mjs',import.meta.url))],
-        env:process.versions.electron ? [{ name:'ELECTRON_RUN_AS_NODE', value:'1' }] : [] }]
-      : existing;
-    const params = { cwd: directory, mcpServers };
-    let session: SessionReply | undefined;
-    let replayed: ReturnType<ReturnType<typeof createAgyReplay>['finish']> | undefined;
-    if (forkFrom) {
-      if (!supportsFork) throw forkUnavailable();
-      try {
-        session = await request('session/fork', { ...params, sessionId: forkFrom }, 90_000);
-      } catch (error) {
-        if (error && typeof error === 'object' && 'rpcCode' in error && error.rpcCode === -32601) throw forkUnavailable();
-        throw error;
-      }
-      if (session?.sessionId === forkFrom) throw new Error('Antigravity did not return an independent session');
-    } else if (resumeId) {
-      if (replayHistory && (agent?.loadSession === true || agent?.sessionCapabilities?.load != null)) {
-        history = createAgyReplay();
-        try {
-          session = await request('session/load', { ...params, sessionId: resumeId }, 90_000);
-          replayed = history.finish();
-        } catch {
-          signal?.throwIfAborted();
-          requireOpen();
-        } finally {
-          history = undefined;
+        return error;
+      },
+      onStartupError: startupFailure,
+      buildSession(ctx) {
+        requireOpenRef = ctx.requireOpen;
+        isTurnSentRef = ctx.isTurnSent;
+        hasPendingRef = ctx.hasPending;
+        deletePendingRef = ctx.deletePending;
+        async function steer(text: string, attachments: readonly EngineMedia[] = [], accepted?: () => void, wait?: AbortSignal) {
+          ctx.requireOpen();
+          wait?.throwIfAborted();
+          if (!ctx.isTurnSent() || ctx.isTurnCancelled()) {
+            throw Object.assign(new Error('The AGY turn is no longer accepting messages'), { status: 409 });
+          }
+          if (steering) throw Object.assign(new Error('AGY steering is in progress'), { status: 409 });
+          const prompt = ctx.promptContent(text, attachments);
+          const id = ctx.nextRequestId();
+          const settled = Promise.withResolvers<AcpTurnReply | undefined>();
+          const rpc = ctx.request('session/prompt', { sessionId: ctx.sessionId, prompt }, 0, id);
+          const attempt: Steering = {
+            id,
+            echo: trackPromptEcho(prompt),
+            accepted,
+            rpc,
+            confirm: settled.resolve,
+            reject: settled.reject,
+          };
+          rpc.then(
+            result => {
+              if (attempt.handedOff) return;
+              attempt.ended = true;
+              if (steering === attempt) steering = undefined;
+              settled.resolve(result);
+            },
+            error => {
+              if (attempt.handedOff) return;
+              attempt.ended = true;
+              if (steering === attempt) steering = undefined;
+              settled.reject(error);
+            },
+          );
+          steering = attempt;
+          const abortWait = () => endSteering(attempt);
+          wait?.addEventListener('abort', abortWait, { once: true });
+          // Either the input echo, a turn-ownership handoff, or the RPC reply settles the same request.
+          try {
+            const result = await settled.promise;
+            if (result?.stopReason === 'cancelled') throw Object.assign(new Error('AGY cancelled the follow-up'), { status: 409 });
+          } finally {
+            wait?.removeEventListener('abort', abortWait);
+            clearTimeout(attempt.timer);
+            if (!attempt.handedOff) {
+              attempt.ended = true;
+              ctx.deletePending(attempt.id);
+            }
+            if (steering === attempt) steering = undefined;
+          }
         }
-      }
-      if (!replayed) session = await request('session/resume', { ...params, sessionId: resumeId });
-    } else {
-      session = await request('session/new', params);
-    }
-    sessionId = session?.sessionId ?? resumeId;
-    if (typeof sessionId !== 'string' || !sessionId) throw new Error('AGY ACP did not return a session ID');
-    if (resumeId && sessionId !== resumeId) throw new Error('AGY did not reopen the requested conversation');
-    if (Array.isArray(session?.configOptions)) options.replace(session.configOptions);
-    for (const update of forkUpdates) receive(update);
-    forkUpdates.length = 0;
-    if (agyDsh) {
-      await options.selectDshGeminiModel();
-    } else {
-      await options.selectAvailable('model', resumeId || forkFrom ? undefined : 'gemini-3.8-flash');
-      await options.selectAvailable('thought_level', resumeId || forkFrom ? undefined : 'low');
-    }
-    signal?.throwIfAborted();
-    requireOpen();
-    if (replayed) emit('history', { messages: replayed });
-    return { id: sessionId, get options() { return options.visibleOptions(); }, get capabilities() { return visibleCapabilities(capabilities, agyDsh); },
-      prompt, steer, steeringConfirmation: 'deferred' as const,
-      configure: options.configure, approve, elicit, cancel, close, disconnected: exited };
-  } catch (error) {
-    await close().catch(() => {});
-    throw startupFailure(error);
-  }
+        steerRef = steer;
+        return { steer, steeringConfirmation: 'deferred' as const };
+      },
+    },
+  });
+  return {
+    id: session.id,
+    get options() { return options.visibleOptions(); },
+    get capabilities() { return session.capabilities; },
+    prompt: session.prompt,
+    steer: steerRef!,
+    steeringConfirmation: 'deferred' as const,
+    configure: options.configure,
+    approve: session.approve,
+    elicit: session.elicit,
+    cancel: session.cancel,
+    close: session.close,
+    disconnected: session.disconnected,
+  };
 }

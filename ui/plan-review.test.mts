@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { claudeExitPlanRequest, codexPlanConfirmationRequest } from '../server/elicitation.mjs'
-import { elicitationPlanReview, planReviewContent, planReviewQuestion } from './plan-review.mts'
+import { elicitationPlanReview, extractSubmittedPlans, planModeInfo, planReviewContent, planReviewQuestion } from './plan-review.mts'
 
 test('a malformed plan decision stays in the generic question flow', () => {
   const request = codexPlanConfirmationRequest('Plan')
@@ -60,4 +60,53 @@ test('plan approval and revision keep their meanings when the schema order chang
   assert.ok(plan)
   assert.equal(plan.approve.value, 'implement')
   assert.equal(plan.revise.value, 'stay')
+})
+
+test('extractSubmittedPlans collects settled plan-review questions and tool planText with deduplication', () => {
+  const claude = claudeExitPlanRequest('# Rollout Plan\n\n1. Ship.')
+  const codex = { ...codexPlanConfirmationRequest(''), planText: '# Codex Plan\n\n- Check tests.' }
+  const agyTool = { toolCallId: 'call-1', title: 'exit_plan_mode: AGY Plan', planText: '# AGY Plan\n\n- Align UI.' }
+  const duplicate = { toolCallId: 'call-2', title: 'exit_plan_mode: AGY Plan', planText: '# AGY Plan\n\n- Align UI.' }
+  const message = {
+    steps: [
+      { kind: 'question', question: { id: 'q-claude', ...claude } },
+      { kind: 'question', question: { id: 'q-codex', ...codex } },
+      { kind: 'tool', tool: agyTool },
+      { kind: 'tool', tool: duplicate },
+    ],
+  }
+  assert.deepEqual(extractSubmittedPlans(message, 2).map(p => [p.key, p.title]), [
+    ['question:q-claude', 'Rollout Plan'],
+    ['question:q-codex', 'Codex Plan'],
+    ['tool:call-1', 'AGY Plan'],
+  ])
+  // Active elicitations stay in the takeover card, not duplicated as turn-end cards.
+  assert.deepEqual(extractSubmittedPlans(message, 2, new Set(['q-codex'])).map(p => p.key), [
+    'question:q-claude',
+    'tool:call-1',
+  ])
+  // Skipping tool plans avoids duplicating AGY implementation_plan.md artifact cards on the same message.
+  assert.deepEqual(extractSubmittedPlans(message, 2, undefined, { skipToolPlans: true }).map(p => p.key), [
+    'question:q-claude',
+    'question:q-codex',
+  ])
+})
+
+test('planModeInfo detects support, active state, and preferred exit mode across engines', () => {
+  assert.deepEqual(planModeInfo({
+    id: 'mode', currentValue: 'plan',
+    options: [{ value: 'manual' }, { value: 'auto' }, { value: 'plan' }],
+  }), { supported: true, active: true, fallbackValue: 'auto' })
+  assert.deepEqual(planModeInfo({
+    id: 'mode', currentValue: 'plan',
+    options: [{ value: 'build' }, { value: 'plan' }],
+  }), { supported: true, active: true, fallbackValue: 'build' })
+  assert.deepEqual(planModeInfo({
+    id: 'mode', currentValue: 'default',
+    options: [{ value: 'default' }, { value: 'plan' }],
+  }), { supported: true, active: false, fallbackValue: 'default' })
+  assert.deepEqual(planModeInfo({
+    id: 'mode', currentValue: 'full-access',
+    options: [{ value: 'on-request' }, { value: 'full-access' }],
+  }), { supported: false, active: false, fallbackValue: 'on-request' })
 })

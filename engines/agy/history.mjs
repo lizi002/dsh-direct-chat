@@ -9,7 +9,7 @@ import { messageClock, nativeUuid, openNativeDatabase } from "../../server/nativ
 import { unwrapAgyUserText } from "./user-text.mjs";
 import { jsonLines } from "../../server/json-lines.mjs";
 import { metricCount, recentTranscript, recentTranscriptLines, summedUsage, totalInput, turnMetrics } from "../../server/persisted-metrics.mjs";
-import { agyCommandExecution, agySearchPreview, agyToolActivity, agyToolTitle, agyTranscriptCommandResult } from "../../server/agy-tool-activity.mjs";
+import { agyCommandExecution, agySearchPreview, agyToolActivity, agyToolTitle, agyTranscriptCommandResult, extractAgyPlanEntries, extractAgyPlanMarkdown } from "../../server/agy-tool-activity.mjs";
 import { completeExecution } from "../../server/command-execution.mjs";
 import { agyAnnotations } from "./archive.mjs";
 import { combinedTurnUsage, turnUsage } from "../common/turn-usage.mjs";
@@ -177,6 +177,8 @@ async function transcriptFileMessages(logFile) {
     const rows = [];
     const userSteps = /* @__PURE__ */ new Map();
     let pendingThought = "";
+    let pendingPlan = [];
+    let pendingPlanStep;
     let pendingTools = [];
     let pendingSteps = [];
     let nextToolId = 0;
@@ -203,7 +205,7 @@ async function transcriptFileMessages(logFile) {
       }
     };
     const flushTo = (target) => {
-      if (!pendingThought && !pendingTools.length && !pendingSteps.length) return;
+      if (!pendingThought && !pendingPlan.length && !pendingTools.length && !pendingSteps.length) return;
       if (!target) {
         target = { role: "assistant", text: "" };
         rows.push(target);
@@ -213,6 +215,11 @@ async function transcriptFileMessages(logFile) {
 
 ${pendingThought}` : pendingThought;
         pendingThought = "";
+      }
+      if (pendingPlan.length) {
+        target.plan = pendingPlan;
+        pendingPlan = [];
+        pendingPlanStep = void 0;
       }
       if (pendingTools.length) {
         target.tools = [...target.tools || [], ...pendingTools];
@@ -282,17 +289,29 @@ ${thinking}`;
             const name = tc?.name;
             const title = agyToolTitle(name, args, args?.toolSummary || name || "Tool") ?? args?.toolSummary ?? name ?? "Tool";
             const execution = agyCommandExecution(name, args);
+            const planText = extractAgyPlanMarkdown(name, args);
             const tool = {
               toolCallId: tc?.id || `tool-${nextToolId++}`,
               title,
               status: "completed",
               ...agyToolActivity(name, args),
-              ...execution ? { execution } : {}
+              ...execution ? { execution } : {},
+              ...planText ? { planText } : {}
             };
             toolBatch.tools.push(tool);
             toolBatch.meta.push({ name, args });
             pendingTools.push(tool);
             pendingSteps.push({ kind: "tool", tool });
+            const planEntries = extractAgyPlanEntries(name, args);
+            if (planEntries) {
+              pendingPlan = planEntries;
+              if (!pendingPlanStep) {
+                pendingPlanStep = { kind: "plan", entries: planEntries };
+                pendingSteps.push(pendingPlanStep);
+              } else {
+                pendingPlanStep.entries = planEntries;
+              }
+            }
           }
         }
       }

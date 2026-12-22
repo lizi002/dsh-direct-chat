@@ -3,8 +3,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { createAcpEngine } from 'dsh-direct-chat/acp'
-import { createAcpToolNormalizer, normalizeAcpTurnUsage } from '../engines/acp/client.mjs'
+import { createAcpEngine, startAcpSession } from 'dsh-direct-chat/acp'
+import { createAcpToolNormalizer, createReplayAccumulator, extractAcpPlanEntries, normalizeAcpTurnUsage } from '../engines/acp/client.mjs'
 import { createEngineRegistry } from 'dsh-direct-chat/registry'
 import type { EngineEvents } from 'dsh-direct-chat/engine-types'
 
@@ -966,4 +966,219 @@ rl.on('line', line => {
     await prepared.cleanup?.()
   }
   assert.equal(existsSync(mountedRoot), false)
+})
+
+test('ACP normalizer enriches bare tool titles and extracts plan entries from todo/step tools', async () => {
+  const normalize = createAcpToolNormalizer()
+  const skill = normalize({
+    sessionUpdate: 'tool_call',
+    toolCallId: 's-1',
+    title: 'Run Skill',
+    kind: 'other',
+    rawInput: { skill: 'code-review', args: '--base main' },
+  })
+  assert.equal(skill.title, 'Skill: code-review --base main')
+
+  const todos = [{ content: 'Audit', status: 'completed' }, { content: 'Fix', status: 'in_progress' }]
+  assert.deepEqual(extractAcpPlanEntries('todowrite', { todos }), [
+    { content: 'Audit', status: 'completed', priority: 'medium' },
+    { content: 'Fix', status: 'in_progress', priority: 'medium' },
+  ])
+  const replay = createReplayAccumulator()
+  replay.receive({ sessionUpdate: 'tool_call', toolCallId: 't-1', title: 'todowrite', kind: 'other', rawInput: { todos } })
+  replay.receive({ sessionUpdate: 'tool_call_update', toolCallId: 't-1', status: 'completed', rawInput: { todos } })
+  replay.receive({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Updated.' } })
+  const rows = replay.finish()
+  assert.equal(rows.length, 1)
+  assert.deepEqual(rows[0].plan, [
+    { content: 'Audit', status: 'completed', priority: 'medium' },
+    { content: 'Fix', status: 'in_progress', priority: 'medium' },
+  ])
+  assert.equal(rows[0].steps?.filter(step => step.kind === 'plan').length, 1)
+})
+
+test('createAcpEngine forwards transformToolUpdate, transformUserText, autoApprovePermission, and transformStartupError', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-acp-hooks-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const script = join(dir, 'hooks-acp.mjs')
+  await writeFile(script, `
+import readline from 'node:readline'
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+const pending = new Map()
+let seq = 50
+const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n')
+if (process.env.TEST_FAIL_START === '1') process.exit(2)
+rl.on('line', line => {
+  if (!line.trim()) return
+  const { id, method, params, result } = JSON.parse(line)
+  if (!method && id != null && pending.has(id)) {
+    const resolve = pending.get(id)
+    pending.delete(id)
+    resolve(result)
+    return
+  }
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+    return
+  }
+  if (method === 'session/load') {
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '<WRAP>hi</WRAP>' } } } })
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello' } } } })
+    send({ id, result: { sessionId: params.sessionId, configOptions: [] } })
+    return
+  }
+  if (method === 'session/new') {
+    send({ id, result: { sessionId: 'hook-session', configOptions: [] } })
+    return
+  }
+  if (method === 'session/prompt') {
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'CustomTool', kind: 'other', rawInput: {} } } })
+    const permId = ++seq
+    pending.set(permId, outcome => {
+      send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'perm:' + outcome?.outcome?.optionId } } } })
+      send({ id, result: { stopReason: 'end_turn' } })
+    })
+    send({ id: permId, method: 'session/request_permission', params: { sessionId: params.sessionId, toolCall: { toolCallId: 'p1', title: 'Run', kind: 'execute' }, options: [{ optionId: 'allow-id', name: 'Allow', kind: 'allow_once' }] } })
+    return
+  }
+  if (method === 'session/close') {
+    send({ id, result: {} })
+    process.exit(0)
+  }
+})
+`)
+  const failing = createAcpEngine({
+    id: 'hooks-fail',
+    label: 'Hooks Fail',
+    command: process.execPath,
+    args: [script],
+    env: { TEST_FAIL_START: '1' },
+    acpHistory: false,
+    transformStartupError: cause => Object.assign(new Error('mapped startup failure', { cause }), { code: 'custom_startup_error' }),
+  })
+  await assert.rejects(
+    async () => failing.start({ cwd: dir, engine: 'hooks-fail', replayHistory: false, signal: t.signal, emit() {} }),
+    { code: 'custom_startup_error', message: 'mapped startup failure' },
+  )
+
+  const engine = createAcpEngine({
+    id: 'hooks-acp',
+    label: 'Hooks ACP',
+    command: process.execPath,
+    args: [script],
+    acpHistory: false,
+    transformToolUpdate: (_raw, normalized) => normalized.title === 'CustomTool' ? { ...normalized, title: 'CustomTool: tagged' } : normalized,
+    transformUserText: text => text.replace(/^<WRAP>([\s\S]*)<\/WRAP>$/, '$1'),
+    autoApprovePermission: params => params.options?.find(o => o.kind === 'allow_once')?.optionId,
+  })
+  const events: Array<[string, unknown]> = []
+  const session = await engine.start({
+    cwd: dir,
+    engine: 'hooks-acp',
+    resumeId: 's-1',
+    replayHistory: true,
+    signal: t.signal,
+    emit(event, payload) { events.push([event, payload]) },
+  })
+  try {
+    const historyEvent = events.find(([type]) => type === 'history') as [string, { messages: Array<{ role: string; text: string }> }] | undefined
+    assert.deepEqual(historyEvent?.[1].messages, [
+      { role: 'user', text: 'hi' },
+      { role: 'assistant', text: 'hello' },
+    ])
+    await session.prompt('go', [])
+    assert.equal(events.some(([type]) => type === 'permission'), false)
+    assert.ok(events.some(([type, data]) => type === 'update' && (data as { update: { title?: string } }).update.title === 'CustomTool: tagged'))
+    assert.ok(events.some(([type, data]) => type === 'update' && (data as { update: { content?: { text?: string } } }).update.content?.text === 'perm:allow-id'))
+  } finally {
+    await session.close()
+  }
+})
+
+test('startAcpSession buffers fork updates, rejects non-independent forks, forwards plan-review elicitations, and resolves disconnected', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-acp-ext-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const script = join(dir, 'ext-acp.mjs')
+  await writeFile(script, `
+import readline from 'node:readline'
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+const pending = new Map()
+let seq = 80
+const send = msg => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\\n')
+rl.on('line', line => {
+  if (!line.trim()) return
+  const { id, method, params, result } = JSON.parse(line)
+  if (!method && id != null && pending.has(id)) {
+    const resolve = pending.get(id)
+    pending.delete(id)
+    resolve(result)
+    return
+  }
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { fork: true, close: true } } } })
+    return
+  }
+  if (method === 'session/fork') {
+    if (process.env.TEST_SAME_FORK === '1') {
+      send({ id, result: { sessionId: params.sessionId } })
+      return
+    }
+    send({ method: 'session/update', params: { sessionId: 'forked-1', update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'plan' }] } } })
+    send({ id, result: { sessionId: 'forked-1', configOptions: [] } })
+    return
+  }
+  if (method === 'session/prompt') {
+    const elicitId = ++seq
+    pending.set(elicitId, reply => {
+      send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'elicit:' + reply?.action } } } })
+      send({ id, result: { stopReason: 'end_turn' } })
+    })
+    send({
+      id: elicitId,
+      method: 'elicitation/create',
+      params: {
+        sessionId: params.sessionId,
+        elicitationId: 'plan-1',
+        mode: 'form',
+        message: 'Review plan',
+        _meta: { kind: 'plan-review', planText: '# Fork Plan' },
+        requestedSchema: {
+          type: 'object',
+          properties: { decision: { type: 'string', oneOf: [{ const: 'approve', title: 'Approve' }, { const: 'revise', title: 'Revise' }] } },
+        },
+      },
+    })
+    return
+  }
+  if (method === 'session/close') {
+    send({ id, result: {} })
+    process.exit(0)
+  }
+})
+`)
+  await assert.rejects(
+    startAcpSession({
+      label: 'Ext', command: process.execPath, args: [script], cwd: dir, forkFrom: 'orig-1',
+      env: { TEST_SAME_FORK: '1' }, signal: t.signal, emit() {},
+    }),
+    /independent session/,
+  )
+  const events: Array<[string, unknown]> = []
+  const session = await startAcpSession({
+    label: 'Ext', command: process.execPath, args: [script], cwd: dir, forkFrom: 'orig-1',
+    signal: t.signal, emit(event, payload) { events.push([event, payload]) },
+  })
+  assert.ok(events.some(([type, data]) => type === 'update' && (data as { sessionId?: string; update: { sessionUpdate: string } }).sessionId === 'forked-1' && (data as { update: { sessionUpdate: string } }).update.sessionUpdate === 'available_commands_update'))
+  const turn = session.prompt('review', [])
+  let elicitPayload: EngineEvents['elicitation'] | undefined
+  for (let i = 0; i < 40 && !elicitPayload; i++) {
+    elicitPayload = events.find(([type]) => type === 'elicitation')?.[1] as EngineEvents['elicitation'] | undefined
+    if (!elicitPayload) await new Promise(r => setTimeout(r, 10))
+  }
+  assert.equal(elicitPayload?.kind, 'plan-review')
+  assert.equal(elicitPayload?.planText, '# Fork Plan')
+  session.elicit?.(elicitPayload!.id, { action: 'accept', content: { decision: 'approve' } })
+  await turn
+  await session.close()
+  assert.equal(await session.disconnected, true)
 })

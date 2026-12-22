@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { EngineEvents, EngineUpdate } from '../engines/types.mjs'
 import { streamText } from '../shared/stream-text.mjs'
 import { commandExecution, completeExecution } from './command-execution.mjs'
+import { textPrefix } from './preview-text.mjs'
 import { historyQuestion } from './question-history.mjs'
 import type { attachmentFilename } from './session-attachments.mjs'
 import { toolDiffs, toolErrorText, toolLocations, toolRead, toolSearch } from './tool-preview.mjs'
@@ -25,9 +26,10 @@ export type TranscriptTool = ToolFields & {
   read?: ReturnType<typeof toolRead>
   search?: ReturnType<typeof toolSearch>
   error?: ReturnType<typeof toolErrorText>
+  planText?: string
 }
 
-type ToolInput = ToolFields & Partial<Record<'locations' | 'execution' | 'diffs' | 'read' | 'search' | 'error', unknown>>
+type ToolInput = ToolFields & Partial<Record<'locations' | 'execution' | 'diffs' | 'read' | 'search' | 'error' | 'planText', unknown>>
 type ActivityStep =
   | { kind: 'thought'; text: string }
   | { kind: 'tool'; tool: TranscriptTool }
@@ -113,6 +115,9 @@ export function compactTool(tool: ToolInput | null | undefined): TranscriptTool 
   const read = toolRead(tool.read)
   const search = toolSearch(tool.search)
   const error = toolErrorText(tool.error)
+  const planText = typeof tool.planText === 'string' && tool.planText.trim()
+    ? textPrefix(tool.planText, 128 * 1024)
+    : undefined
   return {
     ...(tool.sessionUpdate ? { sessionUpdate: tool.sessionUpdate } : {}),
     toolCallId: tool.toolCallId,
@@ -125,6 +130,7 @@ export function compactTool(tool: ToolInput | null | undefined): TranscriptTool 
     ...(read ? { read } : {}),
     ...(search ? { search } : {}),
     ...(error ? { error } : {}),
+    ...(planText ? { planText } : {}),
   }
 }
 

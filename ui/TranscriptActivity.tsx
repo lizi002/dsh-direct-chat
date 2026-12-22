@@ -99,14 +99,15 @@ export function describeTool(tool: Tool, t: Translate) {
   const kind = webSearch ? 'webSearch' : tool.kind
   const knownKind = kind != null && Object.hasOwn(toolIcons, kind)
   const Icon = knownKind ? toolIcons[kind] : IconSparkleRegular
-  const title = knownKind ? t(`activity.${kind}`) : tool.title || t('permission.tool')
+  const prefixedOther = !knownKind ? /^([A-Za-z_][A-Za-z0-9_./-]*):\s+([\s\S]+)$/.exec(rawTitle) : null
+  const title = knownKind ? t(`activity.${kind}`) : prefixedOther ? prefixedOther[1] : (tool.title || t('permission.tool'))
   const command = execution?.command?.trim() || (tool.kind === 'execute' && rawTitle && !/^(?:execute|bash|sh|shell|run_command|terminal)$/i.test(rawTitle) ? rawTitle : '')
   const shell = /^(?:\/[^\s]+\/)?(bash|sh|zsh|fish)\s+-[a-z]*c\s+/.exec(command)
   const script = shell ? command.slice(shell[0].length).replace(/^(['"])([\s\S]*)\1$/, '$2') : command
   const lines = script.split('\n').map(line => line.trim()).filter(Boolean)
   const preview = lines.find(line => !/^(?:cd\s|[A-Za-z_][A-Za-z0-9_]*=)/.test(line)) || lines[0] || ''
   const detailedCommand = Boolean(command && (shell || lines.length > 1 || command.length > 88))
-  const prefixedDetail = webSearch ? webSearch[1]?.trim() || undefined : knownKind ? /^[A-Za-z_][A-Za-z0-9_-]*:\s+([\s\S]+)$/.exec(rawTitle)?.[1] : undefined
+  const prefixedDetail = webSearch ? webSearch[1]?.trim() || undefined : knownKind ? /^[A-Za-z_][A-Za-z0-9_-]*:\s+([\s\S]+)$/.exec(rawTitle)?.[1] : prefixedOther?.[2]
   const looseDetail = !prefixedDetail && !webSearch && (kind === 'search' || kind === 'fetch') && rawTitle
     ? (/^(?:grep|glob|find|search|web[ _-]?search|search_web|fetch|web[ _-]?fetch|http[ _-]?fetch|read_url_content)$/i.test(rawTitle)
       ? undefined

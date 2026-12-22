@@ -10,12 +10,32 @@ test('recipient aliases work after Chinese prose without claiming email or paths
   assert.deepEqual(atMentionAt('发给@会话 后续',5),{start:2,end:5,query:'会话'})
   assert.equal(atMentionAt('发给@Codex',8)?.query,'Codex')
   assert.equal(atMentionAt('x@session',9),null)
-  assert.deepEqual(['', '会话', 'Session', 'session.md', 'docs/', 'foo'].map(value => recipientQuery(value)),['','','','session.md',undefined,'foo'])
+  assert.deepEqual(['', '会话', '会话:', '会话cloud', '会话:cloud现在', '会话：收费', 'Session', 'session:claude', 'session：claude', 'session.md', 'sessions.sqlite', 'docs/', 'foo'].map(value => recipientQuery(value)),
+    ['', '', '', 'cloud', 'cloud现在', '收费', '', 'claude', 'claude', 'session.md', 'sessions.sqlite', undefined, 'foo'])
   assert.equal(recipientQuery('session', true),undefined)
   const id='native:test[]: 工作'
   const marker=sessionMention(id,'a\n」[other] @会话「test','session')
   assert.deepEqual(mentionedSessions(`send ${marker} and ${marker}`),[id])
   assert.deepEqual(mentionedSessions('read @session.md'),[])
+})
+
+test('inline recipients support @会话 prefix and space-insensitive matching across titles', () => {
+  const rows = [
+    { id: 'source', engine: 'claude', cwd: '/repo', title: 'Source', updatedAt: 1 },
+    { id: 'billing', engine: 'claude', cwd: '/repo', title: 'cloud 现在的收费模块', alternateTitle: '收费模块试用审批流程', updatedAt: 2 },
+  ]
+  const context = {
+    engines: [{ id: 'claude', label: 'Claude Code' }],
+    t: (k: string) => k,
+    sourceCwd: '/repo',
+    workspaceSource: { getSnapshot: () => ({ items: [{ path: '/repo', title: 'Repo' }] }), subscribe: () => () => {}, mentionDetails: () => [] },
+  }
+  for (const raw of ['cloud现在', '会话cloud', '会话:cloud现在', '会话：收费', '收费模块试用审批流程', 'claudecode']) {
+    const query = recipientQuery(raw)
+    assert.notEqual(query, undefined, raw)
+    const [item] = recipientCandidates(rows, 'source', query!, context)
+    assert.equal(item?.value, '@session「Claude Code」[billing]', raw)
+  }
 })
 
 test('side question drafts stay out of saved composer text in both input modes', () => {

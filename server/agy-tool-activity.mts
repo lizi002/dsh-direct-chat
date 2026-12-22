@@ -1,6 +1,70 @@
 import { commandExecution, completeExecution } from './command-execution.mjs'
+import { textPrefix, titlePrefix } from './preview-text.mjs'
 import { activity, toolLocations, toolRead, toolSearch } from './tool-preview.mjs'
 import { resultText } from './tool-result-text.mjs'
+
+export const maxPlanMarkdownLength = 128 * 1024
+export type AgyPlanEntry = { content: string; status: 'pending' | 'in_progress' | 'completed'; priority: 'medium' }
+
+function parseJsonValue(raw: unknown): unknown {
+  if (typeof raw !== 'string') return raw
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  try { return JSON.parse(trimmed) } catch { return undefined }
+}
+
+export function unwrapAgyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  let text = value.trim()
+  if (!text) return undefined
+  if (text.startsWith('"') && text.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(text)
+      if (typeof parsed === 'string') text = parsed.trim()
+    } catch { /* Preserve raw string when it is not valid JSON. */ }
+  }
+  return text || undefined
+}
+
+export function parseAgySteps(raw: unknown): AgyPlanEntry[] | undefined {
+  const parsed = parseJsonValue(raw)
+  if (!Array.isArray(parsed)) return undefined
+  const entries: AgyPlanEntry[] = []
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as Row
+    const content = unwrapAgyString(row.title ?? row.content ?? row.step)
+    if (!content) continue
+    const rawStatus = typeof row.status === 'string' ? row.status.toLowerCase() : ''
+    const status: AgyPlanEntry['status'] = rawStatus === 'done' || rawStatus === 'completed'
+      ? 'completed'
+      : rawStatus === 'in_progress' || rawStatus === 'inprogress'
+        ? 'in_progress'
+        : 'pending'
+    entries.push({ content, status, priority: 'medium' })
+  }
+  return entries.length ? entries : undefined
+}
+
+export function extractAgyPlanEntries(name: string, args?: Row): AgyPlanEntry[] | undefined {
+  if (name !== 'update_steps' && name !== 'update_plan' && name !== 'TodoWrite') return undefined
+  return parseAgySteps(args?.steps ?? args?.todos ?? args?.plan)
+}
+
+export function extractAgyPlanMarkdown(name: string, args?: Row): string | undefined {
+  if (name !== 'exit_plan_mode') return undefined
+  const text = unwrapAgyString(args?.plan)
+  return text ? textPrefix(text, maxPlanMarkdownLength) : undefined
+}
+
+function firstPlainLine(text: string | undefined): string | undefined {
+  if (!text) return undefined
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/^#{1,6}\s+/, '').replace(/^>\s*/, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').trim()
+    if (line && !/^[-*_]{3,}$/.test(line)) return line
+  }
+  return undefined
+}
 
 type Row = Record<string, unknown>
 const toolKinds = new Set(['read', 'write', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other'])
@@ -57,6 +121,7 @@ const agyKinds = new Map(Object.entries({
   grep_search: 'search', find_by_name: 'search', list_dir: 'search', list_directory: 'search', search_web: 'search',
   run_command: 'execute', command_status: 'execute', send_command_input: 'execute',
   read_url_content: 'fetch', browser_subagent: 'fetch',
+  enter_plan_mode: 'switch_mode', exit_plan_mode: 'switch_mode',
 }))
 
 const agySearchTools = new Set(['search_web', 'grep_search', 'find_by_name', 'list_dir', 'list_directory', 'read_url_content'])
@@ -89,6 +154,62 @@ export function agyToolTitle(name: string, args?: Row, fallback?: unknown): stri
     if (existing && /^read_url_content:\s*\S/.test(existing)) return existing
     const url = firstText(args?.Url, args?.url)
     return url ? `read_url_content: ${url}` : existing
+  }
+  const bare = !existing || existing === name || existing === `Run ${name}`
+  if (bare && name) {
+    let detail: string | undefined
+    if (name === 'invoke_subagent') {
+      detail = unwrapAgyString(args?.Role) ?? unwrapAgyString(args?.TypeName)
+    } else if (name === 'manage_task' || name === 'manage_subagents') {
+      detail = [unwrapAgyString(args?.Action), unwrapAgyString(args?.TaskId)].filter(Boolean).join(' ') || undefined
+    } else if (name === 'schedule') {
+      const when = unwrapAgyString(args?.CronExpression) ??
+        (typeof args?.DurationSeconds === 'number' && Number.isFinite(args.DurationSeconds) && args.DurationSeconds > 0
+          ? `${args.DurationSeconds}s`
+          : typeof args?.DurationSeconds === 'string' && args.DurationSeconds.trim()
+            ? `${args.DurationSeconds.trim()}s`
+            : undefined)
+      detail = [when, unwrapAgyString(args?.Prompt)].filter(Boolean).join(' · ') || undefined
+    } else if (name === 'ask_question') {
+      const questions = parseJsonValue(args?.questions)
+      if (Array.isArray(questions) && questions[0] && typeof questions[0] === 'object') {
+        detail = unwrapAgyString((questions[0] as Row).question)
+      }
+    } else if (name === 'update_steps') {
+      const steps = parseAgySteps(args?.steps)
+      if (steps) {
+        const done = steps.filter(step => step.status === 'completed').length
+        const active = steps.find(step => step.status === 'in_progress')
+        detail = active ? `${active.content} (${done}/${steps.length})` : `${done}/${steps.length} steps`
+      }
+    } else if (name === 'exit_plan_mode') {
+      detail = firstPlainLine(unwrapAgyString(args?.plan))
+    } else if (name === 'enter_plan_mode') {
+      detail = firstPlainLine(unwrapAgyString(args?.reason))
+    } else if (name === 'call_mcp_tool') {
+      detail = [unwrapAgyString(args?.ServerName), unwrapAgyString(args?.ToolName)].filter(Boolean).join('/') || undefined
+    } else if (name === 'read_resource' || name === 'list_resources') {
+      detail = unwrapAgyString(args?.Uri) ?? unwrapAgyString(args?.ServerName)
+    } else if (name === 'swarm') {
+      detail = [unwrapAgyString(args?.action), unwrapAgyString(args?.name)].filter(Boolean).join(' ') || undefined
+    } else if (name === 'run_workflow') {
+      detail = unwrapAgyString(args?.Description) ?? unwrapAgyString(args?.ScriptPath)
+    } else {
+      const skill = unwrapAgyString(args?.skill)
+      if (skill) {
+        const skillArgs = unwrapAgyString(args?.args)
+        detail = skillArgs ? `${skill} ${skillArgs}` : skill
+      } else {
+        detail = unwrapAgyString(args?.toolSummary) ?? unwrapAgyString(args?.Description) ??
+          unwrapAgyString(args?.description) ?? unwrapAgyString(args?.title) ?? unwrapAgyString(args?.name)
+      }
+    }
+    if (detail) {
+      const normalized = detail.replace(/\s+/g, ' ').trim()
+      if (normalized && normalized.toLowerCase() !== name.toLowerCase()) {
+        return `${name}: ${titlePrefix(normalized, 80)}`
+      }
+    }
   }
   return existing
 }

@@ -2,7 +2,7 @@
 import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { commandExecution } from "./command-execution.mjs";
-import { textPrefix } from "./preview-text.mjs";
+import { textPrefix, titlePrefix } from "./preview-text.mjs";
 import { activity } from "./tool-preview.mjs";
 import { resultText } from "./tool-result-text.mjs";
 const codexWebSearchLabel = "Web search";
@@ -48,6 +48,24 @@ function webActionDetail(action) {
       return pattern ? `'${pattern}'${url ? ` in ${url}` : ""}` : url;
     }
   }
+}
+const mcpDetailKeys = ["skill", "query", "path", "url", "sessionId", "action", "title", "name"];
+function codexMcpTitle(item, original) {
+  const server = webDetail(item.server ?? original?.server);
+  const tool = webDetail(item.tool ?? original?.tool);
+  const base = tool ? server && !tool.includes("/") ? `${server}/${tool}` : tool : server || "MCP tool";
+  const rawArgs = item.arguments ?? item.args ?? original?.arguments ?? original?.args;
+  let args;
+  if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) args = rawArgs;
+  else if (typeof rawArgs === "string") {
+    try {
+      const parsed = JSON.parse(rawArgs);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed;
+    } catch {
+    }
+  }
+  const detail = args ? mcpDetailKeys.map((key) => webDetail(args[key])).find(Boolean) ?? "" : "";
+  return detail ? `${base}: ${titlePrefix(detail, 80)}` : base;
 }
 function codexWebSearchTitle(item, original) {
   const current = webActionDetail(item.action);
@@ -140,6 +158,7 @@ export {
   codexCommandResult,
   codexExecution,
   codexFileActivity,
+  codexMcpTitle,
   codexPatchActivity,
   codexWebSearchLabel,
   codexWebSearchTitle

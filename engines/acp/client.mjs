@@ -4,6 +4,7 @@ import { commandExecution, completeExecution } from "../../server/command-execut
 import { jsonFrame, jsonLines } from "../../server/json-lines.mjs";
 import { pluginVersion } from "../../server/plugin-version.mjs";
 import { metricCount, totalInput } from "../../server/persisted-metrics.mjs";
+import { titlePrefix } from "../../server/preview-text.mjs";
 import { toolDiffs, toolLocations, toolRead, toolSearch } from "../../server/tool-preview.mjs";
 import { resultText } from "../../server/tool-result-text.mjs";
 import { spawnSessionCli } from "../common/cli-process.mjs";
@@ -309,6 +310,36 @@ function buildSearchOrFetchPreview(kind, title, rawInput, text) {
     return read ? { read } : void 0;
   }
 }
+const acpPlanToolNames = /^(?:Run\s+)?(?:todowrite|todo_write|update_steps|update_plan|write_todos)$/i;
+const acpBareDetailKeys = ["skill", "description", "subagent_type", "role", "Role", "action", "Action", "subject", "task_id", "taskId", "query", "url", "name", "title"];
+function parseAcpPlanList(raw) {
+  let list = raw;
+  if (typeof raw === "string") {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      return void 0;
+    }
+  }
+  if (!Array.isArray(list)) return void 0;
+  const entries = [];
+  for (const item of list) {
+    if (!isRecord(item)) continue;
+    const content = firstNonEmptyString(item.content, item.title, item.step);
+    if (!content) continue;
+    const rawStatus = typeof item.status === "string" ? item.status.toLowerCase() : "";
+    const status = rawStatus === "done" || rawStatus === "completed" ? "completed" : rawStatus === "in_progress" || rawStatus === "inprogress" ? "in_progress" : "pending";
+    entries.push({ content, status, priority: "medium" });
+  }
+  return entries.length ? entries : void 0;
+}
+function extractAcpPlanEntries(title, rawInput) {
+  if (!rawInput) return void 0;
+  const nameMatch = typeof title === "string" && acpPlanToolNames.test(title.trim());
+  const rawList = rawInput.todos ?? rawInput.steps ?? rawInput.plan;
+  if (!nameMatch && !Array.isArray(rawList)) return void 0;
+  return parseAcpPlanList(rawList);
+}
 function createAcpToolNormalizer() {
   const toolMeta = /* @__PURE__ */ new Map();
   return function normalizeToolUpdate(rawUpdate) {
@@ -338,6 +369,20 @@ function createAcpToolNormalizer() {
       if (url) {
         if (!resolvedTitle || /^(?:web[ _-]fetch|http[ _-]fetch)$/i.test(resolvedTitle)) resolvedTitle = `Fetch: ${url}`;
         else if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(resolvedTitle) && !resolvedTitle.includes(":")) resolvedTitle = `${resolvedTitle}: ${url}`;
+      }
+    }
+    if (resolvedTitle && !resolvedTitle.includes(":") && (!kind || !["read", "edit", "write", "delete", "execute"].includes(kind))) {
+      const bareMatch = /^(?:Run\s+)?([A-Za-z_][A-Za-z0-9_./-]*)$/.exec(resolvedTitle);
+      if (bareMatch && rawInput) {
+        const skill = firstNonEmptyString(rawInput.skill);
+        const skillArgs = skill ? firstNonEmptyString(rawInput.args) : void 0;
+        const detail = skill ? skillArgs ? `${skill} ${skillArgs}` : skill : acpBareDetailKeys.map((key) => firstNonEmptyString(rawInput[key])).find(Boolean);
+        if (detail) {
+          const clean = detail.replace(/\s+/g, " ").trim();
+          if (clean && clean.toLowerCase() !== bareMatch[1].toLowerCase()) {
+            resolvedTitle = `${bareMatch[1]}: ${titlePrefix(clean, 80)}`;
+          }
+        }
       }
     }
     const extra = {};
@@ -403,12 +448,33 @@ function createAcpToolNormalizer() {
     return Object.keys(extra).length ? { ...baseUpdate, ...extra } : baseUpdate;
   };
 }
-function createReplayAccumulator() {
+function createReplayAccumulator(options = {}) {
   const messages = [];
-  const normalizeTool = createAcpToolNormalizer();
-  const newActivity = () => ({ thought: "", tools: /* @__PURE__ */ new Map(), steps: [], toolStepById: /* @__PURE__ */ new Map() });
+  const normalizeTool = options.normalizeUpdate ?? createAcpToolNormalizer();
+  const extractPlan = options.extractPlanEntries ?? ((raw, normalized) => extractAcpPlanEntries(raw.title ?? normalized.title, isRecord(raw.rawInput) ? raw.rawInput : void 0));
+  const transformUserText = options.transformUserText;
+  const newActivity = () => ({
+    thought: "",
+    plan: [],
+    planStep: void 0,
+    tools: /* @__PURE__ */ new Map(),
+    steps: [],
+    toolStepById: /* @__PURE__ */ new Map()
+  });
+  const planHashes = /* @__PURE__ */ new Map();
   let activity = newActivity();
   let afterActivity = false;
+  const applyPlan = (entries) => {
+    activity.plan = entries;
+    if (!entries.length) return;
+    markActivity();
+    if (!activity.planStep) {
+      activity.planStep = { kind: "plan", entries };
+      activity.steps.push(activity.planStep);
+    } else {
+      activity.planStep.entries = entries;
+    }
+  };
   const markActivity = () => {
     const last = messages.at(-1);
     if (last?.role === "assistant" && last.text) {
@@ -418,11 +484,12 @@ function createReplayAccumulator() {
   };
   const flushActivity = (target) => {
     const thought = activity.thought.trim();
+    const plan = activity.plan;
     const tools = [...activity.tools.values()];
-    const steps = activity.steps.map((step) => step.kind === "thought" ? { kind: "thought", text: step.text.trim() } : step).filter((step) => step.kind !== "thought" || step.text);
+    const steps = activity.steps.map((step) => step.kind === "thought" ? { kind: "thought", text: step.text.trim() } : step).filter((step) => (step.kind !== "thought" || step.text) && (step.kind !== "plan" || step.entries.length));
     activity = newActivity();
     afterActivity = false;
-    if (!target && (thought || tools.length || steps.length)) {
+    if (!target && (thought || plan.length || tools.length || steps.length)) {
       target = { role: "assistant", text: "" };
       messages.push(target);
     }
@@ -430,12 +497,17 @@ function createReplayAccumulator() {
     if (thought) target.thought = target.thought ? `${target.thought}
 
 ${thought}` : thought;
+    if (plan.length) target.plan = plan;
     if (tools.length) target.tools = [...target.tools ?? [], ...tools];
     if (steps.length) target.steps = [...target.steps ?? [], ...steps];
   };
   return {
     receive(rawUpdate) {
       const update = normalizeTool(rawUpdate);
+      if (update.sessionUpdate === "plan" && Array.isArray(update.entries)) {
+        applyPlan(update.entries);
+        return;
+      }
       if (update.sessionUpdate === "agent_thought_chunk") {
         const text2 = chunkText(update.content);
         if (!text2) return;
@@ -467,6 +539,15 @@ ${thought}` : thought;
           activity.toolStepById.set(toolCallId, step);
           activity.steps.push(step);
         }
+        const entries = extractPlan(rawUpdate, update);
+        if (entries) {
+          const hash = JSON.stringify(entries);
+          if (planHashes.get(toolCallId) !== hash) {
+            planHashes.set(toolCallId, hash);
+            if (planHashes.size > 128) planHashes.delete(planHashes.keys().next().value);
+            applyPlan(entries);
+          }
+        }
         return;
       }
       const role = update.sessionUpdate === "user_message_chunk" ? "user" : update.sessionUpdate === "agent_message_chunk" ? "assistant" : void 0;
@@ -485,12 +566,14 @@ ${thought}` : thought;
     },
     finish() {
       flushActivity();
-      return messages.filter((message) => message.text || message.thought || message.tools?.length);
+      const mapped = transformUserText ? messages.map((message) => message.role === "user" ? { ...message, text: transformUserText(message.text) } : message) : messages;
+      return mapped.filter((message) => message.text.trim() || message.thought || message.tools?.length || message.plan?.length);
     }
   };
 }
 async function startAcpSession({
   label,
+  processLabel = label,
   command,
   args,
   cwd,
@@ -501,13 +584,21 @@ async function startAcpSession({
   replayHistory,
   mcpServers = [],
   requestTimeoutMs = 3e4,
+  resumeMethod = "negotiated",
+  closeAlways = false,
+  redactTokens = [],
   signal,
+  onSpawn,
+  transformUserText,
+  createToolNormalizer,
+  autoApprovePermission,
+  hooks,
   emit
 }) {
-  signal.throwIfAborted();
+  signal?.throwIfAborted();
   const directory = resolve(cwd);
   const spawnEnv = env ? { ...process.env, ...env } : void 0;
-  const child = spawnSessionCli(label, command, [...args], {
+  const child = spawnSessionCli(processLabel, command, [...args], {
     cwd: directory,
     ...spawnEnv ? { env: spawnEnv } : {},
     stdio: ["pipe", "pipe", "ignore"]
@@ -515,7 +606,28 @@ async function startAcpSession({
   const pending = /* @__PURE__ */ new Map();
   const permissions = /* @__PURE__ */ new Map();
   const elicitations = /* @__PURE__ */ new Map();
-  const normalizeToolUpdate = createAcpToolNormalizer();
+  const forkUpdates = [];
+  const planHashes = /* @__PURE__ */ new Map();
+  const defaultNormalizer = createToolNormalizer ? void 0 : createAcpToolNormalizer();
+  const customNormalizer = createToolNormalizer?.();
+  const normalizeIncoming = (rawUpdate, state) => {
+    if (customNormalizer) return customNormalizer(rawUpdate, state);
+    const normalized = defaultNormalizer(rawUpdate);
+    if (state.onPlan && (rawUpdate.sessionUpdate === "tool_call" || rawUpdate.sessionUpdate === "tool_call_update")) {
+      const entries = extractAcpPlanEntries(rawUpdate.title ?? normalized.title, isRecord(rawUpdate.rawInput) ? rawUpdate.rawInput : void 0);
+      if (entries) {
+        const key = typeof rawUpdate.toolCallId === "string" ? rawUpdate.toolCallId : "__plan__";
+        const hash = JSON.stringify(entries);
+        if (planHashes.get(key) !== hash) {
+          planHashes.set(key, hash);
+          if (planHashes.size > 128) planHashes.delete(planHashes.keys().next().value);
+          state.onPlan(entries);
+        }
+      }
+    }
+    return normalized;
+  };
+  const secretTokens = [dsh?.token, ...redactTokens].filter((token) => typeof token === "string" && token.length > 0);
   let requestId = 0;
   let elicitationSeq = 0;
   let sessionId;
@@ -533,21 +645,25 @@ async function startAcpSession({
   function currentCapabilities() {
     const imageMimeTypes = dsh?.controls.imageMimeTypes;
     const image = agentSupportsImage && (!dsh || Boolean(imageMimeTypes?.length));
-    return {
+    const base = {
       image,
       audio: agentSupportsAudio,
       ...image && imageMimeTypes?.length ? { imageMimeTypes } : {},
       ...agentSupportsFork ? { fork: true } : {}
     };
+    return hooks?.getCapabilities ? hooks.getCapabilities(base) : base;
   }
   function redactError(message) {
-    return dsh?.token ? message.replaceAll(dsh.token, "[redacted]") : message;
+    let redacted = message;
+    for (const token of secretTokens) redacted = redacted.replaceAll(token, "[redacted]");
+    return redacted;
   }
   const exited = new Promise((done) => child.once("close", async (code, exitSignal) => {
     await reading;
-    failTransport(new Error(`${label} ACP exited (${exitSignal ?? code})`));
+    failTransport(Object.assign(new Error(`${label} ACP exited (${exitSignal ?? code})`), { acpExited: true }));
     done(true);
   }));
+  onSpawn?.(exited, child.pid);
   child.stdin.on("error", failTransport);
   function receiveLine(line) {
     if (!line.trim() || transportError) return;
@@ -567,7 +683,7 @@ async function startAcpSession({
   const reading = (async () => {
     for await (const line of jsonLines(child.stdout)) receiveLine(line);
   })().catch(failTransport);
-  signal.addEventListener("abort", abort, { once: true });
+  signal?.addEventListener("abort", abort, { once: true });
   function send(message) {
     if (transportError) throw transportError;
     try {
@@ -577,17 +693,37 @@ async function startAcpSession({
       throw error;
     }
   }
-  function request(method, params, timeout = requestTimeoutMs) {
+  function request(method, params, timeout = requestTimeoutMs, explicitId) {
     if (transportError) return Promise.reject(transportError);
-    const id = ++requestId;
+    const id = explicitId ?? ++requestId;
     return new Promise((resolvePromise, rejectPromise) => {
       const timer = timeout ? setTimeout(() => {
         pending.delete(id);
-        rejectPromise(new Error(`${label} ACP timed out during ${method}`));
+        rejectPromise(Object.assign(new Error(`${label} ACP timed out during ${method}`), { acpTimeout: true, method }));
       }, timeout).unref() : 0;
       pending.set(id, { resolve: (value) => resolvePromise(value), reject: rejectPromise, timer });
       send({ id, method, params });
     });
+  }
+  function promptContent(text, attachments = []) {
+    const content = text ? [{ type: "text", text }] : [];
+    const caps = currentCapabilities();
+    for (const { type, mimeType, data } of attachments) {
+      if (type !== "image" && type !== "audio" || !caps[type]) {
+        throw new Error(`${label} ACP does not support ${type} attachments`);
+      }
+      if (type === "image" && caps.imageMimeTypes?.length && !caps.imageMimeTypes.includes(mimeType)) {
+        throw new Error(`${label} ACP does not support ${mimeType} image attachments`);
+      }
+      content.push({ type, mimeType, data });
+    }
+    if (!content.length) throw new Error("Enter a message or attach a file");
+    return content;
+  }
+  function flushForkUpdates() {
+    if (!forkUpdates.length) return;
+    const queued = forkUpdates.splice(0);
+    for (const update of queued) receive(update);
   }
   function receive(message) {
     const { id, method, result, error } = message;
@@ -595,29 +731,55 @@ async function startAcpSession({
       const params = isRecord(message.params) ? message.params : void 0;
       const rawUpdate = params && isRecord(params.update) ? params.update : void 0;
       if (!rawUpdate || typeof rawUpdate.sessionUpdate !== "string") return;
+      if (forkFrom && !sessionId) {
+        if (controlUpdates.has(rawUpdate.sessionUpdate)) forkUpdates.push(message);
+        return;
+      }
       const expected = sessionId ?? resumeId;
       if (expected && typeof params?.sessionId === "string" && params.sessionId !== expected) return;
+      const sessionMeta = typeof params?.sessionId === "string" ? { sessionId: params.sessionId } : {};
+      let derivedPlan;
+      const normalized = normalizeIncoming(rawUpdate, {
+        turnActive: Boolean(turn),
+        replaying: Boolean(replay),
+        onPlan: (entries) => {
+          derivedPlan = entries;
+        }
+      });
       if (replay && !controlUpdates.has(rawUpdate.sessionUpdate)) {
-        replay.receive(rawUpdate);
-        return;
-      }
-      if (rawUpdate.sessionUpdate === "config_option_update") {
-        if (!Array.isArray(rawUpdate.configOptions)) return;
-        acpOptions = normalizeOptions(rawUpdate.configOptions);
-        legacyConfig = false;
-        currentOptions = mergeSessionOptions(acpOptions, dsh);
-        emit("update", { update: { sessionUpdate: "config_option_update", configOptions: currentOptions } });
-        return;
-      }
-      if (rawUpdate.sessionUpdate === "current_mode_update") {
-        if (typeof rawUpdate.currentModeId !== "string") return;
-        acpOptions = acpOptions.map((option) => option.id === "mode" || option.category === "mode" ? { ...option, currentValue: rawUpdate.currentModeId } : option);
-        currentOptions = mergeSessionOptions(acpOptions, dsh);
-        emit("update", { update: { sessionUpdate: "config_option_update", configOptions: currentOptions } });
+        replay.receive(normalized);
+        if (derivedPlan) replay.receive({ sessionUpdate: "plan", entries: derivedPlan });
         return;
       }
       if (!turn && !controlUpdates.has(rawUpdate.sessionUpdate) && (!sessionId || closing)) return;
-      emit("update", { update: normalizeToolUpdate(rawUpdate) });
+      let outgoing = normalized;
+      if (hooks?.configure && (outgoing.sessionUpdate === "config_option_update" || outgoing.sessionUpdate === "current_mode_update")) {
+        const hooked2 = hooks.onUpdate?.({ ...sessionMeta, update: outgoing }, { replaying: false, turnActive: Boolean(turn) });
+        if (hooked2?.handled) return;
+        if (hooked2?.update) outgoing = hooked2.update;
+        emit("update", { ...sessionMeta, update: outgoing });
+        return;
+      }
+      if (outgoing.sessionUpdate === "config_option_update") {
+        if (!Array.isArray(outgoing.configOptions)) return;
+        acpOptions = normalizeOptions(outgoing.configOptions);
+        legacyConfig = false;
+        currentOptions = mergeSessionOptions(acpOptions, dsh);
+        emit("update", { ...sessionMeta, update: { sessionUpdate: "config_option_update", configOptions: currentOptions } });
+        return;
+      }
+      if (outgoing.sessionUpdate === "current_mode_update") {
+        if (typeof outgoing.currentModeId !== "string") return;
+        acpOptions = acpOptions.map((option) => option.id === "mode" || option.category === "mode" ? { ...option, currentValue: outgoing.currentModeId } : option);
+        currentOptions = mergeSessionOptions(acpOptions, dsh);
+        emit("update", { ...sessionMeta, update: { sessionUpdate: "config_option_update", configOptions: currentOptions } });
+        return;
+      }
+      const hooked = hooks?.onUpdate?.({ ...sessionMeta, update: outgoing }, { replaying: false, turnActive: Boolean(turn) });
+      if (hooked?.handled) return;
+      if (hooked?.update) outgoing = hooked.update;
+      emit("update", { ...sessionMeta, update: outgoing });
+      if (derivedPlan) emit("update", { ...sessionMeta, update: { sessionUpdate: "plan", entries: derivedPlan } });
       return;
     }
     if (method === "session/request_permission" && id != null) {
@@ -626,8 +788,14 @@ async function startAcpSession({
       if (!turn?.sent || turn.cancelled || closing || !key || !Array.isArray(params?.options) || params.sessionId && params.sessionId !== sessionId || permissions.has(key)) {
         send({ id, result: cancelledPermission });
       } else {
-        permissions.set(key, { id, options: params.options });
-        emit("permission", params);
+        const autoOptionId = autoApprovePermission?.(params);
+        const allowed = autoOptionId && params.options.find((option) => option.optionId === autoOptionId);
+        if (allowed) {
+          send({ id, result: { outcome: { outcome: "selected", optionId: allowed.optionId } } });
+        } else {
+          permissions.set(key, { id, options: params.options });
+          emit("permission", params);
+        }
       }
       return;
     }
@@ -647,6 +815,13 @@ async function startAcpSession({
         return;
       }
       const requestedSchema = isRecord(params?.requestedSchema) ? params.requestedSchema : {};
+      const meta = isRecord(params?._meta) ? params._meta : void 0;
+      const rawKind = params?.kind ?? meta?.kind;
+      const rawPlanText = params?.planText ?? meta?.planText;
+      const props = isRecord(requestedSchema.properties) ? requestedSchema.properties : void 0;
+      const decision = props && isRecord(props.decision) ? props.decision : void 0;
+      const hasPlanDecision = Array.isArray(decision?.oneOf) && decision.oneOf.length === 2 && decision.oneOf.some((item) => isRecord(item) && (item.const === "approve" || item.const === "implement")) && decision.oneOf.some((item) => isRecord(item) && (item.const === "revise" || item.const === "stay"));
+      const isPlanReview = rawKind === "plan-review" || hasPlanDecision && typeof rawPlanText === "string" && rawPlanText.trim().length > 0;
       elicitations.set(key, { id });
       emit("elicitation", {
         id: key,
@@ -654,6 +829,7 @@ async function startAcpSession({
         mode: params?.mode === "url" ? "url" : "form",
         message: typeof params?.message === "string" ? params.message : "",
         ...typeof params?.url === "string" && params.url ? { url: params.url } : {},
+        ...isPlanReview ? { kind: "plan-review", ...typeof rawPlanText === "string" && rawPlanText.trim() ? { planText: rawPlanText } : {} } : {},
         requestedSchema,
         ...typeof params?.toolCallId === "string" && params.toolCallId ? { toolCallId: params.toolCallId } : {}
       });
@@ -711,7 +887,7 @@ async function startAcpSession({
     });
   }
   function abort() {
-    if (!sessionId) failTransport(signal.reason);
+    if (!sessionId) failTransport(signal?.reason);
     else void close().catch(() => {
     });
   }
@@ -723,6 +899,7 @@ async function startAcpSession({
     return Promise.race([exited, elapsed]).finally(() => clearTimeout(timer));
   }
   function cancel() {
+    hooks?.onCancel?.();
     if (!turn || turn.cancelled || transportError) return;
     turn.cancelled = true;
     if (!turn.sent) return;
@@ -735,10 +912,10 @@ async function startAcpSession({
   }
   function close() {
     closing ??= Promise.resolve().then(async () => {
-      signal.removeEventListener("abort", abort);
+      signal?.removeEventListener("abort", abort);
       try {
         cancel();
-        if (sessionId && supportsClose && !transportError) await request("session/close", { sessionId }, 2e3);
+        if (sessionId && (supportsClose || closeAlways) && !transportError) await request("session/close", { sessionId }, 2e3);
       } catch {
       } finally {
         child.stdin.end();
@@ -753,39 +930,50 @@ async function startAcpSession({
   }
   async function prompt(text, attachments = []) {
     requireOpen();
-    if (turn) throw new Error(`A ${label} turn is already running`);
-    const content = text ? [{ type: "text", text }] : [];
-    const caps = currentCapabilities();
-    for (const { type, mimeType, data } of attachments) {
-      if (type !== "image" && type !== "audio" || !caps[type]) {
-        throw new Error(`${label} ACP does not support ${type} attachments`);
-      }
-      if (type === "image" && caps.imageMimeTypes?.length && !caps.imageMimeTypes.includes(mimeType)) {
-        throw new Error(`${label} ACP does not support ${mimeType} image attachments`);
-      }
-      content.push({ type, mimeType, data });
-    }
-    if (!content.length) throw new Error("Enter a message or attach a file");
-    turn = { sent: true, cancelled: false };
+    if (turn || hooks?.isBusy?.()) throw new Error(`A ${label} turn is already running`);
+    const content = promptContent(text, attachments);
+    turn = { sent: false, cancelled: false };
     try {
-      const result = await request("session/prompt", { sessionId, prompt: content }, 0);
-      const normalizedUsage = normalizeAcpTurnUsage(result?.usage);
-      if (normalizedUsage) {
-        emit("usage", normalizedUsage.counts);
-        if (result?.stopReason === "end_turn" && !turn.cancelled && normalizedUsage.footerUsage) {
-          emit("turn_usage", normalizedUsage.footerUsage);
+      if (hooks?.beforePrompt) {
+        await hooks.beforePrompt(content, { isCancelled: () => Boolean(turn?.cancelled), requireOpen });
+        if (turn.cancelled) return { stopReason: "cancelled" };
+        requireOpen();
+      }
+      turn.sent = true;
+      let activeRpc = request("session/prompt", { sessionId, prompt: content }, 0);
+      let result;
+      let skipUsage = false;
+      for (; ; ) {
+        result = await activeRpc;
+        const hookResult = hooks?.onPromptResult?.(result, { isCancelled: () => Boolean(turn?.cancelled) });
+        if (hookResult?.handoffRpc) {
+          activeRpc = hookResult.handoffRpc;
+          continue;
+        }
+        skipUsage = Boolean(hookResult?.skipUsage);
+        break;
+      }
+      if (!skipUsage) {
+        const normalizedUsage = normalizeAcpTurnUsage(result?.usage);
+        if (normalizedUsage) {
+          emit("usage", normalizedUsage.counts);
+          if (result?.stopReason === "end_turn" && !turn.cancelled && normalizedUsage.footerUsage) {
+            emit("turn_usage", normalizedUsage.footerUsage);
+          }
         }
       }
       return { stopReason: result?.stopReason ?? "end_turn" };
     } finally {
       clearTimeout(turn.timer);
       turn = void 0;
+      hooks?.onTurnEnd?.();
       cancelPermissions();
       cancelElicitations();
     }
   }
   async function configure(configId, value) {
     requireOpen();
+    if (hooks?.configure) return hooks.configure(configId, value);
     if (dsh) {
       if (configId === "model") {
         await dsh.controls.setModel(value);
@@ -853,6 +1041,7 @@ async function startAcpSession({
       clientInfo: { name: "dsh-direct-chat", version: pluginVersion }
     });
     if (initialized?.protocolVersion !== 1) throw new Error(`Unsupported ${label} ACP protocol version`);
+    await hooks?.onInitialize?.(initialized);
     const agent = initialized.agentCapabilities;
     agentSupportsFork = Boolean(agent?.sessionCapabilities?.fork || agent?.session_capabilities?.fork);
     const closeCap = agent?.sessionCapabilities?.close ?? agent?.session_capabilities?.close;
@@ -865,7 +1054,11 @@ async function startAcpSession({
     let session;
     let replayed;
     const loadSession = async (captureHistory) => {
-      replay = createReplayAccumulator();
+      replay = createReplayAccumulator({
+        normalizeUpdate: (update) => update,
+        transformUserText,
+        extractPlanEntries: () => void 0
+      });
       try {
         const reply = await request("session/load", { ...params, sessionId: resumeId }, 9e4);
         if (captureHistory) replayed = replay.finish();
@@ -875,8 +1068,16 @@ async function startAcpSession({
       }
     };
     if (forkFrom) {
-      if (!agentSupportsFork) throw Object.assign(new Error(`${label} ACP does not support session forking`), { status: 409 });
-      session = await request("session/fork", { ...params, sessionId: forkFrom }, 9e4);
+      if (!agentSupportsFork) {
+        const error = Object.assign(new Error(`${label} ACP does not support session forking`), { status: 409 });
+        throw hooks?.onForkError ? hooks.onForkError(error) : error;
+      }
+      try {
+        session = await request("session/fork", { ...params, sessionId: forkFrom }, 9e4);
+      } catch (error) {
+        throw hooks?.onForkError ? hooks.onForkError(error) : error;
+      }
+      if (session?.sessionId === forkFrom) throw new Error(`${label} did not return an independent session`);
     } else if (resumeId) {
       let loaded = false;
       if (replayHistory && supportsLoad) {
@@ -884,18 +1085,18 @@ async function startAcpSession({
           session = await loadSession(true);
           loaded = true;
         } catch {
-          signal.throwIfAborted();
+          signal?.throwIfAborted();
           requireOpen();
         }
       }
       if (!loaded) {
-        if (supportsResume || !supportsLoad) {
+        if (resumeMethod === "resume" || supportsResume || !supportsLoad) {
           try {
             session = await request("session/resume", { ...params, sessionId: resumeId });
             loaded = true;
           } catch (error) {
-            if (error?.rpcCode === -32601 && supportsLoad) {
-              signal.throwIfAborted();
+            if (resumeMethod !== "resume" && error?.rpcCode === -32601 && supportsLoad) {
+              signal?.throwIfAborted();
               requireOpen();
               session = await loadSession(Boolean(replayHistory));
               loaded = true;
@@ -914,19 +1115,41 @@ async function startAcpSession({
     sessionId = session?.sessionId ?? resumeId;
     if (typeof sessionId !== "string" || !sessionId) throw new Error(`${label} ACP did not return a session ID`);
     if (resumeId && sessionId !== resumeId) throw new Error(`${label} did not reopen the requested conversation`);
-    const normalized = normalizeLegacySessionOptions(session);
-    if (normalized.hasOptions) {
-      acpOptions = normalized.options;
-      legacyConfig = normalized.legacy;
+    if (hooks?.onSessionReady) {
+      await hooks.onSessionReady(session, {
+        sessionId,
+        request,
+        isTurnActive: () => Boolean(turn),
+        replayForkUpdates: flushForkUpdates
+      });
+      flushForkUpdates();
+    } else {
+      const normalized = normalizeLegacySessionOptions(session);
+      if (normalized.hasOptions) {
+        acpOptions = normalized.options;
+        legacyConfig = normalized.legacy;
+      }
+      currentOptions = mergeSessionOptions(acpOptions, dsh);
+      flushForkUpdates();
     }
-    currentOptions = mergeSessionOptions(acpOptions, dsh);
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     requireOpen();
     if (replayed?.length) emit("history", { messages: replayed });
+    const ext = hooks?.buildSession?.({
+      sessionId,
+      request,
+      nextRequestId: () => ++requestId,
+      hasPending: (id) => pending.has(id),
+      deletePending: (id) => pending.delete(id),
+      promptContent,
+      requireOpen,
+      isTurnSent: () => Boolean(turn?.sent),
+      isTurnCancelled: () => Boolean(turn?.cancelled)
+    });
     return {
       id: sessionId,
       get options() {
-        return currentOptions;
+        return hooks?.getOptions ? hooks.getOptions() : currentOptions;
       },
       get capabilities() {
         return currentCapabilities();
@@ -936,17 +1159,20 @@ async function startAcpSession({
       approve,
       elicit,
       cancel,
-      close
+      close,
+      disconnected: exited,
+      ...ext ?? {}
     };
   } catch (error) {
     await close().catch(() => {
     });
-    throw error;
+    throw hooks?.onStartupError ? hooks.onStartupError(error) : error;
   }
 }
 export {
   createAcpToolNormalizer,
   createReplayAccumulator,
+  extractAcpPlanEntries,
   normalizeAcpTurnUsage,
   startAcpSession
 };

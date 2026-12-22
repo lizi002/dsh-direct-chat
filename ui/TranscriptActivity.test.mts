@@ -120,4 +120,15 @@ test('web search detail keeps the localized globe row and stays out of workspace
     title: 'https://example.test/fail · HTTP 403 Forbidden',
     children: 'https://example.test/fail · HTTP 403 Forbidden',
   }))
+
+  // Unknown/other and switch_mode tools with "Name: detail" split into label + muted summary.
+  const skillDesc = describeTool({ kind: 'other', title: 'Skill: code-review' }, t)
+  assert.equal(skillDesc.title, 'Skill')
+  assert.equal(skillDesc.summary, 'code-review')
+  const exitPlanDesc = describeTool({ kind: 'switch_mode', title: 'exit_plan_mode: Fix search' }, t)
+  assert.equal(exitPlanDesc.title, 'exit_plan_mode')
+  assert.equal(exitPlanDesc.summary, 'Fix search')
+  const bareSkill = describeTool({ kind: 'other', title: 'Skill' }, t)
+  assert.equal(bareSkill.title, 'Skill')
+  assert.equal(bareSkill.summary, 'Skill')
 })

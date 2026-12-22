@@ -723,3 +723,41 @@ test('reads AGY history from both antigravity-cli and antigravity IDE directorie
   ])
   assert.equal(rows.get(nativeId('agy', ideOnlyId))?.title, 'IDE only session')
 })
+
+test('AGY transcript replay extracts update_steps into plan entries and exit_plan_mode into planText', async t => {
+  const directory = await testHome(t)
+  const remoteId = randomUUID()
+  const logs = join(directory, 'brain', remoteId, '.system_generated', 'logs')
+  await mkdir(logs, { recursive: true })
+  await writeFile(join(logs, 'transcript.jsonl'), jsonl([
+    { type: 'USER_INPUT', step_index: 0, content: '<USER_REQUEST>\nPlan it\n</USER_REQUEST>' },
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 1,
+      tool_calls: [
+        {
+          id: 'tc-steps',
+          name: 'update_steps',
+          args: { steps: JSON.stringify([{ status: 'done', title: 'Read' }, { status: 'in_progress', title: 'Edit' }]) },
+        },
+        {
+          id: 'tc-exit',
+          name: 'exit_plan_mode',
+          args: { plan: JSON.stringify('# Ship Plan\n\n- Verify') },
+        },
+      ],
+    },
+    { type: 'PLANNER_RESPONSE', step_index: 2, content: 'Ready for review.' },
+  ]))
+  const rows = await agyHistory.messages({ remoteId, file: join(directory, 'conversation_summaries.db') })
+  assert.equal(rows.length, 2)
+  assert.deepEqual(rows[1].plan, [
+    { content: 'Read', status: 'completed', priority: 'medium' },
+    { content: 'Edit', status: 'in_progress', priority: 'medium' },
+  ])
+  assert.equal(rows[1].tools?.[0]?.title, 'update_steps: Edit (1/2)')
+  assert.equal(rows[1].tools?.[1]?.kind, 'switch_mode')
+  assert.equal(rows[1].tools?.[1]?.title, 'exit_plan_mode: Ship Plan')
+  assert.equal(rows[1].tools?.[1]?.planText, '# Ship Plan\n\n- Verify')
+  assert.ok(rows[1].steps?.some(step => step.kind === 'plan' && step.entries.length === 2))
+})

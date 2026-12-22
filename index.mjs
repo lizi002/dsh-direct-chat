@@ -1921,10 +1921,13 @@ function apply(ctx, config = {}) {
         source?.overrides ?? {}
       );
       const group = memberships.size && groupMemberIds(r).map((id) => memberships.get(id)).find((g) => g && g.workspace === normalizeCwdKey(r.cwd));
+      const title = displayTitle(r, indexed);
+      const alternateTitle = cleanNativeTitle(indexed?.nativeTitle) ?? cleanNativeTitle(r.nativeTitle) ?? (typeof r.title === "string" && r.title.trim() ? r.title.trim() : void 0);
       rows.push({
         id: r.id,
         engine: r.engine,
-        title: displayTitle(r, indexed),
+        title,
+        ...alternateTitle && alternateTitle !== title ? { alternateTitle } : {},
         pinned: Boolean(preferences.get(r.id)?.pinnedAt),
         pinnedAt: preferences.get(r.id)?.pinnedAt,
         canFork: canFork(r) && !sessions.get(r.id)?.busy,

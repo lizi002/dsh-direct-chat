@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, focusWithoutRing, IconSlidersTwoOutlineRegular, IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconCloseOutlineRegular, IconCompactOutlineRegular, IconDataOutlineRegular, IconDownloadOutlineRegular, IconGoalOutlineRegular, IconPaperPlaneOutlineRegular, IconPlanOutlineRegular, IconPaperclipOutlineRegular, IconSendOutlineRegular, isMobileDevice, MarkdownDelegateProvider, Modal, UserMessageBubble, PermissionIconFullAccessRegular, StateDot, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, focusWithoutRing, IconSlidersTwoOutlineRegular, IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconCloseCircleFillRegular, IconCloseOutlineRegular, IconCompactOutlineRegular, IconDataOutlineRegular, IconDownloadOutlineRegular, IconGoalOutlineRegular, IconPaperPlaneOutlineRegular, IconPlanOutlineRegular, IconPaperclipOutlineRegular, IconSendOutlineRegular, isMobileDevice, MarkdownDelegateProvider, MarkdownText, Modal, UserMessageBubble, PermissionIconFullAccessRegular, StateDot, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
 import { MessageIconActions } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/MessageIconActions.tsx'
 import { TurnUsagePanel } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/TurnUsagePanel.tsx'
 import { assistantFooter } from './turn-footer.mts'
@@ -39,10 +39,11 @@ import { codexPromptCommand } from './review-command.mts'
 import { MessageQueue, pendingQueueSubmission } from './MessageQueue.tsx'
 import { NativeQuestion } from './NativeQuestion.tsx'
 import { NativeConflictBanner } from './NativeSyncAction.tsx'
-import { DirectPlanReview } from './PlanReview.tsx'
-import { elicitationPlanReview, planReviewContent } from './plan-review.mts'
+import { DirectPlanReview, SubmittedPlanCards } from './PlanReview.tsx'
+import { elicitationPlanReview, extractSubmittedPlans, planModeInfo, planReviewContent, type SubmittedPlanCard } from './plan-review.mts'
 import { AgyArtifactCards, AgyPendingReviewCard } from './AgyReview.tsx'
-import { buildAgyFeedbackText, buildAgyProceedText, fallbackAgyReviewArtifacts, pendingAgyReviewArtifacts, placeAgyReviewArtifacts } from './agy-review.mts'
+import { buildAgyFeedbackText, buildAgyProceedText, fallbackAgyReviewArtifacts, isAgyPlanArtifact, pendingAgyReviewArtifacts, placeAgyReviewArtifacts } from './agy-review.mts'
+import { normalizeMarkdownFileUrls } from './file-references.mts'
 import { SessionStatus } from './SessionStatus.tsx'
 import { SavedTranscriptActivity, TranscriptActivity, TurnProcessRow, WorkStepsHeader } from './TranscriptActivity.tsx'
 import { forkTranscriptReply, groupTranscriptTurns, hasTranscriptActivity, messageTimestamp, transcriptPolicy, turnActivitySummary, turnMessageActions, turnPresentation, turnReplyIndices, turnWithoutReply } from './transcript-policy.mts'
@@ -265,6 +266,8 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const scrollRafRef = useRef(0)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const [commandDialog, setCommandDialog] = useState<'mcp' | 'review' | 'compact' | null>(null)
+  const [planPreviewModal, setPlanPreviewModal] = useState<SubmittedPlanCard | null>(null)
+  const lastNonPlanModeRef = useRef(new Map<string, string>())
   const [manualHandoffRequest, setManualHandoffRequest] = useState<ComponentProps<typeof ManualHandoffModal>['request'] | null>(null)
   const activePromptEcho = !blank && promptEcho && promptEcho.id === id && allMessages.length <= promptEcho.start ? promptEcho : null
   const displayedDraft = activePromptEcho ? '' : draft
@@ -785,11 +788,22 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const entries = commandEntries(commands).filter(item => item.name.toLowerCase() !== 'btw')
   if (canAskSide) entries.unshift({ id: 'cli:btw', name: 'btw', label: '/btw', description: t('btw.description'), hint: '' })
   const modeOption = otherOptions.find(option => option.category === 'mode')
+  const planMode = planModeInfo(modeOption)
+  const planModeSessionKey = id || `draft:${target.key}`
+  useEffect(() => {
+    if (modeOption?.currentValue && modeOption.currentValue !== 'plan') {
+      lastNonPlanModeRef.current.set(planModeSessionKey, modeOption.currentValue)
+    }
+  }, [planModeSessionKey, modeOption?.currentValue])
   const teamCommands = ['teamwork', 'swarm'].map(name => entries.find(command => command.name === name)).filter(item => item !== undefined)
   const addItems = [
     ...(!needsEngine && !readOnly ? [{
       id: 'ui:attachment', name: 'file', title: t('plus.file'), icon: IconPaperclipOutlineRegular,
       onSelect: () => fileInput.current?.click(),
+    }] : []),
+    ...(modeOption && planMode.supported && !planMode.active && !entries.some(item => item.name.toLowerCase() === 'plan') ? [{
+      id: 'ui:plan', name: 'plan', title: t('cmd.plan'), icon: IconPlanOutlineRegular,
+      onSelect: () => { void changeConfig(modeOption.id, 'plan') },
     }] : []),
     ...(canStartParallel ? [{
       id: 'ui:parallel', name: 'parallel', title: t('parallel.title'), icon: IconBranchOutlineRegular,
@@ -877,6 +891,10 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     [agyPlacement, range.start],
   )
   const hasElicitations = !readOnly && (session?.elicitations?.length ?? 0) > 0
+  const activeElicitationIds = useMemo(
+    () => readOnly ? new Set<string>() : new Set((session?.elicitations ?? []).map(item => item.id)),
+    [readOnly, session?.elicitations],
+  )
   const agyPendingArtifacts = useMemo(() => pendingAgyReviewArtifacts(agyArtifacts, {
     busy,
     readOnly,
@@ -953,9 +971,22 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
           settledReasoningPreview={transcriptPolicyState.settledReasoningPreview} t={t} />}
         <AssistantMessage key={id} message={message} labels={markdownLabels} fileMentions={fileMentions}
           streaming={busy && isLastAssistant && !showLiveActivity} />
-        {Boolean(agyPlacement.byMessage.get(i)?.length) && (
-          <AgyArtifactCards artifacts={agyPlacement.byMessage.get(i)} onOpen={file => openFile(file.path)} t={t} />
-        )}
+        {(() => {
+          const messageAgyArtifacts = agyPlacement.byMessage.get(i)
+          const hasAgyPlan = Boolean(messageAgyArtifacts?.some(item => isAgyPlanArtifact(item)))
+          const submittedPlans = extractSubmittedPlans(message, i, activeElicitationIds, { skipToolPlans: hasAgyPlan })
+          return <>
+            {submittedPlans.length > 0 && (
+              <SubmittedPlanCards plans={submittedPlans} onOpen={plan => {
+                if (diffController && diffId && diffCwd) diffController.openPlan(diffId, plan)
+                else setPlanPreviewModal(plan)
+              }} t={t} />
+            )}
+            {Boolean(messageAgyArtifacts?.length) && (
+              <AgyArtifactCards artifacts={messageAgyArtifacts} onOpen={file => openFile(file.path)} t={t} />
+            )}
+          </>
+        })()}
       </> : <MessageBubble>
         <UserMessage text={userText} structuredReply={Boolean(currentCapabilities?.structuredUserReply)} />
         {message.attachments && message.attachments.length > 0 && <Attachments items={message.attachments} t={t}
@@ -1217,6 +1248,8 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
       })}
       {agyPendingArtifacts.length > 0 && <AgyPendingReviewCard
         artifacts={agyPendingArtifacts}
+        source={questionComposer}
+        preview={planPreview}
         sessionId={id}
         onOpen={diffController ? file => openFile(file.path) : undefined}
         autoOpen={Boolean(canAutoOpenPlan && diffId && diffCwd)}
@@ -1275,9 +1308,9 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
           change={(action, queuedId) => perform('queue', { action, id: queuedId })} t={t} />} />}
       <div className={inputLayout.root + ' dchat-input-bar'}>
       {!needsEngine && !readOnly && (() => {
-        const hasElicitations = (session?.elicitations?.length ?? 0) > 0
+        const hideComposerForReview = (session?.elicitations?.length ?? 0) > 0 || agyPendingArtifacts.length > 0
         return <form key={String(nativeComposerHooks)} tabIndex={-1}
-          hidden={hasElicitations} style={hasElicitations ? { display: 'none' } : undefined}
+          hidden={hideComposerForReview} style={hideComposerForReview ? { display: 'none' } : undefined}
           onSubmit={event => { event.preventDefault(); void send() }}>
         <div className={inputLayout.card + ' dchat-composer'} data-composer-card={nativeComposerHooks ? '' : undefined}
         data-files-hover={draggingFiles || undefined}
@@ -1378,7 +1411,12 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
               }
             }} />
             {!displayedDraft && <span className={inputLayout.placeholder + ' dchat-composer-placeholder'} aria-hidden="true">
-              {canSteerQueue ? queueDock.t('placeholder.steerQueue') : t(blank ? 'message.hero' : 'message')}
+              {canSteerQueue ? queueDock.t('placeholder.steerQueue')
+                : planMode.active ? (() => {
+                  const hostPlaceholder = queueDock?.t('placeholder.plan')
+                  return hostPlaceholder && hostPlaceholder !== 'placeholder.plan' ? hostPlaceholder : t('message.plan')
+                })()
+                : t(blank ? 'message.hero' : 'message')}
             </span>}
           </div>
         </div>
@@ -1400,6 +1438,19 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
               open={option.category === 'mode' ? modeMenuOpen : undefined}
               onOpenChange={option.category === 'mode' ? setModeMenuOpen : undefined}
               disabled={configDisabled} t={t} />)}
+            {modeOption && planMode.active && (() => {
+              const exitTarget = lastNonPlanModeRef.current.get(planModeSessionKey) ?? planMode.fallbackValue
+              return <button type="button" className="dchat-plan-chip"
+                aria-label={t('planMode.exitAria')} title={t('planMode.exitTitle')}
+                disabled={configDisabled || !exitTarget}
+                onClick={() => { if (exitTarget) void changeConfig(modeOption.id, exitTarget) }}>
+                <span className="dchat-plan-chip-glyph" aria-hidden="true">
+                  <IconPlanOutlineRegular size={14} className="dchat-plan-chip-rest" />
+                  <IconCloseCircleFillRegular size={14} className="dchat-plan-chip-hover" />
+                </span>
+                {t('cmd.plan')}
+              </button>
+            })()}
             {displayedAccount && <SessionAccount engine={currentEngine} account={displayedAccount}
               disabled={blank ? Boolean(pending) || busy : configDisabled || readOnly}
               change={id => blank ? selectDraftProfile(engine, id) : perform('account', { profileId: id })}
@@ -1511,6 +1562,13 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
         setStagedCommand(null)
         commandPicker.stageText(text)
       }} />}
+    {planPreviewModal && <Modal open title={planPreviewModal.title} closeLabel={t('close')}
+      className="dchat-plan-preview-dialog" contentClassName="dchat-command-dialog-content"
+      onClose={() => setPlanPreviewModal(null)}>
+      <MarkdownDelegateProvider openFile={planPreview.openFile} openExternalLink={planPreview.openExternalLink}>
+        <MarkdownText text={normalizeMarkdownFileUrls(planPreviewModal.markdown)} labels={planPreview.labels} fileMentions={planPreview.fileMentions} />
+      </MarkdownDelegateProvider>
+    </Modal>}
     {commandDialog === 'compact' && <Modal open title={t('composer.compactTitle')} description={t('composer.compactDescription')}
       closeLabel={t('close')} onClose={() => setCommandDialog(null)} footer={<>
         <Button variant="outline" data-modal-autofocus onClick={() => setCommandDialog(null)}>{t('cancel')}</Button>

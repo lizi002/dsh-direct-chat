@@ -6,6 +6,7 @@ type Target = {
   engine: string
   cwd: string
   title?: string
+  alternateTitle?: string
   related?: unknown
   sessionGroup?: { id?: string; name?: string } | null
 }
@@ -81,9 +82,11 @@ export function searchManualTargetGroups<Row extends Target>(groups: readonly Wo
   for (const group of groups) {
     const filterTargets = (rows: readonly Row[], groupName?: string) => rows.filter(row => {
       if (relatedOnly && row.related !== true) return false
-      const text = terms.length ? searchText([group.title, group.cwd, groupName, row.cwd, row.title, row.id, row.engine,
-        engineLabel(engines, row.engine)].join('\n')) : ''
-      const matches = terms.every(term => text.includes(term))
+      const fields = [group.title, group.cwd, groupName, row.cwd, row.title, row.alternateTitle, row.id, row.engine,
+        engineLabel(engines, row.engine)].filter((v): v is string => typeof v === 'string' && v.length > 0)
+      const text = terms.length ? searchText(fields.join('\n')) : ''
+      const compact = terms.length ? fields.map(v => searchText(v).replace(/[^\S\n]+/g, '')).join('\n') : ''
+      const matches = terms.every(term => text.includes(term) || compact.includes(term))
       if (matches) hasMatches = true
       if (!matches && row.id === selectedId) outsideSearchId = selectedId
       return matches || row.id === selectedId

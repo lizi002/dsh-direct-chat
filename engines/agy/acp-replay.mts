@@ -1,4 +1,5 @@
-import { agyCommandExecution, agyCommandResult, agySearchPreview, agyToolActivity, agyToolError, agyToolTitle } from '../../server/agy-tool-activity.mjs'
+import { createReplayAccumulator } from '../acp/client.mjs'
+import { agyCommandExecution, agyCommandResult, agySearchPreview, agyToolActivity, agyToolError, agyToolTitle, extractAgyPlanEntries, extractAgyPlanMarkdown, type AgyPlanEntry } from '../../server/agy-tool-activity.mjs'
 import { appendExecutionText, completeExecution } from '../../server/command-execution.mjs'
 import { unwrapAgyUserText } from './user-text.mjs'
 import type { toolLocations } from '../../server/tool-preview.mjs'
@@ -24,6 +25,8 @@ export interface AgyUpdate extends Row, ToolFields {
   error?: string
   read?: NonNullable<ReturnType<typeof agySearchPreview>>['read']
   search?: NonNullable<ReturnType<typeof agySearchPreview>>['search']
+  planText?: string
+  entries?: readonly AgyPlanEntry[]
 }
 
 interface RawAgyUpdate extends Row, ToolFields {
@@ -120,8 +123,9 @@ export function newAgyToolUpdates(onAgentChange: () => void) {
   // Command output can span turns. Only worker invocations belong to the current turn.
   const executions = new Map<string, Execution | undefined>()
   const toolMeta = new Map<string, { name: string; args?: Row }>()
+  const planHashes = new Map<string, string>()
 
-  return (update: RawAgyUpdate, agentCalls?: Set<string>): AgyUpdate => {
+  return (update: RawAgyUpdate, agentCalls?: Set<string>, onPlan?: (entries: AgyPlanEntry[]) => void): AgyUpdate => {
     const { sessionUpdate } = update
     if (sessionUpdate !== 'tool_call' && sessionUpdate !== 'tool_call_update') return update as AgyUpdate
 
@@ -169,6 +173,20 @@ export function newAgyToolUpdates(onAgentChange: () => void) {
     const resolvedTitle = agyToolTitle(name, args, title)
     const toolError = agyToolError(status, rawOutput, content)
     const searchPreview = toolError ? undefined : agySearchPreview(name, args, rawOutput, content)
+    const planText = extractAgyPlanMarkdown(name, args)
+    const planEntries = onPlan ? extractAgyPlanEntries(name, args) : undefined
+    if (onPlan && planEntries) {
+      const hash = JSON.stringify(planEntries)
+      const key = toolCallId ?? '__plan__'
+      if (planHashes.get(key) !== hash) {
+        planHashes.set(key, hash)
+        if (planHashes.size > 128) {
+          const oldest = planHashes.keys().next()
+          if (!oldest.done) planHashes.delete(oldest.value)
+        }
+        onPlan(planEntries)
+      }
+    }
     const normalized: ToolUpdate = {
       sessionUpdate, toolCallId,
       ...(resolvedTitle !== undefined ? { title: resolvedTitle } : title !== undefined ? { title } : {}),
@@ -180,6 +198,7 @@ export function newAgyToolUpdates(onAgentChange: () => void) {
       ...(toolError ? { error: toolError } : {}),
       ...(searchPreview?.read ? { read: searchPreview.read } : {}),
       ...(searchPreview?.search ? { search: searchPreview.search } : {}),
+      ...(planText ? { planText } : {}),
     }
     return normalized
   }
@@ -187,7 +206,8 @@ export function newAgyToolUpdates(onAgentChange: () => void) {
 
 type ThoughtStep = { kind: 'thought'; text: string }
 type ToolStep = { kind: 'tool'; tool: ToolUpdate }
-type HistoryStep = ThoughtStep | ToolStep
+type PlanStep = { kind: 'plan'; entries: readonly AgyPlanEntry[] }
+type HistoryStep = ThoughtStep | ToolStep | PlanStep
 
 interface HistoryRow {
   role: 'user' | 'assistant'
@@ -195,103 +215,18 @@ interface HistoryRow {
   phase?: 'commentary'
   thought?: string
   tools?: ToolUpdate[]
+  plan?: readonly AgyPlanEntry[]
   steps?: HistoryStep[]
 }
 
-function newHistoryActivity() {
-  return { thought: '', tools: new Map<string, ToolUpdate>(), steps: [] as HistoryStep[], toolStepById: new Map<string, ToolStep>() }
-}
-
 export function createAgyReplay(): { receive(update: AgyUpdate): void; finish(): HistoryRow[] } {
-  const history: HistoryRow[] = []
-  let activity = newHistoryActivity()
-  let afterActivity = false
-
-  function markActivity() {
-    const last = history.at(-1)
-    if (last?.role === 'assistant' && last.text) {
-      last.phase = 'commentary'
-      afterActivity = true
-    }
+  const replay = createReplayAccumulator({
+    normalizeUpdate: update => update,
+    transformUserText: unwrapAgyUserText,
+    extractPlanEntries: () => undefined,
+  })
+  return {
+    receive: update => replay.receive(update as Record<string, unknown>),
+    finish: () => replay.finish() as HistoryRow[],
   }
-
-  function flushActivity(target?: HistoryRow) {
-    const thought = activity.thought.trim()
-    const tools = [...activity.tools.values()]
-    const steps = activity.steps
-      .map((step): HistoryStep => step.kind === 'thought' ? { kind: 'thought', text: step.text.trim() } : step)
-      .filter(step => step.kind !== 'thought' || step.text)
-    activity = newHistoryActivity()
-    afterActivity = false
-    if (!target && (thought || tools.length || steps.length)) {
-      target = { role: 'assistant', text: '' }
-      history.push(target)
-    }
-    if (!target) return
-    if (thought) target.thought = target.thought ? `${target.thought}\n\n${thought}` : thought
-    if (tools.length) target.tools = [...(target.tools || []), ...tools]
-    if (steps.length) target.steps = [...(target.steps || []), ...steps]
-  }
-
-  function receive(update: AgyUpdate): void {
-    if (update.sessionUpdate === 'agent_thought_chunk') {
-      const text = chunkText(update.content)
-      if (text) {
-        if (text.trim()) markActivity()
-        activity.thought += text
-        const last = activity.steps.at(-1)
-        if (last?.kind === 'thought') last.text += text
-        else activity.steps.push({ kind: 'thought', text })
-      }
-      return
-    }
-    if (isToolUpdate(update)) {
-      const { toolCallId } = update
-      if (!toolCallId) return
-      const current = activity.tools.get(toolCallId)
-      if (!current && update.sessionUpdate === 'tool_call_update') {
-        const stored = history.findLast(message => message.tools?.some(tool => tool.toolCallId === toolCallId))
-          ?.tools?.find(tool => tool.toolCallId === toolCallId)
-        if (stored) {
-          // History rows and their ordered steps share this tool object.
-          Object.assign(stored, update)
-          return
-        }
-      }
-      markActivity()
-      const nextTool = { ...current, ...update }
-      activity.tools.set(toolCallId, nextTool)
-      const existingStep = activity.toolStepById.get(toolCallId)
-      if (existingStep) existingStep.tool = nextTool
-      else {
-        const step: ToolStep = { kind: 'tool', tool: nextTool }
-        activity.toolStepById.set(toolCallId, step)
-        activity.steps.push(step)
-      }
-      return
-    }
-    const role = update.sessionUpdate === 'user_message_chunk' ? 'user'
-      : update.sessionUpdate === 'agent_message_chunk' ? 'assistant'
-      : undefined
-    if (!role) return
-    const text = chunkText(update.content)
-    if (role === 'user') flushActivity()
-    if (!text) return
-    const last = history.at(-1)
-    if (last?.role === role && !(role === 'assistant' && afterActivity)) {
-      last.text += text
-    } else {
-      const message: HistoryRow = { role, text }
-      if (role === 'assistant') flushActivity(message)
-      history.push(message)
-    }
-  }
-
-  function finish(): HistoryRow[] {
-    flushActivity()
-    return history.map(message => message.role === 'user' ? { ...message, text: unwrapAgyUserText(message.text) } : message)
-      .filter(message => message.text.trim() || message.thought || message.tools?.length)
-  }
-
-  return { receive, finish }
 }

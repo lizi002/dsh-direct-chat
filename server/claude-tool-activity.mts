@@ -43,13 +43,25 @@ const claudeKinds = new Map(Object.entries({
   WebSearch: 'search', WebFetch: 'fetch', EnterPlanMode: 'switch_mode', ExitPlanMode: 'switch_mode',
 }))
 
+const nonEmptyText = (value: unknown) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+
 export function claudeToolTitle(name: string | undefined, raw: unknown): string
 export function claudeToolTitle(name: unknown, raw: unknown): unknown
 export function claudeToolTitle(name: unknown, raw: unknown) {
   const input = fields(raw)
-  const detail = input?.file_path || input?.notebook_path || input?.filePath || input?.path || input?.command ||
-    input?.pattern || input?.url || input?.query || input?.description || input?.subagent_type || ''
-  return detail ? `${name}: ${titlePrefix(String(detail).replace(/\s+/g, ' ').trim(), 80)}` : (name || 'Tool')
+  const skill = nonEmptyText(input?.skill)
+  if (skill) {
+    const args = nonEmptyText(input?.args)
+    const detail = args ? `${skill} ${args}` : skill
+    return `${name || 'Skill'}: ${titlePrefix(detail, 80)}`
+  }
+  const detail = nonEmptyText(input?.file_path) || nonEmptyText(input?.notebook_path) || nonEmptyText(input?.filePath) ||
+    nonEmptyText(input?.path) || nonEmptyText(input?.command) || nonEmptyText(input?.pattern) || nonEmptyText(input?.url) ||
+    nonEmptyText(input?.query) || nonEmptyText(input?.description) || nonEmptyText(input?.subagent_type) ||
+    nonEmptyText(input?.subject) || nonEmptyText(input?.task_id) || nonEmptyText(input?.taskId) ||
+    nonEmptyText(input?.to) || nonEmptyText(input?.recipient) || nonEmptyText(input?.reason) ||
+    nonEmptyText(input?.name) || nonEmptyText(input?.prompt) || ''
+  return detail ? `${name || 'Tool'}: ${titlePrefix(detail, 80)}` : (name || 'Tool')
 }
 
 export function claudeToolDiffs(name: unknown, raw: unknown) {

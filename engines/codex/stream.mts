@@ -1,6 +1,6 @@
 import type { EngineUpdate } from '../types.mjs'
 import { appendExecutionText, completeExecution } from '../../server/command-execution.mjs'
-import { codexCommandActivity, codexExecution, codexFileActivity, codexWebSearchLabel, codexWebSearchTitle } from '../../server/codex-tool-activity.mjs'
+import { codexCommandActivity, codexExecution, codexFileActivity, codexMcpTitle, codexWebSearchLabel, codexWebSearchTitle } from '../../server/codex-tool-activity.mjs'
 
 type Phase = 'commentary' | 'final_answer'
 interface Item extends Record<string, unknown> {
@@ -131,7 +131,7 @@ export function codexStream({ publish, update }: { publish: Publish; update: Upd
     if (started) turn.items.set(item.id, item)
     const original = turn.items.get(item.id)
     let metadata: { kind: string; locations?: { path?: string }[] } = { kind: 'other' }
-    let title = item.tool ?? original?.tool ?? 'MCP tool'
+    let title = item.type === 'mcpToolCall' ? codexMcpTitle(item, original) : (item.tool ?? original?.tool ?? 'MCP tool')
     if (item.type === 'fileChange') {
       metadata = codexFileActivity(item.changes ?? original?.changes)
       title = 'File changes'

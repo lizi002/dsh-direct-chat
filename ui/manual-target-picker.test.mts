@@ -142,3 +142,16 @@ test('related-only filtering keeps group ancestry and pins only an eligible sele
   const notPinned = searchManualTargetGroups(nested, 'unmatched', engines, sibling.id, true)
   assert.deepEqual(notPinned, { groups: [], hasMatches: false, outsideSearchId: '' })
 })
+
+test('matches collapsed spaces per field and alternate titles without cross-field bleed', () => {
+  const spaced = { id: 'billing-1', title: 'cloud 现在的收费模块', alternateTitle: '收费模块试用审批流程', engine: 'claude', cwd: '/ops/licyo' }
+  const spacedGroups = manualTargetGroups([spaced], [{ workspaceId: 'licyo', title: 'Licyo Hub', path: '/ops/licyo' }], 'Default')
+  for (const query of ['cloud现在', 'claudecode', 'licyohub', '收费模块试用审批流程', '试用审批']) {
+    const result = searchManualTargetGroups(spacedGroups, query, engines, '')
+    assert.deepEqual(result.groups.flatMap(group => group.targets), [spaced], query)
+    assert.equal(result.hasMatches, true, query)
+  }
+  const crossField = searchManualTargetGroups(spacedGroups, 'cloud现在claudecode', engines, '')
+  assert.equal(crossField.hasMatches, false)
+  assert.deepEqual(crossField.groups, [])
+})

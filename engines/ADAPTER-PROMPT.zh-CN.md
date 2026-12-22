@@ -59,7 +59,8 @@
     - 可选 `skillsDir`（`{ env, subdir? }` 或 `(context) => env`），自动接入命名会话配置（按会话暂存选中 Skills 并在 `session/new`/`session/load` 透传 MCP 服务器，关闭时清理）
     - 自动生成的适配能力矩阵（`features`），在右下角新引擎加载清单卡、设置页 `✓ X/Y` 胶囊弹窗与输入框引擎菜单中展示 2 列 `✓ / —` 清单
     - 会话启用 DSH 模型源（`context.dsh`）时，自动接管 `model` 和 `reasoning_effort`（`category: 'thought_level'`）选择并按 `dshProtocol` 注入标准环境变量默认值（`ANTHROPIC_*` / `OPENAI_*` / `GEMINI_*`）
-  - 只需填写 `id`、`label`、`command`、`args`，按需补充 `meta`、`skillsDir`、`terminalResumeArgs`、`dshProtocol`、`env(context)`。
+  - 只需填写 `id`、`label`、`command`、`args`，按需补充 `meta`、`skillsDir`、`terminalResumeArgs`、`dshProtocol`、`env(context)`，或轻量钩子 `transformToolUpdate`、`transformUserText`、`autoApprovePermission`、`transformStartupError`。
+  - 若目标 CLI 在标准 ACP 之上还有专有选项、插话交接、段级用量或工具语义，直接基于 `dsh-direct-chat/acp` 导出的 `startAcpSession` / `createReplayAccumulator` / `normalizeAcpTurnUsage` 叠加适配；参考内置实现 [engines/agy/acp-adapter.mts](./agy/acp-adapter.mts)。
 - **如果不支持 ACP**：仅使用 `import type` 引入 `dsh-direct-chat/engine-types`，直接实现 `EngineDefinition` / `PermissionEngineDefinition`（必须实现 `id`、`label`、`start(context)`，返回 `EngineSession`：`id`、`options`、`prompt`、`configure`、`cancel`、`close`，若会发权限审批则实现 `approve`）。
 
 ### 3. 容易踩坑的强约束（务必遵守）

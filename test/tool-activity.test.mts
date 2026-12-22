@@ -57,6 +57,10 @@ test('derives Claude Read, Write, Edit, MultiEdit, Glob, and Grep activities and
   })
   assert.equal(claudeToolTitle('Glob', { pattern: '**/*.mjs' }), 'Glob: **/*.mjs')
   assert.equal(claudeToolTitle('WebFetch', { url: 'https://example.test' }), 'WebFetch: https://example.test')
+  assert.equal(claudeToolTitle('Skill', { skill: 'code-review' }), 'Skill: code-review')
+  assert.equal(claudeToolTitle('Skill', { skill: 'code-review', args: '--staged' }), 'Skill: code-review --staged')
+  assert.equal(claudeToolTitle('TaskUpdate', { subject: 'Fix search', taskId: '4' }), 'TaskUpdate: Fix search')
+  assert.equal(claudeToolTitle('CustomTool', { description: { nested: true }, name: 'fallback-name' }), 'CustomTool: fallback-name')
 
   assert.deepEqual(claudeToolActivity('Edit', { file_path: 'a.ts', old_string: 'old', new_string: 'new' }), {
     kind: 'edit',

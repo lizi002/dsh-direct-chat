@@ -9,7 +9,7 @@ import { messageClock, nativeUuid, openNativeDatabase } from '../../server/nativ
 import { unwrapAgyUserText } from './user-text.mjs'
 import { jsonLines } from '../../server/json-lines.mjs'
 import { metricCount, recentTranscript, recentTranscriptLines, summedUsage, totalInput, turnMetrics } from '../../server/persisted-metrics.mjs'
-import { agyCommandExecution, agySearchPreview, agyToolActivity, agyToolTitle, agyTranscriptCommandResult } from '../../server/agy-tool-activity.mjs'
+import { agyCommandExecution, agySearchPreview, agyToolActivity, agyToolTitle, agyTranscriptCommandResult, extractAgyPlanEntries, extractAgyPlanMarkdown, type AgyPlanEntry } from '../../server/agy-tool-activity.mjs'
 import { completeExecution } from '../../server/command-execution.mjs'
 import { agyAnnotations } from './archive.mjs'
 import { combinedTurnUsage, turnUsage } from '../common/turn-usage.mjs'
@@ -42,8 +42,9 @@ type TranscriptTool = ReturnType<typeof agyToolActivity> & {
   execution?: ReturnType<typeof completeExecution>
   read?: NonNullable<ReturnType<typeof agySearchPreview>>['read']
   search?: NonNullable<ReturnType<typeof agySearchPreview>>['search']
+  planText?: string
 }
-type TranscriptStep = { kind: 'thought'; text: string } | { kind: 'tool'; tool: TranscriptTool }
+type TranscriptStep = { kind: 'thought'; text: string } | { kind: 'tool'; tool: TranscriptTool } | { kind: 'plan'; entries: readonly AgyPlanEntry[] }
 type TranscriptMessage = {
   role: 'user' | 'assistant'
   text: string
@@ -51,6 +52,7 @@ type TranscriptMessage = {
   phase?: 'commentary'
   thought?: string
   tools?: TranscriptTool[]
+  plan?: readonly AgyPlanEntry[]
   steps?: TranscriptStep[]
   turnUsage?: ReturnType<typeof combinedTurnUsage>
 }
@@ -219,6 +221,8 @@ async function transcriptFileMessages(logFile: string) {
     const rows: TranscriptMessage[] = []
     const userSteps = new Map<number, number>()
     let pendingThought = ''
+    let pendingPlan: readonly AgyPlanEntry[] = []
+    let pendingPlanStep: Extract<TranscriptStep, { kind: 'plan' }> | undefined
     let pendingTools: TranscriptTool[] = []
     let pendingSteps: TranscriptStep[] = []
     let nextToolId = 0
@@ -246,7 +250,7 @@ async function transcriptFileMessages(logFile: string) {
       }
     }
     const flushTo = (target?: TranscriptMessage) => {
-      if (!pendingThought && !pendingTools.length && !pendingSteps.length) return
+      if (!pendingThought && !pendingPlan.length && !pendingTools.length && !pendingSteps.length) return
       if (!target) {
         target = { role: 'assistant', text: '' }
         rows.push(target)
@@ -254,6 +258,11 @@ async function transcriptFileMessages(logFile: string) {
       if (pendingThought) {
         target.thought = target.thought ? `${target.thought}\n\n${pendingThought}` : pendingThought
         pendingThought = ''
+      }
+      if (pendingPlan.length) {
+        target.plan = pendingPlan
+        pendingPlan = []
+        pendingPlanStep = undefined
       }
       if (pendingTools.length) {
         target.tools = [...(target.tools || []), ...pendingTools]
@@ -312,17 +321,29 @@ async function transcriptFileMessages(logFile: string) {
             const name = tc?.name as string
             const title = agyToolTitle(name, args, args?.toolSummary || name || 'Tool') ?? args?.toolSummary ?? name ?? 'Tool'
             const execution = agyCommandExecution(name, args)
+            const planText = extractAgyPlanMarkdown(name, args)
             const tool: TranscriptTool = {
               toolCallId: tc?.id || `tool-${nextToolId++}`,
               title,
               status: 'completed',
               ...agyToolActivity(name, args),
               ...(execution ? { execution } : {}),
+              ...(planText ? { planText } : {}),
             }
             toolBatch.tools.push(tool)
             toolBatch.meta.push({ name, args })
             pendingTools.push(tool)
             pendingSteps.push({ kind: 'tool', tool })
+            const planEntries = extractAgyPlanEntries(name, args)
+            if (planEntries) {
+              pendingPlan = planEntries
+              if (!pendingPlanStep) {
+                pendingPlanStep = { kind: 'plan', entries: planEntries }
+                pendingSteps.push(pendingPlanStep)
+              } else {
+                pendingPlanStep.entries = planEntries
+              }
+            }
           }
         }
       }

@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
 import {
-  Button, extractMarkdownPlainText, MarkdownDelegateProvider, MarkdownText, Modal, StateDot,
+  Button, extractMarkdownPlainText, FileTypeIcon, IconChevronRightOutlineRegular, IconEditOutlineRegular,
+  MarkdownDelegateProvider, MarkdownText, Modal, StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { NativeQuestionBoundary, planReviewActionsSlot, type NativeQuestionAnswer, type QuestionComposerSource, type QuestionTranslate } from './NativeQuestion.tsx'
 import { normalizeMarkdownFileUrls } from './file-references.mts'
-import { planReviewQuestion } from './plan-review.mts'
+import { planReviewQuestion, type SubmittedPlanCard } from './plan-review.mts'
 
 const noopSubscribe = () => () => {}
 const noopSnapshot = () => undefined
@@ -13,10 +14,16 @@ const openedSidebarPlans = new Set<string>()
 type Preview = Pick<ComponentProps<typeof MarkdownDelegateProvider>, 'openFile' | 'openExternalLink'> &
   Pick<ComponentProps<typeof MarkdownText>, 'labels' | 'fileMentions'>
 
-export function DirectPlanReview({ source, sessionId, requestKey, plan, disabled, submit, preview, openSidebar, autoOpen = false, t }: {
+export function DirectPlanReview({
+  source, sessionId, requestKey, plan, disabled, submit, preview, openSidebar, autoOpen = false,
+  headerExtra, headerTabs, requireFeedback = false, feedbackLabel, feedbackPlaceholder, sendFeedbackLabel, t,
+}: {
   source?: QuestionComposerSource | null; sessionId?: string | null; requestKey: string
   plan: Parameters<typeof planReviewQuestion>[0]; disabled?: boolean; submit(decision: string, note?: string): unknown
-  preview: Preview; openSidebar?(): void; autoOpen?: boolean; t: QuestionTranslate
+  preview: Preview; openSidebar?(): void; autoOpen?: boolean
+  headerExtra?: ReactNode; headerTabs?: ReactNode
+  requireFeedback?: boolean; feedbackLabel?: string; feedbackPlaceholder?: string; sendFeedbackLabel?: string
+  t: QuestionTranslate
 }) {
   const Composer = useSyncExternalStore(source?.subscribe ?? noopSubscribe, source?.getPlanSnapshot ?? noopSnapshot, noopSnapshot)
   const [dialog, setDialog] = useState<'preview' | 'revise' | null>(null)
@@ -63,7 +70,11 @@ export function DirectPlanReview({ source, sessionId, requestKey, plan, disabled
     setDialog(null)
   }
   const sendFeedback = () => {
-    void commit(plan.revise.value, feedback).then(() => setDialog(null), showError)
+    if (requireFeedback && !feedback.trim()) return
+    void commit(plan.revise.value, feedback).then(() => {
+      setFeedback('')
+      setDialog(null)
+    }, showError)
   }
   const answerNative = async (response: NativeQuestionAnswer) => {
     const answer = response?.answers?.[0]
@@ -79,30 +90,48 @@ export function DirectPlanReview({ source, sessionId, requestKey, plan, disabled
     openedSidebarPlans.add(identity)
     openSidebar()
   }, [autoOpen, openSidebar, plan.markdown, sessionId, requestKey])
-  const previewButton = plan.markdown && <Button size="sm" variant="outline" onClick={() => openSidebar ? openSidebar() : setDialog('preview')}>
-    {t('planReview.preview')}
-  </Button>
+  const previewButton = plan.markdown && (
+    <button type="button" className="dchat-plan-review-link" onClick={() => openSidebar ? openSidebar() : setDialog('preview')}>
+      {t('planReview.preview')}
+      <IconChevronRightOutlineRegular size={14} />
+    </button>
+  )
+  const actionsContent = (previewButton || headerExtra) ? <div className="dchat-plan-review-strip-actions">{previewButton}{headerExtra}</div> : null
   const fallback = () => {
     const summary = plan.markdown && extractMarkdownPlainText?.(plan.markdown, { mode: 'first-line' })
-    return <section className="dchat-approval dchat-plan-review" aria-label={heading} aria-busy={submitting}>
-      <div className="dchat-plan-review-heading">
-        <h3><StateDot state={submitting ? 'ongoing' : 'warning'} />{summary || heading}</h3>
-        {previewButton}
-      </div>
-      {plan.description && <p>{plan.description}</p>}
-      {error && dialog !== 'revise' && <p className="dchat-error" role="alert">{error}</p>}
-      <div className="dchat-approval-actions">
-        <Button size="sm" variant="outline" disabled={blocked} onClick={() => void requestChanges().catch(showError)}>
-          {reviseLabel}
-        </Button>
-        <Button size="sm" variant="primary" disabled={blocked} onClick={() => void commit(plan.approve.value).catch(showError)}>
-          {approveLabel}
-        </Button>
-      </div>
-    </section>
+    const desc = plan.description && plan.description !== summary ? plan.description : ''
+    return <div className="dchat-plan-review-frame" data-plan-review-key={key}>
+      <section className="dchat-plan-review-card" aria-label={heading} aria-busy={submitting}>
+        <div className="dchat-plan-review-strip">
+          <StateDot state={submitting ? 'ongoing' : 'warning'} />
+          <span>{t('planReview.title')}</span>
+          {actionsContent}
+        </div>
+        <div className="dchat-plan-review-summary">
+          <h3 className="dchat-plan-review-title">{summary || heading}</h3>
+          {desc && <p className="dchat-plan-review-desc">{desc}</p>}
+        </div>
+        <div className="dchat-plan-review-footer">
+          <div className="dchat-plan-review-feedback" role={error && dialog !== 'revise' ? 'alert' : 'status'}>
+            {dialog !== 'revise' ? error : ''}
+          </div>
+          <div className="dchat-plan-review-actions">
+            <Button size="sm" variant="outline" className="dchat-plan-review-discuss"
+              icon={<IconEditOutlineRegular size={14} />} disabled={blocked}
+              onClick={() => void requestChanges().catch(showError)}>
+              {reviseLabel}
+            </Button>
+            <Button size="sm" variant="primary" disabled={blocked} onClick={() => void commit(plan.approve.value).catch(showError)}>
+              {approveLabel}
+            </Button>
+          </div>
+        </div>
+      </section>
+    </div>
   }
 
   return <>
+    {headerTabs && <div className="dchat-plan-review-tabs">{headerTabs}</div>}
     {source && Composer && plan.markdown ? <NativeQuestionBoundary resetKey={key} composer={Composer} fallback={fallback}>
       <fieldset className="dchat-native-question dchat-plan-review-host" disabled={blocked}>
         <Composer key={key}
@@ -115,7 +144,7 @@ export function DirectPlanReview({ source, sessionId, requestKey, plan, disabled
             if (name === 'plan.discuss') return reviseLabel
             return source.t(name, params)
           }}
-          renderSlot={name => name === planReviewActionsSlot ? previewButton : null} />
+          renderSlot={name => name === planReviewActionsSlot ? actionsContent : null} />
       </fieldset>
     </NativeQuestionBoundary> : fallback()}
     <Modal open={dialog === 'preview'} title={t('planReview.preview')} onClose={closeDialog} closeLabel={t('close')}
@@ -128,14 +157,44 @@ export function DirectPlanReview({ source, sessionId, requestKey, plan, disabled
       className="dchat-command-dialog" contentClassName="dchat-command-dialog-content"
       footer={<>
         <Button variant="outline" disabled={submitting} onClick={closeDialog}>{t('cancel')}</Button>
-        <Button variant="primary" disabled={blocked} onClick={sendFeedback}>{reviseLabel}</Button>
+        <Button variant="primary" disabled={blocked || (requireFeedback && !feedback.trim())} onClick={sendFeedback}>
+          {sendFeedbackLabel || reviseLabel}
+        </Button>
       </>}>
       <label className="dchat-review-argument">
-        {t('planReview.feedback')}
+        {feedbackLabel || t('planReview.feedback')}
         <textarea data-modal-autofocus="" rows={4} disabled={submitting} value={feedback}
-          onChange={event => setFeedback(event.target.value)} />
+          placeholder={feedbackPlaceholder}
+          onChange={event => setFeedback(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              sendFeedback()
+            }
+          }} />
       </label>
       {error && <p className="dchat-error" role="alert">{error}</p>}
     </Modal>
   </>
+}
+
+export function SubmittedPlanCards({ plans, onOpen, t }: {
+  plans: readonly SubmittedPlanCard[]; onOpen(plan: SubmittedPlanCard): void; t: QuestionTranslate
+}) {
+  if (!plans.length) return null
+  return <div className="dchat-agy-cards" data-plan-artifacts>
+    {plans.map(plan => (
+      <button key={plan.key} type="button" className="dchat-agy-card" data-plan-card={plan.key}
+        aria-label={t('file.open', { path: plan.title })} onClick={() => onOpen(plan)}>
+        <span className="dchat-agy-card-icon" aria-hidden="true">
+          <FileTypeIcon kind="markdown" size={20} />
+        </span>
+        <span className="dchat-agy-card-details">
+          <span className="dchat-agy-card-title">{plan.title}</span>
+          <span className="dchat-agy-card-desc">{t('planReview.document')}</span>
+        </span>
+        <span className="dchat-agy-card-open">{t('planReview.open')}</span>
+      </button>
+    ))}
+  </div>
 }

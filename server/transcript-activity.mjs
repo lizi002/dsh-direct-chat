@@ -2,6 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { streamText } from "../shared/stream-text.mjs";
 import { commandExecution, completeExecution } from "./command-execution.mjs";
+import { textPrefix } from "./preview-text.mjs";
 import { historyQuestion } from "./question-history.mjs";
 import { toolDiffs, toolErrorText, toolLocations, toolRead, toolSearch } from "./tool-preview.mjs";
 function forkTailIndex(messages) {
@@ -35,6 +36,7 @@ function compactTool(tool) {
   const read = toolRead(tool.read);
   const search = toolSearch(tool.search);
   const error = toolErrorText(tool.error);
+  const planText = typeof tool.planText === "string" && tool.planText.trim() ? textPrefix(tool.planText, 128 * 1024) : void 0;
   return {
     ...tool.sessionUpdate ? { sessionUpdate: tool.sessionUpdate } : {},
     toolCallId: tool.toolCallId,
@@ -46,7 +48,8 @@ function compactTool(tool) {
     ...diffs ? { diffs } : {},
     ...read ? { read } : {},
     ...search ? { search } : {},
-    ...error ? { error } : {}
+    ...error ? { error } : {},
+    ...planText ? { planText } : {}
   };
 }
 function compactMessages(messages) {
