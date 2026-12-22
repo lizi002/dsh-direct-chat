@@ -409,7 +409,8 @@ esac\n`,{mode:0o700})
         assert.deepEqual(errors,[])
         assert.deepEqual((await list()).map(row=>row.id),[termId])
       }
-      const closing=panel.getByText('正在关闭终端…',{exact:true})
+      const closingTab=panel.getByRole('tab').getByText('正在关闭终端…',{exact:true})
+      const closingBody=panel.locator('p.dchat-preview-status').getByText('正在关闭终端…',{exact:true})
       let fail=true
       const attempted=Promise.withResolvers<void>()
       await page.route(url,async route=>{
@@ -422,7 +423,8 @@ esac\n`,{mode:0o700})
       })
       await closeTab.click({timeout:5000})
       try {
-        await closing.waitFor({timeout:5000})
+        await closingTab.waitFor({timeout:5000})
+        await closingBody.waitFor({timeout:5000})
         assert.equal(await closeTab.count(),0)
       } finally { attempted.resolve() }
       await panel.getByRole('alert').filter({hasText:'fixture-close-unavailable'}).waitFor({timeout:5000})

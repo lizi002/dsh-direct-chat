@@ -709,7 +709,8 @@ async function run({context,address,home,requests}: Options,{codexInputs,held,re
   }
   await recipient.hover()
   await draft.press('Tab')
-  assert.equal(await page.getByRole('dialog').count(),0)
+  assert.equal(await page.getByRole('dialog').and(page.locator(':not([data-shortcut-modal="sidebar"])')).count(),0)
+  assert.equal(await page.locator('[role="dialog"][aria-modal="true"]').count(),0)
   const addressed=await draft.inputValue()
   assert.ok(addressed.startsWith('转发给@会话「') && addressed.endsWith(`」[${b.id}] 后续文字`))
   assert.equal(await page.locator('[data-chat-send="request"]').count(),0)
