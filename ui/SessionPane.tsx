@@ -353,8 +353,6 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     const source = openEvents(id)
     const replies = createReplyStream<Session>(event => {
       if (event.type === 'snapshot') {
-        const { engine, cwd, title, parentId, handoffFrom, handoffContext } = event.data
-        onSession({ id, engine, cwd, title, parentId, handoffFrom, handoffContext })
         setStream({ id, phase: 'ready' })
         setInvalidEvent(false)
       }

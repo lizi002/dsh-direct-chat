@@ -170,7 +170,7 @@ async function checkBackgroundJob(page: Page, messages: ReturnType<typeof jsonRo
   await page.evaluate(detail => window.dispatchEvent(new CustomEvent('queue-fixture', { detail })), {
     messages: [...messages.slice(0, -1), { ...messages.at(-1), tools:[job] }],
   })
-  await page.getByRole('button',{name:'后台任务',exact:true}).click({timeout:5000})
+  await page.getByRole('button',{name:'展开或收起会话面板',exact:true}).click({timeout:5000})
   const dialog = page.getByRole('dialog').filter({hasText:'后台任务'})
   await dialog.getByText('fixture command',{exact:true}).click({timeout:5000})
   await dialog.getByText('fixture tail').first().waitFor({timeout:5000})

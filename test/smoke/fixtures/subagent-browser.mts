@@ -64,7 +64,7 @@ export async function checkSubagentViews(context: BrowserContext, address: strin
         assert.equal(stream.status(), 200)
         const status = (text:string) => page.locator('.dchat-transcript .dchat-status').getByText(text, {exact:true})
         if (engine === 'claude') {
-          const trigger = page.locator('button.dchat-agent-trigger')
+          const trigger = page.locator('button.dchat-session-panel-toggle')
           await trigger.focus({timeout:8000})
           await trigger.press('Enter')
           const row = page.locator('.dchat-agent-row').filter({hasText:'状态未知'})
@@ -85,9 +85,9 @@ export async function checkSubagentViews(context: BrowserContext, address: strin
         if (engine === 'agy') {
           await fixture.setRunning(true, false)
           await page.getByRole('button', {name:'返回父会话'}).click({timeout:5000})
-          const trigger = page.locator('button.dchat-agent-trigger')
+          const trigger = page.locator('button.dchat-session-panel-toggle')
           await trigger.press('Enter', {timeout:5000})
-          const panel = page.getByRole('dialog', {name:'子代理会话'})
+          const panel = page.getByRole('dialog', {name:'会话面板'})
           const rowStatus = panel.locator('.dchat-agent-status')
           await rowStatus.getByText('运行中', {exact:true}).waitFor({timeout:8000})
           if (screenshots) await page.screenshot({animations:'disabled', path:join(screenshots, `subagents-untimed-${width}.png`)})

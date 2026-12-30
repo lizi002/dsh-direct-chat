@@ -31,15 +31,15 @@ export function SessionPanelToggle({ open, mode, island, onToggle, t }: {
       <Button size="sm" className="dchat-session-panel-toggle" aria-label={t('sessionPanel.toggle')}
         aria-expanded={open} data-panel-mode={mode} data-island-active={showIsland || undefined}
         onClick={onToggle}>
+        <span className="dchat-session-panel-icon" aria-hidden="true">
+          <IconPanelLeftOutlineRegular size={16} />
+        </span>
         {showIsland && (
           <span className="dchat-session-island" aria-hidden="true">
             <StateDot state="ongoing" size={10} />
             <span className="dchat-session-island-count">{island.total}</span>
           </span>
         )}
-        <span className="dchat-session-panel-icon" aria-hidden="true">
-          <IconPanelLeftOutlineRegular size={16} />
-        </span>
       </Button>
     </Tooltip>
   )

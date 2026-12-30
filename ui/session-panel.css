@@ -20,6 +20,11 @@
   transform: scaleX(-1);
 }
 
+.dchat-header-actions .dchat-session-panel-toggle > .dchat-session-panel-icon,
+.dchat-header-actions .dchat-session-panel-toggle > .dchat-session-island {
+  display: inline-flex;
+}
+
 .dchat-session-island {
   display: inline-flex;
   align-items: center;
@@ -281,6 +286,11 @@
   max-height: min(38dvh, 320px);
   overflow: auto;
   overflow-wrap: anywhere;
+}
+
+.dchat-side-card .dchat-side-answer {
+  max-height: none;
+  overflow: visible;
 }
 
 .dchat-side-status {

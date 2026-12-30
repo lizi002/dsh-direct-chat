@@ -24,7 +24,7 @@ export function useSideQuestion(id: string | undefined, t: Translate, onFollowUp
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   useEffect(() => () => clearTimeout(copyTimer.current), [])
-  useEffect(() => { setCopied(false) }, [id, state?.updatedAt])
+  useEffect(() => { setCopied(false) }, [id, state?.question, state?.status])
 
   const hasCard = state !== null
   useEffect(() => {
