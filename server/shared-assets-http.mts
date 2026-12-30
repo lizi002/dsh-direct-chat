@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { RegisteredAssetEngine } from './asset-paths.mjs'
 import { body, json, reject } from './http.mjs'
 import {
   ALL_SKILL_ENGINES, cleanCacheOnlyOrphans, deleteSkill, linkGlobalInstructions,
@@ -12,6 +13,7 @@ import { HISTORY_ENGINES, type HistoryEngine as Engine } from './history-layout.
 
 type Services = {
   store: string
+  extraEngines?(): readonly RegisteredAssetEngine[]
   allEngineProfileLists(): Record<Engine, StoredProfile[]>
   closeIdleAdapters(engine: Engine): Promise<unknown>[]
   requireIdle(engines: readonly Engine[], afterClose: boolean): void
@@ -49,7 +51,9 @@ function cleanupTargets(value: unknown) {
 export async function handleSharedAssets(req: IncomingMessage, res: ServerResponse, url: URL, services: Services) {
   const { store, allEngineProfileLists } = services
   const home = homedir()
-  const homes = { home, dshHome: process.env.DSH_HOME || join(home, '.dsh') }
+  const extraEngines = services.extraEngines?.() ?? []
+  const skillEngineIds = [...new Set([...ALL_SKILL_ENGINES, ...extraEngines.map(e => e.id)])]
+  const homes = { home, dshHome: process.env.DSH_HOME || join(home, '.dsh'), extraEngines }
   const options = () => ({ ...homes, store, profilesByEngine: allEngineProfileLists() })
   const scan = () => scanSharedAssets(options())
   const reply = (result: object) => json(res, 200, { ...result, scan: scan() })
@@ -86,7 +90,7 @@ export async function handleSharedAssets(req: IncomingMessage, res: ServerRespon
       return reply(result)
     }
     case 'sync-skills':
-      return reply(syncSharedSkills({ ...options(), engines: selected(data.engines, ALL_SKILL_ENGINES), mode, logger: log('skills') }))
+      return reply(syncSharedSkills({ ...options(), engines: selected(data.engines, skillEngineIds), mode, logger: log('skills') }))
     case 'skill':
       return reply(saveSkill({ ...options(), name: data.name, content: data.content, engines: data.engines,
         isNew: Boolean(data.isNew), sourceEngine: typeof data.sourceEngine === 'string' ? data.sourceEngine : undefined,
@@ -103,7 +107,7 @@ export async function handleSharedAssets(req: IncomingMessage, res: ServerRespon
     case 'clean-orphans':
       return reply(cleanCacheOnlyOrphans({ ...options(), targets: cleanupTargets(data.targets) }))
     case 'link-instructions':
-      return reply(linkGlobalInstructions({ ...options(), engines: selected(data.engines, ALL_SKILL_ENGINES), logger: log('instructions') }))
+      return reply(linkGlobalInstructions({ ...options(), engines: selected(data.engines, skillEngineIds), logger: log('instructions') }))
     default: throw reject(404, 'Unknown endpoint')
   }
 }

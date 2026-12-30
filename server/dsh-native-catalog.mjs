@@ -130,6 +130,7 @@ function configuredPiRoute(ctx, entry, item, profile, rows, catalogs) {
   if (item.declared !== false) {
     if (!baseURL || profile.api === void 0 || !piKeyProtocols.has(profile.api)) return;
     const models = configuredModels.size ? new Set([...configuredModels.keys()].filter((id) => !advertised || advertised.has(id))) : advertised;
+    if (models && !models.size) return;
     return { ...base, models };
   }
   if (!catalogs.has(entry)) catalogs.set(entry, installedPiCatalog(ctx, entry));
@@ -170,6 +171,7 @@ function configuredPiRoute(ctx, entry, item, profile, rows, catalogs) {
       protocolEndpoints.set(protocols.codex, openAiCompletionsBase);
     }
   }
+  if (!modelRoutes.size) return;
   const gatewayMeta = piMultiProtocolGateways.has(item.provider) ? { sessionHeader: "x-opencode-session", fallbackOnForbidden: true } : void 0;
   return { ...base, modelRoutes, ...protocolEndpoints?.size ? { protocolEndpoints } : {}, ...gatewayMeta };
 }
@@ -186,7 +188,7 @@ function configuredDshNativeRoutes(ctx, onlyProvider, rows) {
   const routes = /* @__PURE__ */ new Map();
   const catalogs = /* @__PURE__ */ new Map();
   for (const item of directory) {
-    if (onlyProvider && onlyProvider !== item.provider || !active.has(item.provider) || item.error) continue;
+    if (onlyProvider && onlyProvider !== item.provider || !active.has(item.provider)) continue;
     const entry = entries.get(item.settingsNs);
     if (!entry) continue;
     const kind = adapterKinds.get(entry.options.name);

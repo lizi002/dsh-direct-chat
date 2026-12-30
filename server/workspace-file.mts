@@ -2,7 +2,7 @@ import type { Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { constants, type BigIntStats } from 'node:fs'
 import { open, opendir, realpath, type FileHandle } from 'node:fs/promises'
-import { basename, extname, isAbsolute, relative, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inside } from './workspace-contained.mjs'
 
@@ -25,6 +25,7 @@ type DownloadOptions = { privateRoot?: string; range?: string; headersOnly?: boo
 const limit = 512 * 1024
 const imageLimit = 8 * 1024 * 1024
 const documentLimit = 32 * 1024 * 1024
+const assetLimit = 4 * 1024 * 1024
 const pdfMime = 'application/pdf'
 const documentTypes = new Map(Object.entries({
   pdf: ['pdf', pdfMime],
@@ -285,6 +286,38 @@ async function convertOfficeDocument(cwd: string, requestedPath: unknown, scope:
 }
 
 const pdfSignature = (bytes: Uint8Array) => Buffer.from(bytes.subarray(0, 5)).toString('ascii') === '%PDF-'
+
+function relativeReference(reference: unknown) {
+  if (typeof reference !== 'string' || !reference || reference.length > 4096 || reference.includes('\0')) {
+    throw fail(400, 'Invalid asset reference')
+  }
+  const suffix = reference.search(/[?#]/u)
+  let path: string
+  try {
+    path = decodeURIComponent(suffix === -1 ? reference : reference.slice(0, suffix))
+  } catch {
+    throw fail(400, 'Invalid asset reference')
+  }
+  if (!path || path.length > 4096 || path.includes('\0') || path.includes('\\') ||
+      /^(?:[a-z][a-z\d+.-]*:|[/\\])/iu.test(path)) throw fail(400, 'Asset reference must be a relative path')
+  return path
+}
+
+// Read one local HTML dependency relative to the document, inside the same scope as the document itself.
+export async function readRelatedAsset(cwd: string, documentPath: unknown, reference: unknown,
+  scope?: FileScope, signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  const relativePath = relativeReference(reference)
+  const document = await openScopedFile(cwd, documentPath, scope)
+  let directory: string
+  try { directory = dirname(document.path) } finally { await document.handle.close() }
+  const asset = await openScopedFile(cwd, resolve(directory, relativePath), scope)
+  try {
+    if (asset.size > assetLimit) throw fail(413, 'The asset exceeds the 4 MiB preview limit')
+    signal?.throwIfAborted()
+    return await readPrefix(asset.handle, asset.size, signal)
+  } finally { await asset.handle.close() }
+}
 
 export async function sendDocument(response: MediaResponse, cwd: string, requestedPath: unknown, scope: FileScope | undefined,
   { officeKit, sessionId, signal, range }: DocumentOptions) {

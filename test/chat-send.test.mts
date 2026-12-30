@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { setImmediate } from 'node:timers/promises'
 import { createChatSend } from '../server/chat-send.mts'
 import { readTail } from '../server/chat-read.mjs'
 import { recentDshMessages } from '../server/dsh-message-source.mts'
@@ -11,11 +10,12 @@ import { createLiveSession, type Adapter } from '../server/live-session.mts'
 import type { ChatDelivery } from '../server/message-delivery.mjs'
 
 const adapter = ():Adapter => ({id:'run',options:[],prompt(){},configure(){return []},close(){},cancel(){}})
-const session = (id:string,engine:string) => createLiveSession({id,engine,createdAt:1,updatedAt:1,cwd:'/fixture',title:'Plan',messages:[]})
+const session = (id:string,engine:string,title='Plan') => createLiveSession({id,engine,createdAt:1,updatedAt:1,cwd:'/fixture',title,messages:[]})
 function setup() {
-  const a = session('a','agy'), b = session('b','codex'), c = session('c','codex')
+  const a = session('a','agy','Source'), b = session('b','codex','Plan'), c = session('c','codex','Frontend')
   const sessions = new Map([['a',a],['b',b]])
   const sent:ChatDelivery[] = []
+  let seq = 0
   const ready = adapter()
   a.adapter = ready
   function start(text='Send this to Codex') {
@@ -26,44 +26,53 @@ function setup() {
   }
   start()
   const gate = {beforeWrite:async()=>{},beforeRead:async()=>{}}
-  const flow = createChatSend({sessions,list:async()=>[...sessions.values()].map(({record:r})=>({id:r.id,engine:r.engine,title:r.title,
-    cwd:r.cwd,archived:r.archived,readOnly:r.resumable===false})),busy:s=>s.busy,changed(){},
+  const hostShutdown = new AbortController()
+  const flow = createChatSend({
+    sessions,
+    signal: hostShutdown.signal,
+    list:async()=>[...sessions.values()].map(({record:r})=>({id:r.id,engine:r.engine,title:r.title,
+      cwd:r.cwd,archived:r.archived,readOnly:r.resumable===false})),
+    busy:s=>s.busy,
+    changed(){},
     async recent({id}){await gate.beforeRead();const messages=sessions.get(id)!.record.messages;return {messages,total:messages.length}},
-    async deliver(input){await gate.beforeWrite();input.check();sent.push(input);return {deliveryId:'confirmed'}}})
+    async deliver(input){await gate.beforeWrite();input.check();sent.push(input);return {deliveryId:`confirmed-${++seq}`}},
+  })
   const invoke = (args:unknown={engine:'codex',text:'Draft'},signal=new AbortController().signal) => flow.call('a',ready,'send_to_session',args,signal)
   const read = (args:unknown={mode:'context'})=>flow.call('a',ready,'read_session',args,new AbortController().signal)
-  const approve = () => ({sourceSessionId:'a',requestId:flow.view(a)?.request?.id,action:'send',targetSessionId:'b',text:'Reviewed',remember:true})
-  return {a,b,c,sessions,sent,flow,invoke,read,approve,start,gate}
+  const approve = (targetSessionId='b', requestId=flow.view(a)?.requests?.[0]?.id, overrides:Record<string,unknown>={}) => ({
+    sourceSessionId:'a',requestId,action:'send',targetSessionId,text:'Reviewed',...overrides,
+  })
+  return {a,b,c,sessions,sent,flow,invoke,read,approve,start,gate,hostShutdown}
 }
 
 function hostFixture(text='send') {
-  const {flow,sent,gate}=setup()
+  const {flow,sent,gate,sessions,b,c}=setup()
   const source:{kind:string;rpcId?:string;principal?:unknown;directChatHandoff?:unknown}={kind:'user',rpcId:'rpc'}
   const events=[{type:'turn/start',data:{}},{type:'user/message',data:{source,id:'original',content:[{type:'text',text}]}}]
   const header:{id:string;cwd:string;origin?:string}={id:'dsh',cwd:'/project'}
-  const session={id:header.id,header,get seq(){return events.length},eventAt:(i:number)=>events[i]}
-  const agent={id:session.id,session,status:'running'}
+  const hostSession={id:header.id,header,get seq(){return events.length},eventAt:(i:number)=>events[i]}
+  const agent={id:hostSession.id,session:hostSession,status:'running'}
   const boundary:{openTurnStartSeq:number|null}={openTurnStartSeq:0}
   const shutdown=new AbortController()
   const execution=new AbortController()
   const archived:string[]=[]
   const tools=new Map<string,Parameters<NonNullable<DshChatHost['tools']>['register']>[0]>()
   const ctx={tools:{register(definition){tools.set(definition.name,definition);return ()=>{tools.delete(definition.name)}}},
-    agents:{get:()=>agent,currentInitiator:()=>agent,turnBoundaryOf:()=>boundary},sessions:{get:()=>session},
+    agents:{get:()=>agent,currentInitiator:()=>agent,turnBoundaryOf:()=>boundary},sessions:{get:()=>hostSession},
     workspaceRegistry:{archivedSessionIds:archived}} satisfies DshChatHost
-  const dispose=registerDshChatTool(ctx,shutdown.signal,flow.callNative)
-  function invoke(name='send_to_session') {
+  const dispose=registerDshChatTool(ctx,shutdown.signal,flow.callNative,flow.isLinked)
+  function invoke(name='send_to_session', args?:Record<string,unknown>) {
     const tool=tools.get(name)
     assert.ok(tool)
-    return tool.execute(name==='read_session'?{mode:'status'}:{engine:'codex',text:'Plan draft'},{agent,signal:execution.signal})
+    return tool.execute(args ?? (name==='read_session'?{mode:'status'}:{engine:'codex',text:'Plan draft'}),{agent,signal:execution.signal})
   }
-  function approval() {
+  function approval(index=0, overrides:Record<string,unknown>={}) {
     const sourceSessionId='native:dsh'
-    const requestId=flow.nativeRequests()[sourceSessionId]
+    const requestId=flow.nativeRequests()[sourceSessionId]?.[index]?.id
     assert.ok(requestId)
-    return {sourceSessionId,requestId,action:'send',text:'Reviewed',remember:false,targetSessionId:'b'}
+    return {sourceSessionId,requestId,action:'send',text:'Reviewed',targetSessionId:'b',...overrides}
   }
-  return {flow,sent,gate,invoke,approval,dispose,source,header,execution,shutdown,archived,boundary,events}
+  return {flow,sent,gate,sessions,b,c,invoke,approval,dispose,source,header,execution,shutdown,archived,boundary,events,agent}
 }
 
 test('consultation only exposes selected recent plain text, never expands status or consumes a send',async()=>{
@@ -90,18 +99,15 @@ test('consultation only exposes selected recent plain text, never expands status
   await assert.rejects(invoke({sessionId:'a',text:'test'}))
   await assert.rejects(invoke({text:'test'}))
   b.busy=false
-  const pending=invoke({sessionId:'b',text:'test'})
-  await setImmediate()
-  assert.deepEqual(flow.view(a)?.request?.targets.map(row=>row.id),['b'])
+  const reply = await invoke({sessionId:'b',text:'test'})
+  assert.match(reply,/pending send request/i)
+  assert.deepEqual(flow.view(a)?.requests?.[0]?.targets.map(row=>row.id),['b'])
   await flow.decide(approve())
-  await pending
   start('review @会话「Codex」[b]')
   await read()
-  const next=invoke({text:'test'})
-  await setImmediate()
-  assert.ok(flow.view(a)?.request)
-  await flow.decide({...approve(),action:'cancel'})
-  await next
+  assert.match(await invoke({text:'test'}),/pending send request/i)
+  assert.equal(flow.view(a)?.requests?.length,1)
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
   assert.equal(sent.length,1)
 })
 
@@ -163,14 +169,12 @@ test('live DSH reads touch only the visible tail and reject a changed log',async
 test('a CLI can use a bracket-encoded native ID with another marker, without broadening the send',async()=>{
   const {a,read,invoke,start,flow,sessions,approve}=setup()
   const id='native:'+'题'.repeat(100), encoded=encodeURIComponent(id)
-  sessions.set(id,session(id,'native'))
+  sessions.set(id,session(id,'native','DSH Thread'))
   start(`reference @session「Codex」[b] and send to @session「DSH」[${encoded}]`)
   assert.equal(JSON.parse(await read({mode:'status',sessionId:encoded})).sessionId,id)
-  const pending=invoke({sessionId:encoded,text:'ok'})
-  await setImmediate()
-  assert.deepEqual(flow.view(a)?.request?.targets.map(t=>t.id),[id])
-  await flow.decide({...approve(),action:'cancel'})
-  await pending
+  assert.match(await invoke({sessionId:encoded,text:'ok'}),/pending send request/i)
+  assert.deepEqual(flow.view(a)?.requests?.[0]?.targets.map(t=>t.id),[id])
+  await flow.decide(approve(id, flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
 })
 
 test('read-only targets cannot receive, and a changed binding invalidates in-flight reads',async()=>{
@@ -186,10 +190,9 @@ test('read-only targets cannot receive, and a changed binding invalidates in-fli
 test('native owner can read then send; relayed messages cannot authorize reads',async()=>{
   const f=hostFixture('review @session「Codex」[b]')
   assert.equal(JSON.parse(await f.invoke('read_session')).sessionId,'b')
-  const pending=f.invoke()
-  await setImmediate()
+  assert.match(await f.invoke(),/pending send request/i)
   await f.flow.decide(f.approval())
-  assert.match(await pending,/receipt/)
+  assert.equal(f.sent.length,1)
   f.source.directChatHandoff={}
   assert.match(await f.invoke('read_session'),/unavailable/)
 })
@@ -200,11 +203,9 @@ test('a recipient mention pins the current user choice even without tool selecto
   const marker='@会话「Codex · Plan」[b]'
   start(`把方案发给${marker}`)
   await assert.rejects(invoke({sessionId:'c',text:'Draft'}),{status:400})
-  const pending=invoke({text:'Draft'})
-  await setImmediate()
-  assert.deepEqual(flow.view(a)?.request?.targets.map(t=>t.id),['b'])
+  assert.match(await invoke({text:'Draft'}),/pending send request/i)
+  assert.deepEqual(flow.view(a)?.requests?.[0]?.targets.map(t=>t.id),['b'])
   await flow.decide(approve())
-  await pending
   for (const damaged of [marker+' @session「Plan」[c]',marker.slice(0,-1),'@会话「Plan」[%ZZ]']) {
     start(damaged)
     await assert.rejects(invoke(),{status:400})
@@ -240,72 +241,267 @@ test('native tool requires a current owner prompt, not a relay, guest, child or 
   assert.equal(f.sent.length,0)
 })
 
-test('native tool only exposes the matching owner preview, cannot opt into automatic delivery, closes on abort',async()=>{
-  for (const channel of ['execution','shutdown'] as const) {
-    const f=hostFixture()
-    const pending=f.invoke()
-    await setImmediate()
-    const choice=f.approval()
-    assert.equal(f.flow.nativePreview(choice.sourceSessionId,choice.requestId).text,'Plan draft')
-    assert.throws(()=>f.flow.nativePreview('native:other',choice.requestId),{status:409})
-    await assert.rejects(f.flow.decide({...choice,remember:true}),{status:400})
-    assert.match(await f.invoke(),/Nothing sent/)
-    f[channel].abort()
-    assert.match(await pending,/Nothing sent/)
-    assert.deepEqual(f.flow.nativeRequests(),{})
-    await assert.rejects(f.flow.decide(choice),{status:409})
-    assert.equal(f.sent.length,0)
-    f.dispose?.()
-  }
-})
-
-test('native delivery rechecks the owner event during target startup',async()=>{
+test('native pending requests survive turn end and execution abort, reject auto-send, and clear on shutdown',async()=>{
   const f=hostFixture()
-  const pending=f.invoke()
-  await setImmediate()
-  f.gate.beforeWrite=async()=>{f.events.push({type:'user/message',data:{source:f.source,id:'replacement',content:[{type:'text',text:'new prompt'}]}})}
-  await assert.rejects(f.flow.decide(f.approval()))
-  assert.match(await pending,/not confirmed/)
-  assert.equal(f.sent.length,0)
+  assert.match(await f.invoke(),/pending send request/i)
+  const choice=f.approval()
+  assert.equal(f.flow.nativePreview(choice.sourceSessionId,choice.requestId).text,'Plan draft')
+  assert.throws(()=>f.flow.nativePreview('native:other',choice.requestId),{status:409})
+  await assert.rejects(f.flow.decide({...choice,remember:true}),{status:400})
+  assert.match(await f.invoke(),/Nothing sent/)
+  f.execution.abort()
+  f.boundary.openTurnStartSeq=null
+  f.agent.status='idle'
+  assert.equal(f.flow.nativeRequests()[choice.sourceSessionId]?.[0]?.id,choice.requestId)
+  await f.flow.decide(choice)
+  assert.equal(f.sent.length,1)
+  assert.equal(f.flow.nativePeers()['native:dsh']?.[0]?.targetId,'b')
+  f.dispose?.()
+
+  const s=hostFixture()
+  assert.match(await s.invoke(),/pending send request/i)
+  const pending=s.approval()
+  s.shutdown.abort()
+  assert.deepEqual(s.flow.nativeRequests(),{})
+  await assert.rejects(s.flow.decide(pending),{status:409})
+  assert.equal(s.sent.length,0)
+  s.dispose?.()
 })
 
-test('only the owner can approve edited text, then authorize one unique target for this connection',async()=>{
-  const {a,b,c,sessions,sent,flow,invoke,approve,start}=setup()
-  const first=invoke()
-  await setImmediate()
+test('native owner check survives turn end but rejects archived or replaced owner events and prunes the request',async()=>{
+  const f=hostFixture()
+  assert.match(await f.invoke(),/pending send request/i)
+  const choice=f.approval()
+  f.boundary.openTurnStartSeq=null
+  f.agent.status='idle'
+  f.gate.beforeWrite=async()=>{f.events[1]={type:'user/message',data:{source:f.source,id:'replacement',content:[{type:'text',text:'new prompt'}]}}}
+  await assert.rejects(f.flow.decide(choice),{status:409})
+  assert.deepEqual(f.flow.nativeRequests(),{})
+  assert.equal(f.sent.length,0)
+
+  const a=hostFixture()
+  assert.match(await a.invoke(),/pending send request/i)
+  a.archived.push('dsh')
+  assert.deepEqual(a.flow.nativeRequests(),{})
+  a.dispose?.()
+  f.dispose?.()
+})
+
+test('native multi-mention creates one pending request per target and truncates status previews',async()=>{
+  const f=hostFixture('发给 @会话「Codex」[b] 和 @会话「Codex」[c]')
+  f.sessions.set('c',f.c)
+  const longText='x'.repeat(300)
+  assert.match(await f.invoke('send_to_session',{sessionId:'b',text:longText}),/pending send request/i)
+  assert.match(await f.invoke('send_to_session',{sessionId:'b',text:'dup'}),/Nothing sent/)
+  assert.match(await f.invoke('send_to_session',{sessionId:'c',text:'line1\nline2\nline3\nline4\nline5\nline6'}),/pending send request/i)
+  const list=f.flow.nativeRequests()['native:dsh']
+  assert.equal(list.length,2)
+  assert.equal(list[0].textTruncated,true)
+  assert.equal(Array.from(list[0].text).length,281)
+  assert.equal(list[0].text.endsWith('…'),true)
+  assert.equal(list[1].textTruncated,true)
+  assert.equal(list[1].text,'line1\nline2\nline3\nline4\nline5…')
+  assert.equal(f.flow.nativePreview('native:dsh',list[0].id).text,longText)
+  f.dispose?.()
+})
+
+test('native linked peers support read, multi-send without re-mention, and return reply',async()=>{
+  const f=hostFixture('send to @会话「Codex」[b] and @会话「Codex」[c]')
+  f.sessions.set('c',f.c)
+  await f.invoke('send_to_session',{sessionId:'b',text:'Task B'})
+  await f.invoke('send_to_session',{sessionId:'c',text:'Task C'})
+  await f.flow.decide(f.approval(0,{targetSessionId:'b'}))
+  await f.flow.decide(f.approval(0,{targetSessionId:'c'}))
+  assert.deepEqual(f.flow.nativePeers()['native:dsh']?.map(p=>p.targetId),['b','c'])
+
+  // Next turn without any @ mentions: read and multi-send both work for linked peers.
+  f.events.push({type:'turn/start',data:{}},{type:'user/message',data:{source:f.source,id:'follow',content:[{type:'text',text:'check progress'}]}})
+  f.boundary.openTurnStartSeq=2
+  f.b.record.messages=[{role:'user',text:'Task B',manualHandoff:{deliveryId:'confirmed-1'}},{role:'assistant',text:'Backend ready'}]
+  assert.deepEqual(JSON.parse(await f.invoke('read_session',{mode:'context',sessionId:'b'})).messages,[{role:'assistant',text:'Backend ready'}])
+  assert.match(await f.invoke('send_to_session',{sessionId:'b',text:'Next B'}),/pending send request/i)
+  assert.match(await f.invoke('send_to_session',{sessionId:'c',text:'Next C'}),/pending send request/i)
+  assert.equal(f.flow.nativeRequests()['native:dsh']?.length,2)
+
+  // Return completed reply from b back to native:dsh.
+  const peerB=f.flow.nativePeers()['native:dsh']?.find(p=>p.targetId==='b')
+  assert.ok(peerB && peerB.state==='done' && peerB.canReturn===true)
+  await f.flow.decide({sourceSessionId:'native:dsh',action:'return',peerId:peerB.id})
+  assert.equal(f.sent.at(-1)?.target.id,'native:dsh')
+  assert.equal(f.sent.at(-1)?.text,'Backend ready')
+  assert.equal(f.flow.nativePeers()['native:dsh']?.find(p=>p.targetId==='b')?.canReturn,false)
+  f.dispose?.()
+})
+
+test('non-blocking pending confirmations succeed after source turn finishes and next turn starts',async()=>{
+  const {a,b,sent,flow,invoke,approve,start}=setup()
+  assert.match(await invoke({engine:'codex',text:'Draft'}),/pending send request/i)
+  assert.equal(sent.length,0)
+  a.busy=false
+  a.turn=undefined
+  start('a later turn in the same session')
+  const choice=approve()
+  assert.ok(choice.requestId)
+  await flow.decide(choice)
+  assert.equal(sent.length,1)
+  assert.equal(sent[0].text,'Reviewed')
+  assert.equal(flow.view(a)?.requests,undefined)
+  assert.ok(flow.view(a)?.peers?.some(p=>p.title==='Plan' && !('autoSend' in p)))
+  assert.equal(b.record.id,'b')
+})
+
+test('busy targets keep draft in pending request, reject retry while busy, sync live state, and send once idle',async()=>{
+  const {a,b,sent,flow,invoke,approve,start}=setup()
+  a.clients.add({} as never)
+  b.busy=true
+  assert.match(await invoke({engine:'codex',text:'Draft'}),/busy/i)
+  const requestId=flow.view(a)?.requests?.[0]?.id
+  assert.ok(requestId)
+  assert.equal(flow.view(a)?.requests?.[0]?.targets[0].busy,true)
+  await assert.rejects(flow.decide(approve('b',requestId,{text:'Edited draft'})),{code:'handoff_target_busy'})
+  assert.equal(flow.view(a)?.requests?.[0]?.id,requestId)
+  assert.equal(flow.view(a)?.requests?.[0]?.text,'Edited draft')
+  b.busy=false
+  assert.deepEqual(flow.syncTargets(),[a])
+  assert.equal(flow.view(a)?.requests?.[0]?.targets[0].busy,false)
+  await flow.decide(approve('b',requestId,{text:'Edited draft'}))
+  assert.deepEqual(sent.map(i=>i.text),['Edited draft'])
+  assert.equal(flow.view(a)?.requests,undefined)
+  assert.equal(flow.view(a)?.peers?.[0]?.targetId,'b')
+  assert.equal('autoSend' in (flow.view(a)?.peers?.[0] ?? {}),false)
+})
+
+test('only the owner can approve edited text, then collaborate with multiple linked peers independently',async()=>{
+  const {a,b,c,sessions,sent,flow,invoke,read,approve,start}=setup()
+  assert.match(await invoke(),/pending send request/i)
   assert.equal(sent.length,0)
   const choice=approve()
   assert.ok(choice.requestId)
   await assert.rejects(flow.decide({...choice,targetSessionId:'c'}),{status:400})
   await assert.rejects(flow.decide({...choice,text:'/clear'}),{status:400})
+  await assert.rejects(flow.decide({...choice,remember:true}),{status:400})
+  await assert.rejects(flow.decide({...choice,remember:false}),{status:400})
   await assert.rejects(flow.decide({...choice,sourceSessionId:'b'}),{status:409})
   await flow.decide(choice)
-  assert.match(await first,/receipt: confirmed/)
   await assert.rejects(flow.decide(choice),{status:409})
   await assert.rejects(invoke(),{status:409})
   start()
-  assert.match(await invoke(),/receipt/)
+  assert.match(await invoke(),/pending send request/i)
+  assert.equal(sent.length,1)
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, {text:'Draft'}))
   assert.deepEqual(sent.map(i=>i.text),['Reviewed','Draft'])
+
+  // Link a second target 'c' without overwriting 'b'.
   sessions.set('c',c)
-  c.busy=true
-  start()
-  const ambiguous=invoke()
-  await setImmediate()
-  assert.deepEqual(flow.view(a)?.request?.targets.map(t=>[t.id,t.busy]),[['b',false],['c',true]])
-  await flow.decide({...approve(),action:'cancel'})
-  assert.match(await ambiguous,/Nothing sent/)
-  sessions.delete('c')
-  b.record.profileId='another'
-  start()
-  const changed=invoke()
-  await setImmediate()
-  assert.ok(flow.view(a)?.request)
-  a.turn?.cancelChatSend?.()
-  await changed
-  const grantId=flow.view(a)?.grant?.id
-  await flow.decide({sourceSessionId:'a',action:'revoke',grantId})
+  start('Send to @会话「Codex」[c]')
+  assert.match(await invoke({sessionId:'c',text:'To frontend'}),/pending send request/i)
+  await flow.decide(approve('c', flow.view(a)?.requests?.[0]?.id, {text:'Frontend reviewed'}))
+  assert.equal(flow.view(a)?.peers?.length,2)
+  start('Follow up @会话「Codex」[b]')
+  assert.match(await invoke({sessionId:'b',text:'B again'}),/pending send request/i)
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
+  start('Follow up @会话「Codex」[c]')
+  assert.match(await invoke({sessionId:'c',text:'C again'}),/pending send request/i)
+  await flow.decide(approve('c', flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
+
+  // Read linked peer without re-mention; unlinked session still fails closed.
+  start('check progress')
+  assert.equal(JSON.parse(await read({mode:'status',sessionId:'b'})).sessionId,'b')
+  await assert.rejects(read({mode:'status',sessionId:'unknown'}),{status:400})
+
+  // Disconnecting 'b' revokes its read access while keeping 'c'.
+  const peerB=flow.view(a)?.peers?.find(p=>p.title==='Plan')
+  const peerC=flow.view(a)?.peers?.find(p=>p.title==='Frontend')
+  assert.ok(peerB && peerC)
+  await flow.decide({sourceSessionId:'a',action:'revoke',grantId:peerB.id})
+  assert.deepEqual(flow.view(a)?.peers?.map(p=>p.id),[peerC.id])
+  start('check b after unlink')
+  await assert.rejects(read({mode:'status',sessionId:'b'}),{status:400})
+  assert.equal(JSON.parse(await read({mode:'status'})).sessionId,'c')
+  start('Another @会话「Codex」[c]')
+  assert.match(await invoke({sessionId:'c',text:'C needs confirm'}),/pending send request/i)
+  await flow.decide(approve('c', flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
+  start('Another @会话「Codex」[b]')
+  assert.match(await invoke({sessionId:'b',text:'B needs confirm'}),/pending send request/i)
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
+
+  // Target binding change invalidates an existing pending confirmation.
+  start('Send to @会话「Codex」[c]')
+  assert.match(await invoke({sessionId:'c',text:'Changed binding'}),/pending send request/i)
+  c.record.profileId='another'
+  await assert.rejects(flow.decide(approve('c', flow.view(a)?.requests?.[0]?.id, {text:'Changed binding'})),{status:409})
+  await flow.decide(approve('c', flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
+  await flow.decide({sourceSessionId:'a',action:'revoke',grantId:peerC.id})
   assert.equal(flow.view(a),undefined)
-  assert.equal(sent.length,2)
+})
+
+test('same-turn multi-send works for mentions and linked peers and always creates pending confirmations',async()=>{
+  const {a,c,sessions,sent,flow,invoke,approve,start}=setup()
+  sessions.set('c',c)
+  start('Send to @会话「Codex」[b]')
+  await invoke({sessionId:'b',text:'Seed'})
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, {text:'Seed'}))
+  start('Delegate to @会话「Codex」[b] and @会话「Codex」[c]')
+  assert.match(await invoke({sessionId:'b',text:'Task B'}),/pending send request/i)
+  assert.match(await invoke({sessionId:'c',text:'Task C'}),/pending send request/i)
+  await assert.rejects(invoke({sessionId:'b',text:'Dup B'}),{status:409})
+  assert.equal(sent.length,1)
+  await flow.decide(approve('c', flow.view(a)?.requests?.[1]?.id, {text:'Task C'}))
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
+
+  // Now both b and c are linked; sending to both WITHOUT re-mention succeeds in one turn.
+  start('发送吧')
+  assert.match(await invoke({sessionId:'c',text:'Linked C'}),/pending send request/i)
+  assert.match(await invoke({sessionId:'b',text:'Linked B'}),/pending send request/i)
+  assert.equal(flow.view(a)?.requests?.length,2)
+  await flow.decide(approve('c', flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
+
+  // Non-linked search still allows at most 1 attempt per turn.
+  start('Send once')
+  assert.match(await invoke({engine:'codex',text:'One'}),/pending send request/i)
+  await assert.rejects(invoke({engine:'codex',text:'Two'}),{status:409})
+})
+
+test('collaboration strip tracks live target completion, supports one-click return once, and clears on forget',async()=>{
+  const {a,b,sent,flow,invoke,approve,start}=setup()
+  a.clients.add({} as never)
+  assert.match(await invoke({sessionId:'b',text:'Implement'}),/pending send request/i)
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, {text:'Implement'}))
+  const peer = () => flow.view(a)?.peers?.[0]
+  assert.equal(peer()?.state,'idle')
+  assert.equal(peer()?.canReturn,false)
+
+  b.busy=true
+  assert.deepEqual(flow.syncTargets(),[a])
+  assert.equal(peer()?.state,'running')
+
+  b.record.messages=[
+    {role:'user',text:'Implement',manualHandoff:{deliveryId:'confirmed-1'}},
+    {role:'assistant',text:'All done'},
+  ]
+  b.busy=false
+  assert.deepEqual(flow.syncTargets(),[a])
+  assert.equal(peer()?.state,'done')
+  assert.equal(peer()?.canReturn,true)
+
+  // Source busy rejects return without losing canReturn.
+  a.busy=true
+  await assert.rejects(flow.decide({sourceSessionId:'a',action:'return',peerId:peer()!.id}),{code:'handoff_target_busy'})
+  assert.equal(peer()?.canReturn,true)
+
+  a.busy=false
+  await flow.decide({sourceSessionId:'a',action:'return',peerId:peer()!.id})
+  assert.equal(sent.at(-1)?.target.id,'a')
+  assert.equal(sent.at(-1)?.text,'All done')
+  assert.equal(peer()?.canReturn,false)
+  assert.equal(peer()?.state,'idle')
+  await assert.rejects(flow.decide({sourceSessionId:'a',action:'return',peerId:peer()!.id}),{status:409})
+
+  // Forgetting target 'b' removes it from 'a' collaboration strip.
+  flow.forget('b')
+  assert.equal(flow.view(a),undefined)
+  start()
 })
 
 test('forwarded or background turns, stale adapters, forged fields and non-text do not initiate sends',async()=>{
@@ -324,32 +520,25 @@ test('forwarded or background turns, stale adapters, forged fields and non-text 
   assert.equal(sent.length,0)
 })
 
-test('abort, busy destinations, permission revocation and turn changes during launch stop delivery',async()=>{
+test('abort during lookup, revocation before confirm, and forget stop or clear pending requests',async()=>{
   const {a,b,invoke,approve,flow,start,gate,sent}=setup()
   const abort=new AbortController()
-  const cancelled=invoke(undefined,abort.signal)
-  await setImmediate()
   abort.abort()
-  assert.match(await cancelled,/Nothing sent/)
+  await assert.rejects(invoke(undefined,abort.signal),{status:409})
   assert.equal(flow.view(a),undefined)
   start()
-  b.busy=true
-  await assert.rejects(invoke(),{code:'handoff_target_busy'})
-  b.busy=false
-  start()
-  const first=invoke()
-  await setImmediate()
+  assert.match(await invoke(),/pending send request/i)
   await flow.decide(approve())
-  await first
   start()
-  gate.beforeWrite=()=>flow.decide({sourceSessionId:'a',action:'revoke',grantId:flow.view(a)?.grant?.id})
-  await assert.rejects(invoke(),{status:409})
-  start()
-  gate.beforeWrite=async()=>start()
-  const stale=invoke()
-  await setImmediate()
-  await Promise.all([assert.rejects(flow.decide(approve()),{status:409}),assert.rejects(stale,{status:409})])
+  assert.match(await invoke(),/pending send request/i)
+  const secondId = flow.view(a)?.requests?.[0]?.id
+  await flow.decide({sourceSessionId:'a',action:'revoke',grantId:flow.view(a)?.peers?.[0]?.id})
+  assert.equal(flow.view(a)?.peers,undefined)
   assert.equal(sent.length,1)
+  assert.equal(flow.view(a)?.requests?.[0]?.id,secondId)
+  flow.forget('a')
+  assert.equal(flow.view(a),undefined)
+  b.busy=false
 })
 
 test('explicit workspace and session IDs narrow the picker without falling back to another match',async()=>{
@@ -357,19 +546,15 @@ test('explicit workspace and session IDs narrow the picker without falling back 
   sessions.set('c',c)
   b.record.cwd='C:\\Work\\First'
   const args={engine:'codex',title:'plan',cwd:'c:/work/First/',text:'Draft'}
-  const pending=invoke(args)
-  await setImmediate()
-  assert.deepEqual(flow.view(a)?.request?.targets.map(t=>t.id),['b'])
-  await flow.decide({...approve(),action:'cancel'})
-  await pending
+  assert.match(await invoke(args),/pending send request/i)
+  assert.deepEqual(flow.view(a)?.requests?.[0]?.targets.map(t=>t.id),['b'])
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
   start()
   assert.match(await invoke({...args,sessionId:'c'}),/No matching/)
   start()
-  const exact=invoke({sessionId:'c',text:'Draft'})
-  await setImmediate()
-  assert.deepEqual(flow.view(a)?.request?.targets.map(t=>t.id),['c'])
-  await flow.decide({...approve(),action:'cancel'})
-  await exact
+  assert.match(await invoke({sessionId:'c',text:'Draft'}),/pending send request/i)
+  assert.deepEqual(flow.view(a)?.requests?.[0]?.targets.map(t=>t.id),['c'])
+  await flow.decide(approve('c', flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
 })
 
 test('loopback MCP exposes only send and selected reads and revokes adapter capabilities',async t=>{
@@ -395,4 +580,241 @@ test('loopback MCP exposes only send and selected reads and revokes adapter capa
   assert.equal((await post(tools[0],'tools/call')).status,401)
   assert.match(await (await post(tools[1],'tools/call')).text(),/"text":"b"/)
   await second.close()
+})
+
+test('an exact mention marker ignores model-supplied label filters, pins resolved title/engine, and still requires confirmation', async () => {
+  const {a, sent, flow, invoke, approve, start} = setup()
+  start('请发送 @会话「Claude Code」[b]')
+  assert.match(await invoke({ sessionId: 'b', engine: 'claude', title: 'Claude Code', cwd: '/wrong/workspace', text: 'Draft' }),/pending send request/i)
+  const preview = flow.view(a)?.requests?.[0]
+  assert.ok(preview)
+  assert.equal(preview.pinned, true)
+  assert.equal(preview.title, 'Plan')
+  assert.equal(preview.engine, 'codex')
+  assert.deepEqual(preview.targets.map(t => t.id), ['b'])
+  await flow.decide(approve())
+  assert.equal(sent.length, 1)
+  start('再发一次 @会话「Claude Code」[b]')
+  assert.match(await invoke({ sessionId: 'b', title: 'Claude Code', text: 'Follow-up' }),/pending send request/i)
+  assert.equal(sent.length, 1)
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, {action:'cancel'}))
+  start('请发送 @session「Codex」[b]')
+  await assert.rejects(invoke({ sessionId: 'c', text: 'Draft' }), { status: 400 })
+})
+
+test('distinct explicit sessionIds allow up to 3 pending requests before linking, and explicit @ read links without return tracking', async () => {
+  const { a, b, c, sessions, flow, invoke, read, approve, start, sent } = setup()
+  const d = session('d', 'codex', 'QA')
+  const e = session('e', 'codex', 'Ops')
+  sessions.set('c', c)
+  sessions.set('d', d)
+  sessions.set('e', e)
+
+  // Before any link or @ mention (e.g. after restart), 3 distinct sessionIds succeed in 1 turn; dup & 4th throw quota error.
+  start('派发 R3 R4')
+  assert.match(await invoke({ sessionId: 'b', text: 'R3' }), /pending send request/i)
+  assert.match(await invoke({ sessionId: 'c', text: 'R4' }), /pending send request/i)
+  await assert.rejects(invoke({ sessionId: 'b', text: 'Dup' }), { code: 'chat_send_quota_exceeded', status: 409 })
+  assert.match(await invoke({ sessionId: 'd', text: 'QA' }), /pending send request/i)
+  await assert.rejects(invoke({ sessionId: 'e', text: 'Fourth' }), { code: 'chat_send_quota_exceeded', status: 409 })
+  assert.equal(flow.view(a)?.requests?.length, 3)
+  assert.equal(sent.length, 0)
+  for (const req of [...(flow.view(a)?.requests ?? [])]) {
+    await flow.decide(approve(req.targets[0].id, req.id, { action: 'cancel' }))
+  }
+
+  // Explicit @ read links onto the collaboration strip with canReturn: false.
+  b.record.messages = [{ role: 'assistant', text: 'Initial' }]
+  start('先读 @会话「Codex」[b]')
+  assert.equal(JSON.parse(await read({ mode: 'status' })).sessionId, 'b')
+  const linked = flow.view(a)?.peers?.[0]
+  assert.ok(linked)
+  assert.equal(linked.targetId, 'b')
+  assert.equal('autoSend' in linked, false)
+  assert.equal(linked.canReturn, false)
+
+  // Next turn without @ can read b directly.
+  start('继续看看')
+  assert.equal(JSON.parse(await read({ mode: 'status', sessionId: 'b' })).sessionId, 'b')
+
+  // Later confirmed send preserves peer ID and upgrades it with delivery/return tracking.
+  await invoke({ sessionId: 'b', text: 'Go' })
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, { text: 'Go' }))
+  assert.equal(flow.view(a)?.peers?.[0]?.id, linked.id)
+  b.record.messages = [{ role: 'user', text: 'Go', manualHandoff: { deliveryId: 'confirmed-1' } }, { role: 'assistant', text: 'Done' }]
+  assert.equal(flow.view(a)?.peers?.[0]?.canReturn, true)
+})
+
+test('native distinct sessionIds allow multi-send before linking, report clear quota errors, and link on @ read', async () => {
+  const f = hostFixture('先读 @会话「Codex」[b]')
+  f.sessions.set('c', f.c)
+  assert.equal(JSON.parse(await f.invoke('read_session', { mode: 'status', sessionId: 'b' })).sessionId, 'b')
+  assert.equal(f.flow.nativePeers()['native:dsh']?.[0]?.targetId, 'b')
+  assert.equal('autoSend' in (f.flow.nativePeers()['native:dsh']?.[0] ?? {}), false)
+  assert.equal(f.flow.nativePeers()['native:dsh']?.[0]?.canReturn, false)
+
+  f.events.push({ type: 'turn/start', data: {} }, { type: 'user/message', data: { source: f.source, id: 'm2', content: [{ type: 'text', text: '派发' }] } })
+  f.boundary.openTurnStartSeq = 2
+  assert.match(await f.invoke('send_to_session', { sessionId: 'b', text: 'Task B' }), /pending send request/i)
+  assert.match(await f.invoke('send_to_session', { sessionId: 'c', text: 'Task C' }), /pending send request/i)
+  assert.match(await f.invoke('send_to_session', { sessionId: 'b', text: 'Dup B' }), /Send limit reached/)
+  assert.equal(f.flow.nativeRequests()['native:dsh']?.length, 2)
+  f.dispose?.()
+})
+
+test('one-click return caps oversized replies above 64KB to 12,000 chars preserving head, tail, and rawText integrity', async () => {
+  const { a, b, sent, flow, invoke, approve, gate } = setup()
+  assert.match(await invoke({ sessionId: 'b', text: 'Run full report' }), /pending send request/i)
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, { text: 'Run full report' }))
+  const peer = () => flow.view(a)?.peers?.[0]
+  assert.ok(peer())
+
+  // >64KB reply with astral characters (surrogate pairs) spanning the cut boundaries.
+  const huge = `HEAD_SUMMARY\n${'😀'.repeat(35_000)}\nTAIL_CONCLUSION`
+  assert.ok(huge.length > 64 * 1024)
+  b.record.messages = [
+    { role: 'user', text: 'Run full report', manualHandoff: { deliveryId: 'confirmed-1' } },
+    { role: 'assistant', text: huge },
+  ]
+  assert.equal(peer()?.canReturn, true)
+
+  a.busy = false
+  // Mutating the underlying full message mid-delivery must fail the rawText integrity check.
+  gate.beforeWrite = async () => { b.record.messages[1] = { role: 'assistant', text: `${huge}!` } }
+  await assert.rejects(flow.decide({ sourceSessionId: 'a', action: 'return', peerId: peer()!.id }), { status: 409 })
+  assert.equal(peer()?.canReturn, true)
+
+  gate.beforeWrite = async () => {}
+  b.record.messages[1] = { role: 'assistant', text: huge }
+  await flow.decide({ sourceSessionId: 'a', action: 'return', peerId: peer()!.id })
+  const returned = sent.at(-1)?.text ?? ''
+  assert.ok(returned.length <= 12_000)
+  assert.match(returned, /^HEAD_SUMMARY\n/)
+  assert.match(returned, /回传正文过长已截断/)
+  assert.match(returned, /\nTAIL_CONCLUSION$/)
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(returned), false)
+  assert.equal(peer()?.canReturn, false)
+})
+
+test('cold peer target does not throw in view/syncTargets/nativePeers and hydrates on return', async () => {
+  const { a, b, sent, flow, invoke, approve } = setup()
+  assert.match(await invoke({ sessionId: 'b', text: 'Run job' }), /pending send request/i)
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, { text: 'Run job' }))
+
+  const savedB = [
+    { role: 'user' as const, text: 'Run job', manualHandoff: { deliveryId: 'confirmed-1' } },
+    { role: 'assistant' as const, text: 'Reply from B' },
+  ]
+  b.record.messages = savedB
+  a.busy = false
+  // syncTargets must capture knownReply even when source has no live SSE clients.
+  assert.equal(a.clients.size, 0)
+  flow.syncTargets()
+
+  // Evict B to cold (matching session-storage makeCold).
+  Object.defineProperty(b.record, 'messages', {
+    configurable: true,
+    enumerable: false,
+    get() { throw new Error('Load conversation before reading messages') },
+  })
+
+  const peer = flow.view(a)?.peers?.[0]
+  assert.ok(peer)
+  assert.equal(peer.state, 'done')
+  assert.equal(peer.canReturn, true)
+  assert.doesNotThrow(() => flow.syncTargets())
+  assert.doesNotThrow(() => flow.nativePeers())
+
+  let loaded = 0
+  const load = (record: typeof b.record) => {
+    if (record === b.record) {
+      loaded++
+      Object.defineProperty(b.record, 'messages', {
+        value: savedB,
+        configurable: true,
+        enumerable: true,
+        writable: true,
+      })
+    }
+    return undefined
+  }
+  await flow.decide(
+    { sourceSessionId: 'a', action: 'return', peerId: peer.id },
+    load,
+  )
+  assert.equal(loaded, 1)
+  assert.equal(sent.at(-1)?.target.id, 'a')
+  assert.equal(sent.at(-1)?.text, 'Reply from B')
+  assert.equal(flow.view(a)?.peers?.[0]?.canReturn, false)
+})
+
+test('cold reloaded source session matches pending send by value and rejects altered text', async () => {
+  const { a, sent, flow, invoke, approve, start } = setup()
+  const original = { role: 'user' as const, text: 'Send this to Codex', timestamp: 123 }
+  a.record.messages = [original]
+  a.turn = { userMessage: original }
+  assert.match(await invoke({ sessionId: 'b', text: 'Draft' }), /pending send request/i)
+  const requestId = flow.view(a)?.requests?.[0]?.id
+  assert.ok(requestId)
+  a.busy = false
+  a.turn = undefined
+
+  Object.defineProperty(a.record, 'messages', {
+    configurable: true,
+    enumerable: false,
+    get() { throw new Error('Load conversation before reading messages') },
+  })
+  const clonedLoad = (record: typeof a.record) => {
+    if (record === a.record) {
+      Object.defineProperty(a.record, 'messages', {
+        value: [{ ...original }],
+        configurable: true,
+        enumerable: true,
+        writable: true,
+      })
+    }
+    return undefined
+  }
+  await flow.decide(
+    approve('b', requestId, { text: 'Confirmed' }),
+    clonedLoad,
+  )
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].text, 'Confirmed')
+
+  // Altered reloaded message must still reject with 409 and remove the request.
+  start('Original text')
+  a.record.messages[a.record.messages.length - 1] = { role: 'user', text: 'Original text', timestamp: 456 }
+  a.turn = { userMessage: a.record.messages.at(-1)! }
+  assert.match(await invoke({ sessionId: 'b', text: 'Second' }), /pending send request/i)
+  const secondId = flow.view(a)?.requests?.[0]?.id
+  assert.ok(secondId)
+  a.busy = false
+  a.turn = undefined
+  const altered = a.record.messages.map((m, i, arr) => i === arr.length - 1 ? { ...m, text: 'Tampered' } : { ...m })
+  Object.defineProperty(a.record, 'messages', {
+    configurable: true,
+    enumerable: false,
+    get() { throw new Error('Load conversation before reading messages') },
+  })
+  const alteredLoad = (record: typeof a.record) => {
+    if (record === a.record) {
+      Object.defineProperty(a.record, 'messages', {
+        value: altered,
+        configurable: true,
+        enumerable: true,
+        writable: true,
+      })
+    }
+    return undefined
+  }
+  await assert.rejects(
+    flow.decide(
+      approve('b', secondId, { text: 'Second' }),
+      alteredLoad,
+    ),
+    { status: 409 },
+  )
+  assert.equal(flow.view(a)?.requests, undefined)
+  assert.equal(sent.length, 1)
 })

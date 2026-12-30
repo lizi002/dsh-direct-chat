@@ -1,3 +1,4 @@
+import type { ChatSendStatusItem } from './chat-send.mts'
 import { nativeApprovalDetail, nativeQuestionsToSchema } from './elicitation.mts'
 
 type Permission = {
@@ -14,8 +15,8 @@ type NativePending = { key: string } & (
   | { kind: 'approval'; callId?: string | null; toolName?: string; reason?: unknown; displayReason?: unknown; answer?: (choice: string) => unknown }
   | { kind: 'question'; questions?: readonly (NativeQuestion | null | undefined)[]; answer?: (choice: QuestionAnswer) => unknown; cancel?: () => unknown }
 )
-type DirectItem = { id: string; kind: 'direct'; state: string; permissions: readonly Permission[]; elicitations: readonly Elicitation[] }
-type NativeItem = { id: string; kind: 'native'; state: string; nativePending?: NativePending | null }
+type DirectItem = { id: string; kind: 'direct'; state: string; permissions: readonly Permission[]; elicitations: readonly Elicitation[]; chatSends?: readonly ChatSendStatusItem[] }
+type NativeItem = { id: string; kind: 'native'; state: string; nativePending?: NativePending | null; chatSends?: readonly ChatSendStatusItem[] }
 type TaskItem = DirectItem | NativeItem
 type EntryBase = { key: string; kindLabel: string }
 type NativeElicitation = Elicitation & {
@@ -30,6 +31,8 @@ type TaskEntry = EntryBase & (
   | { kind: 'elicitation'; ownerKind: 'direct'; item: DirectItem; elicit: Elicitation }
   | { kind: 'permission' | 'native-review'; ownerKind: 'native'; item: NativeItem; nativePending: Extract<NativePending, { kind: 'approval' }>; perm: Permission }
   | { kind: 'elicitation'; ownerKind: 'native'; item: NativeItem; nativePending: Extract<NativePending, { kind: 'question' }>; elicit: NativeElicitation }
+  | { kind: 'chat-send'; ownerKind: 'direct'; item: DirectItem; request: ChatSendStatusItem }
+  | { kind: 'chat-send'; ownerKind: 'native'; item: NativeItem; request: ChatSendStatusItem }
 )
 
 export function buildPetTaskEntries(item: TaskItem | null | undefined, t: (key: string) => string): TaskEntry[] {
@@ -54,6 +57,16 @@ export function buildPetTaskEntries(item: TaskItem | null | undefined, t: (key: 
         ? { kind: 'plan-review', ownerKind: 'direct', item, key, kindLabel }
         : { kind: 'elicitation', ownerKind: 'direct', item, elicit, key, kindLabel })
     }
+    for (const request of item.chatSends ?? []) {
+      list.push({
+        kind: 'chat-send',
+        ownerKind: 'direct',
+        item,
+        request,
+        key: `direct:${item.id}:chat-send:${request.id}`,
+        kindLabel: t('pet.kindChatSend'),
+      })
+    }
     return list
   }
   const p = item.nativePending
@@ -64,43 +77,52 @@ export function buildPetTaskEntries(item: TaskItem | null | undefined, t: (key: 
       key: `native:${item.id}:${p.key}`,
       kindLabel: t('pet.reviewPlan'),
     })
-    return list
+  } else if (p && typeof p.answer === 'function') {
+    if (p.kind === 'approval') {
+      list.push({
+        kind: p.callId != null ? 'native-review' : 'permission',
+        ownerKind: 'native',
+        item,
+        nativePending: p,
+        perm: {
+          id: p.key,
+          title: p.toolName || t('permission.tool'),
+          detail: nativeApprovalDetail(p),
+          options: [
+            { optionId: 'allowed-once', name: t('approval.allowOnce'), kind: 'allow_once' },
+            { optionId: 'rejected', name: t('approval.reject'), kind: 'reject' },
+          ],
+        },
+        key: `native:${item.id}:${p.key}`,
+        kindLabel: t('pet.kindApproval'),
+      })
+    } else if (p.kind === 'question' && Array.isArray(p.questions) && p.questions.length > 0) {
+      const questions: readonly (NativeQuestion | null | undefined)[] = p.questions
+      list.push({
+        kind: 'elicitation',
+        ownerKind: 'native',
+        item,
+        nativePending: p,
+        elicit: {
+          id: p.key,
+          mode: 'form',
+          message: questions[0]?.question || t('question.title'),
+          questionCount: questions.length,
+          requestedSchema: nativeQuestionsToSchema(questions),
+        },
+        key: `native:${item.id}:${p.key}`,
+        kindLabel: t('pet.kindQuestion'),
+      })
+    }
   }
-  if (!p || typeof p.answer !== 'function') return list
-  if (p.kind === 'approval') {
+  for (const request of item.chatSends ?? []) {
     list.push({
-      kind: p.callId != null ? 'native-review' : 'permission',
+      kind: 'chat-send',
       ownerKind: 'native',
       item,
-      nativePending: p,
-      perm: {
-        id: p.key,
-        title: p.toolName || t('permission.tool'),
-        detail: nativeApprovalDetail(p),
-        options: [
-          { optionId: 'allowed-once', name: t('approval.allowOnce'), kind: 'allow_once' },
-          { optionId: 'rejected', name: t('approval.reject'), kind: 'reject' },
-        ],
-      },
-      key: `native:${item.id}:${p.key}`,
-      kindLabel: t('pet.kindApproval'),
-    })
-  } else if (p.kind === 'question' && Array.isArray(p.questions) && p.questions.length > 0) {
-    const questions: readonly (NativeQuestion | null | undefined)[] = p.questions
-    list.push({
-      kind: 'elicitation',
-      ownerKind: 'native',
-      item,
-      nativePending: p,
-      elicit: {
-        id: p.key,
-        mode: 'form',
-        message: questions[0]?.question || t('question.title'),
-        questionCount: questions.length,
-        requestedSchema: nativeQuestionsToSchema(questions),
-      },
-      key: `native:${item.id}:${p.key}`,
-      kindLabel: t('pet.kindQuestion'),
+      request,
+      key: `native:${item.id}:chat-send:${request.id}`,
+      kindLabel: t('pet.kindChatSend'),
     })
   }
   return list

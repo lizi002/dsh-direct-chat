@@ -272,3 +272,48 @@ test('paginated Codex history respects end_byte_offset on .jsonl.zst and rejects
   const safeRows = await messages({ file: leafFile })
   assert.deepEqual(safeRows.map(r => r.text), ['safe leaf'])
 })
+
+test('replays MCP results, cleaned errors, and file change diffs', async t => {
+  const rows = await replay(t, [
+    event('item_completed', { item: {
+      type: 'McpToolCall', id: 'mcp-detail', server: 'gitee', tool: 'get_pull_detail',
+      arguments: { owner: 'acme', repo: 'app', number: 2 }, status: 'completed',
+      result: { content: [{ type: 'text', text: '{"number":2,"state":"open"}' }] },
+    } }),
+    event('item_completed', { item: {
+      type: 'McpToolCall', id: 'mcp-review', server: 'gitee', tool: 'manage_pull_review',
+      arguments: { owner: 'acme', repo: 'app', number: 2, action: 'approve' }, status: 'completed',
+      result: { content: [{ type: 'text', text: 'Operation completed successfully' }] },
+    } }),
+    event('item_completed', { item: {
+      type: 'McpToolCall', id: 'mcp-merge', server: 'gitee', tool: 'merge_pull',
+      arguments: { owner: 'acme', repo: 'app', number: 2 }, status: 'failed',
+      error: { message: 'tool call error: tool call failed for `gitee/merge_pull`\n\nCaused by:\n    Mcp error: -32603: API returned error status: 405' },
+    } }),
+    event('item_completed', { item: {
+      type: 'FileChange', id: 'patch-1', status: 'completed',
+      changes: { 'src/a.ts': { type: 'update', unified_diff: '@@ -1,2 +1,2 @@\n-const a = 1\n+const a = 2\n keep\n' } },
+    } }),
+    response('function_call', { name: 'gitee/list_repo_pulls', call_id: 'fn-mcp', arguments: '{"owner":"acme","repo":"app","state":"open"}' }),
+    response('function_call_output', { call_id: 'fn-mcp', output: '{"pulls":[]}' }),
+  ])
+  assert.equal(rows.length, 1)
+  const message = rows[0]
+  assert.equal(message.role, 'assistant')
+  assert.deepEqual(message.role === 'assistant' ? message.tools?.map(tool => ({
+    id: tool.toolCallId, title: tool.title, kind: tool.kind, status: tool.status,
+    error: tool.error, output: tool.output, locations: tool.locations, diffs: tool.diffs,
+  })) : [], [
+    { id: 'mcp-detail', title: 'gitee/get_pull_detail: acme/app#2', kind: 'other', status: 'completed',
+      error: undefined, output: '{"number":2,"state":"open"}', locations: undefined, diffs: undefined },
+    { id: 'mcp-review', title: 'gitee/manage_pull_review: acme/app#2 · approve', kind: 'other', status: 'completed',
+      error: undefined, output: 'Operation completed successfully', locations: undefined, diffs: undefined },
+    { id: 'mcp-merge', title: 'gitee/merge_pull: acme/app#2', kind: 'other', status: 'failed',
+      error: 'Mcp error: -32603: API returned error status: 405', output: undefined, locations: undefined, diffs: undefined },
+    { id: 'patch-1', title: 'File changes', kind: 'edit', status: 'completed',
+      error: undefined, output: undefined, locations: [{ path: 'src/a.ts' }],
+      diffs: [{ path: 'src/a.ts', oldText: 'const a = 1\nkeep', newText: 'const a = 2\nkeep' }] },
+    { id: 'fn-mcp', title: 'gitee/list_repo_pulls: acme/app · open', kind: 'other', status: 'completed',
+      error: undefined, output: '{"pulls":[]}', locations: undefined, diffs: undefined },
+  ])
+})

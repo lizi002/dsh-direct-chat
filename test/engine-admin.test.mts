@@ -225,3 +225,40 @@ test('only successful updates close idle sessions and report restart requirement
   assert.equal(idle.busySessions, 0)
   assert.deepEqual(closed, ['busy', 'idle'])
 })
+
+test('failed update refreshes cliInfo so status reflects an already-advanced binary version', async () => {
+  let version = '0.179.0'
+  const { engineAdmin, inspectEngineAdmin, updateEngineAdmin } = fixture()
+  const provider = {
+    id: 'codex',
+    cliInfo: () => ({ version }),
+    checkUpdate: () => ({ version, latestVersion: '0.180.0' }),
+    updateCli() {
+      version = '0.180.0'
+      throw new Error('daemon update timed out')
+    },
+  }
+  await inspectEngineAdmin(provider, { remote: true })
+  assert.equal(engineAdmin.get('codex')?.updateAvailable, true)
+  await assert.rejects(updateEngineAdmin(provider), /daemon update timed out/)
+  const status = engineAdmin.get('codex')
+  assert.equal(status?.updating, false)
+  assert.equal(status?.version, '0.180.0')
+  assert.equal(status?.updateAvailable, false)
+  assert.equal(status?.error, 'daemon update timed out')
+})
+
+test('successful update keeps updateAvailable when the returned version is still behind latestVersion', async () => {
+  const { engineAdmin, inspectEngineAdmin, updateEngineAdmin } = fixture()
+  const provider = {
+    id: 'codex',
+    checkUpdate: () => ({ version: '0.178.0', latestVersion: '0.180.0' }),
+    updateCli: () => ({ version: '0.179.0', output: 'updated partially' }),
+  }
+  await inspectEngineAdmin(provider, { remote: true })
+  const res = await updateEngineAdmin(provider)
+  assert.equal(res.version, '0.179.0')
+  assert.equal(res.latestVersion, '0.180.0')
+  assert.equal(res.updateAvailable, true)
+  assert.equal(engineAdmin.get('codex')?.updateAvailable, true)
+})

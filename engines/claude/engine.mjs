@@ -2,7 +2,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { createClaudeFork, recoverClaudeFork } from "./fork.mjs";
+import { createClaudeFork, recoverClaudeFork, sessionTranscript } from "./fork.mjs";
 import { startClaude } from "./driver.mjs";
 import { claudeDirectory } from "../../server/cli-directory.mjs";
 import { requestClaudeControl } from "../../server/cli-control.mjs";
@@ -34,6 +34,11 @@ const engine = {
     }),
     nativeRoot: (home) => process.env.CLAUDE_CONFIG_DIR || join(home, ".claude")
   },
+  assets: {
+    skills: { mode: "dir", dir: (home) => join(process.env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "skills") },
+    instructions: { file: (home) => join(process.env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "CLAUDE.md") },
+    mcpConfig: { file: (home) => join(process.env.CLAUDE_CONFIG_DIR || home, ".claude.json"), format: "json" }
+  },
   meta: { accentColor: "#d88167" },
   readableRoots: ({ home = homedir(), cwd, env } = {}) => {
     const base = cwd || home;
@@ -44,6 +49,9 @@ const engine = {
   async rename({ cwd, remoteId, title, signal, env }) {
     if (typeof remoteId !== "string" || !nativeUuid.test(remoteId)) throw new Error("A native Claude session ID is required");
     if (typeof title !== "string" || !title.trim() || title.length > 256) throw new Error("Invalid Claude session title");
+    if (!sessionTranscript(cwd, remoteId, env)) {
+      throw Object.assign(new Error("Claude Code session has no native transcript yet"), { code: "native_session_missing", status: 409 });
+    }
     await requestClaudeControl({ cwd, remoteId, signal, env, method: "rename_session", params: { title, source: "host" } });
   },
   async deleteSession({ remoteId, signal, env }) {

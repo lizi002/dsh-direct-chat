@@ -7,12 +7,13 @@ import {
   listWorkspaceDirectory,
   openMediaFile,
   previewFile,
+  readRelatedAsset,
   sendDocument,
   sendDownload,
   sendMedia
 } from "./workspace-file.mjs";
 import { createWorkspaceWorktree, gitBranchInfo } from "./workspace-worktree.mjs";
-const reads = /* @__PURE__ */ new Set(["attachment", "file", "files", "entry-kind", "diff", "diff-text", "media", "document"]);
+const reads = /* @__PURE__ */ new Set(["attachment", "file", "files", "entry-kind", "diff", "diff-text", "media", "document", "document-asset"]);
 function createSessionWorkspaceHttp(services) {
   const { mediaRoot, mediaDirectory, storedAttachment, requirePresent } = services;
   async function withSignal(res, run) {
@@ -86,7 +87,7 @@ function createSessionWorkspaceHttp(services) {
       });
     }
     const key = query.get("attachment");
-    const stored = key !== null && (action === "media" || action === "document") ? storedAttachment(record, key) : void 0;
+    const stored = key !== null && (action === "media" || action === "document" || action === "document-asset") ? storedAttachment(record, key) : void 0;
     const cwd = stored?.directory ?? record.cwd;
     const { requestedPath, allowedRoots } = stored ? { requestedPath: stored.filename } : services.workspaceScope(record, path);
     const scope = { allowedRoots, privateRoot: mediaRoot, privateDirectory: stored?.directory ?? mediaDirectory(record.id) };
@@ -100,6 +101,21 @@ function createSessionWorkspaceHttp(services) {
             sessionId: record.id,
             range,
             signal
+          });
+        } catch (error) {
+          if (!res.destroyed) throw error;
+        }
+      });
+    }
+    if (action === "document-asset") {
+      return withSignal(res, async (signal) => {
+        try {
+          const bytes = await readRelatedAsset(cwd, requestedPath, query.get("ref"), scope, signal);
+          if (!res.destroyed) await sendMedia(res, {
+            bytes,
+            size: bytes.byteLength,
+            mimeType: "application/octet-stream",
+            headers: { "X-Content-Type-Options": "nosniff" }
           });
         } catch (error) {
           if (!res.destroyed) throw error;

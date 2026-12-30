@@ -3,29 +3,53 @@ import { createHash, getHashes } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { composeHandoffPrompt } from "./handoff.mjs";
-import { nativeUserPrompt, planNativeMerge } from "./native-merge.mjs";
+import { diagnoseNativeConflict, nativeUserPrompt, planNativeMerge } from "./native-merge.mjs";
 import { compactMessages } from "./transcript-activity.mjs";
+function unwrapOpeningHandoff(handoffPrompt, web, rows, attachmentPath, verifyPrompt) {
+  if (!handoffPrompt || web[0]?.role !== "user" || rows[0]?.role !== "user") return false;
+  const text = nativeUserPrompt(web[0], attachmentPath);
+  const expected = text && composeHandoffPrompt(handoffPrompt, text);
+  if (text && expected && (expected === rows[0].text || verifyPrompt?.(0, expected))) {
+    rows[0] = { ...rows[0], text };
+    return true;
+  }
+  return false;
+}
 function openingHandoffPrompt({ engine, handoffFrom: source, handoffContext: context, pendingHandoff }) {
   if (pendingHandoff || !source?.id || !source.sessionId || !source.engine || context?.id !== source.id || context.targetEngine !== engine || context.source?.sessionId !== source.sessionId || context.source.engine !== source.engine || typeof context.prompt !== "string") return;
   return context.prompt;
 }
-async function inspectContinuation(web, { handoffPrompt, ...options }, read, cursor) {
+async function inspectContinuation(web, { handoffPrompt, autoReconcileAssistantDrift, ...options }, read, cursor) {
   async function inspect(position) {
     const window = await read(position).catch(() => void 0);
     if (!window?.rows.length) return;
-    if (window.disconnected) return { window, result: { status: "conflict" } };
-    const rows = compactMessages(window.rows);
-    if (handoffPrompt && window.start === 0 && options.nativeTailStart !== 0 && web[0]?.role === "user" && rows[0].role === "user") {
-      const text = nativeUserPrompt(web[0], options.attachmentPath);
-      const expected = text && composeHandoffPrompt(handoffPrompt, text);
-      if (text && expected && (expected === rows[0].text || window.verifyPrompt?.(0, expected))) rows[0] = { ...rows[0], text };
+    if (window.disconnected) {
+      const info = { kind: "unanchored", webTurns: 0, cliTurns: 0 };
+      return { window, result: { status: "conflict", info } };
     }
+    const rows = compactMessages(window.rows);
+    const keepOpeningText = window.start === 0 && options.nativeTailStart !== 0 && unwrapOpeningHandoff(handoffPrompt, web, rows, options.attachmentPath, window.verifyPrompt);
     const result = planNativeMerge(web, rows, {
       ...options,
       verified: window.start,
       blockedUsers: window.blockedUsers,
       verifyPrompt: window.verifyPrompt
     });
+    if (result.status === "conflict" && window.start === 0) {
+      const diagnosis = diagnoseNativeConflict(web, rows, {
+        attachmentPath: options.attachmentPath,
+        verifyPrompt: window.verifyPrompt,
+        blockedUsers: window.blockedUsers,
+        disconnected: window.disconnected,
+        keepOpeningText
+      });
+      if (autoReconcileAssistantDrift && diagnosis.autoReconcile) {
+        return { window, result: { status: "synced", messages: diagnosis.messages, nativeTailStart: void 0 } };
+      }
+      if (!diagnosis.autoReconcile) {
+        return { window, result: { status: "conflict", info: diagnosis.info } };
+      }
+    }
     return { window, result };
   }
   const check = await inspect(cursor);
@@ -68,5 +92,6 @@ async function continuationFile(file, remoteId, web, cursor) {
 export {
   continuationFile,
   inspectContinuation,
-  openingHandoffPrompt
+  openingHandoffPrompt,
+  unwrapOpeningHandoff
 };

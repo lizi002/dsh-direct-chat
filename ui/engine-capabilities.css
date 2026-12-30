@@ -203,6 +203,7 @@
   border-radius: var(--dsw-radius-lg, 12px);
   border: 0.5px solid var(--dsw-alias-border-l2);
   background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)));
+  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   box-shadow: var(--dsw-elevation-soft);
   color: var(--dsw-alias-label-primary);

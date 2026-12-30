@@ -44,7 +44,7 @@ export const claudeCliAdmin = {
     return { version: parseSemver(stdout), latestVersion: await fetchNpmLatest('@anthropic-ai/claude-code', signal) }
   },
   async updateCli({ signal, env }: AdminOptions = {}) {
-    const { stdout, stderr } = await execCli('claude', ['update'], { signal, env, timeout: 120_000 })
+    const { stdout, stderr } = await execCli('claude', ['update'], { signal, env, timeout: 300_000 })
     const { stdout: verOut } = await execCli('claude', ['--version'], { signal, env }).catch(() => ({ stdout: '' }))
     return { version: parseSemver(verOut), output: [stdout, stderr].filter(Boolean).join('\n').trim().slice(0, 1000) }
   },

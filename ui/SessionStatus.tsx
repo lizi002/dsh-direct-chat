@@ -329,26 +329,36 @@ function StatusPill({ stat, icon, readings, fullLabel, heading, titleValue, chil
     const place = () => {
       const rect = anchor.getBoundingClientRect()
       const { offsetWidth, offsetHeight } = dialog
+      const vv = window.visualViewport
+      const leftBase = vv?.offsetLeft ?? 0
+      const topBase = vv?.offsetTop ?? 0
+      const vw = vv?.width ?? window.innerWidth
+      const vh = vv?.height ?? window.innerHeight
       const inset = parseFloat(getComputedStyle(dialog).getPropertyValue('--dsh-frame-overlay-top')) || margin
-      const topLimit = Math.max(margin, inset)
-      const bottomLimit = Math.max(topLimit, window.innerHeight - offsetHeight - margin)
+      const topLimit = topBase + Math.max(margin, inset)
+      const bottomLimit = Math.max(topLimit, topBase + vh - offsetHeight - margin)
       const above = rect.top - offsetHeight - 8
       const below = rect.bottom + 8
       const top = above < topLimit && below <= bottomLimit ? below : above
       dialog.style.right = 'auto'
       dialog.style.bottom = 'auto'
-      dialog.style.left = `${Math.max(margin, Math.min(rect.left, window.innerWidth - offsetWidth - margin))}px`
+      dialog.style.left = `${Math.max(leftBase + margin, Math.min(rect.left, leftBase + vw - offsetWidth - margin))}px`
       dialog.style.top = `${Math.max(topLimit, Math.min(top, bottomLimit))}px`
     }
     place()
     focusWithoutRing(dialog, { preventScroll: true })
+    const vv = window.visualViewport
     window.addEventListener('scroll', place, true)
     window.addEventListener('resize', place)
+    vv?.addEventListener('resize', place)
+    vv?.addEventListener('scroll', place)
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : undefined
     observer?.observe(dialog)
     return () => {
       window.removeEventListener('scroll', place, true)
       window.removeEventListener('resize', place)
+      vv?.removeEventListener('resize', place)
+      vv?.removeEventListener('scroll', place)
       observer?.disconnect()
     }
   }, [expanded])

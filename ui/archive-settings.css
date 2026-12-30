@@ -257,6 +257,11 @@ summary.dchat-profile-group-label:hover {
   color: var(--dsw-alias-label-primary);
 }
 
+.dchat-dsh-source-note {
+  margin: 2px 0 6px;
+  line-height: 1.45;
+}
+
 .dchat-profile-panel--flat .dchat-profile-group + .dchat-profile-group {
   margin-top: 12px;
   padding-top: 0;
@@ -492,7 +497,7 @@ summary.dchat-profile-group-label:hover {
 }
 
 .dchat-account-modal-body {
-  max-height: min(68vh, 560px);
+  max-height: min(68dvh, 560px);
   overflow-y: auto;
 }
 
@@ -727,6 +732,47 @@ summary.dchat-profile-group-label:hover {
 
 .dchat-config-mcp-row[data-checked] {
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, var(--dsw-alias-border-l2));
+}
+
+.dchat-config-mcp-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.dchat-config-engine-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dchat-config-engine-tag {
+  font-size: 10.5px;
+  line-height: 15px;
+}
+
+.dchat-config-mcp-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dchat-config-mcp-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dchat-config-install-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  line-height: 20px;
 }
 
 .dchat-config-mcp-select {
@@ -1618,4 +1664,170 @@ summary.dchat-profile-group-label:hover {
   .dchat-config-meta-label {
     min-width: 0;
   }
+}
+
+@media (pointer: coarse) {
+  .dchat-profile-input,
+  .dchat-code-textarea,
+  .dchat-config-mcp-select > select {
+    font-size: 16px;
+  }
+}
+
+.dchat-config-intro {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.dchat-isolated-mcp {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding-block: 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.dchat-isolated-mcp-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dchat-isolated-mcp-head-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dchat-isolated-mcp--compact {
+  padding-block: 4px;
+}
+
+.dchat-isolated-mcp-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--dsw-alias-label-secondary);
+  list-style: none;
+  padding: 4px 0;
+}
+
+.dchat-isolated-mcp-summary::-webkit-details-marker {
+  display: none;
+}
+
+.dchat-isolated-mcp-body {
+  display: grid;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.dchat-isolated-mcp-row,
+.dchat-isolated-mcp-row label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.dchat-isolated-mcp-row label {
+  flex: 1 1 10em;
+  cursor: pointer;
+}
+
+.dchat-mcp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.dchat-mcp-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dchat-mcp-missing-list {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.dchat-mcp-missing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dchat-mcp-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.dchat-mcp-chip[data-included] {
+  color: var(--dsw-alias-state-business-primary);
+  border-color: currentColor;
+}
+
+.dchat-mcp-host-list {
+  display: grid;
+  gap: 6px;
+  padding-block: 8px;
+  font-size: 12px;
+}
+
+.dchat-mcp-host-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dchat-mcp-host-row > span:first-child {
+  flex: 1 1 8em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dchat-mcp-section-title {
+  display: block;
+  margin: 8px 0 4px;
+  font-size: 12px;
+}
+
+.dchat-mcp-path-footer {
+  display: grid;
+  gap: 4px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.dchat-mcp-path-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dchat-mcp-path-row code {
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
 }

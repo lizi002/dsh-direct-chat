@@ -3,10 +3,12 @@ import { messageTextIssue } from "../shared/message-text.mjs";
 import { mentionedSessions, selectedSession } from "../shared/session-mention.mjs";
 import { isObject, reject } from "./http.mjs";
 const readTail = 24;
-function readSelection(args, userText) {
+function readSelection(args, userText, linkedIds) {
   if (!isObject(args) || Object.keys(args).some((k) => k !== "mode" && k !== "sessionId") || args.mode !== "status" && args.mode !== "context" || args.sessionId !== void 0 && typeof args.sessionId !== "string") return;
   const ids = mentionedSessions(userText);
-  const id = ids && selectedSession(ids, args.sessionId ?? "");
+  if (!ids) throw reject(400, "No matching session marker");
+  const supplied = (args.sessionId ?? "").trim();
+  const id = (ids.length ? selectedSession(ids, supplied) : void 0) ?? (linkedIds?.size ? selectedSession([...linkedIds], supplied) : void 0);
   if (!id) throw reject(400, "No matching session marker");
   return { id, context: args.mode === "context" };
 }

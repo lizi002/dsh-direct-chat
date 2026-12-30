@@ -37,7 +37,9 @@ export type SidebarServices = {
   archiveRequest: { getSnapshot(): ArchiveTarget | null; subscribe(listener: () => void): () => void; set(next: ArchiveTarget | null): void }
 }
 type ProjectionProps = SidebarServices & {
-  t: Translate; nativeSessions: Readonly<Record<string, HostRow>>; nativeWorkspaces: ReadonlyMap<string, Pick<Workspace, 'path'>>
+  t: Translate; nativeSessions: Readonly<Record<string, HostRow>>; nativeWorkspaces: ReadonlyMap<string, Pick<Workspace, 'path' | 'paths'>>
+  workspacePathsById?: ReadonlyMap<string, readonly string[]>
+  canonicalCwdByKey?: ReadonlyMap<string, string>
   registeredCwds: ReadonlySet<string>; archivedNativeIds: ReadonlySet<string>; nativeGroupDraft: ProjectionOptions['nativeGroupDraft']; useWorkspaceAccess: SectionProps['useWorkspaceAccess']
   usePanelInfo(select: (info: {activePanelId?: string | null}) => boolean): boolean
 }
@@ -53,7 +55,7 @@ export function SidebarRefresh({ history, t }: { history: History; t: Translate 
   </button>
 }
 
-export function useSidebarProjection({ history, statusStore, nativeFailures, nativeSessions, nativeWorkspaces, registeredCwds, archivedNativeIds, nativeGroupDraft, navigation, openDirect, startGroupSession, requestHandoff, usePanelInfo, useWorkspaceAccess, panelId, engineSource, registerWorkspace, archiveRequest, t }: ProjectionProps) {
+export function useSidebarProjection({ history, statusStore, nativeFailures, nativeSessions, nativeWorkspaces, workspacePathsById, canonicalCwdByKey, registeredCwds, archivedNativeIds, nativeGroupDraft, navigation, openDirect, startGroupSession, requestHandoff, usePanelInfo, useWorkspaceAccess, panelId, engineSource, registerWorkspace, archiveRequest, t }: ProjectionProps) {
   const { byCwd, sessionGroups, groupsReady } = useSyncExternalStore(history.subscribe, history.getSnapshot)
   const definitionsByCwd = useMemo(() => sessionGroupsByCwd(sessionGroups), [sessionGroups])
   const { engines } = useSyncExternalStore(engineSource.subscribe, engineSource.getSnapshot)
@@ -67,6 +69,13 @@ export function useSidebarProjection({ history, statusStore, nativeFailures, nat
     return [...ids]
   }, [engines, byCwd, agent, directOnly])
   const statusSnapshot = useSyncExternalStore(statusStore.subscribe, statusStore.getSnapshot)
+  const nativeAttention = useMemo(() => {
+    const ids = new Set<string>()
+    for (const [key, list] of Object.entries(statusSnapshot.nativeChatRequests ?? {})) {
+      if (key.startsWith('native:') && Array.isArray(list) && list.length > 0) ids.add(key.slice('native:'.length))
+    }
+    return ids
+  }, [statusSnapshot.nativeChatRequests])
   const target = useSyncExternalStore(navigation.subscribe, navigation.getSnapshot)
   const active = usePanelInfo(info => info.activePanelId === panelId)
   const [sessionGroupExpansion, setSessionGroupExpansion] = useState(() => new Map<string, boolean>())
@@ -97,11 +106,26 @@ export function useSidebarProjection({ history, statusStore, nativeFailures, nat
     const cwd = group.cwd
     if (cwd) setSessionGroupTarget({ action: 'create', cwd, workspaceName: group.label, onSaved: () => setWorkspaceExpanded(group.key, true) })
   }
+  const canonicalCwd = (cwd: string) => canonicalCwdByKey?.get(normalizeCwdKey(cwd)) ?? cwd
+  const ownedCwdKeys = (cwd: string) => {
+    const primaryKey = normalizeCwdKey(canonicalCwd(cwd))
+    const keys = new Set([primaryKey])
+    if (canonicalCwdByKey) {
+      for (const [key, value] of canonicalCwdByKey) {
+        if (normalizeCwdKey(value) === primaryKey) keys.add(key)
+      }
+    }
+    return keys
+  }
   const editingMembers = sessionGroupTarget?.action === 'members' ? sessionGroupTarget.group : null
-  const candidates = useMemo(() => editingMembers ? sessionGroupCandidates(editingMembers,
-    sidebarRowsForCwd(definitionsByCwd, editingMembers.cwd), sidebarRowsForCwd(byCwd, editingMembers.cwd), nativeSessions, nativeWorkspaces, archivedNativeIds)
-    .map(row => ({...row, engine: row.kind === 'native' ? t('engine.native') : engineLabel(engines, row.engine ?? '')})) : [],
-    [editingMembers, definitionsByCwd, byCwd, nativeSessions, nativeWorkspaces, archivedNativeIds, engines, t])
+  const candidates = useMemo(() => {
+    if (!editingMembers) return []
+    const matchCwds = ownedCwdKeys(editingMembers.cwd)
+    const directRows = [...matchCwds].flatMap(key => byCwd.get(key) ?? [])
+    return sessionGroupCandidates(editingMembers,
+      sidebarRowsForCwd(definitionsByCwd, canonicalCwd(editingMembers.cwd)), directRows, nativeSessions, nativeWorkspaces, archivedNativeIds, matchCwds)
+      .map(row => ({...row, engine: row.kind === 'native' ? t('engine.native') : engineLabel(engines, row.engine ?? '')}))
+  }, [editingMembers, definitionsByCwd, byCwd, nativeSessions, nativeWorkspaces, archivedNativeIds, canonicalCwdByKey, engines, t])
   const folderEngineFor = (rows: readonly SessionSummary[]) => {
     if (directOnly) return agent.slice(7)
     const installed = engines.filter(item => item.status?.installed !== false)
@@ -135,13 +159,19 @@ export function useSidebarProjection({ history, statusStore, nativeFailures, nat
         ? groups.filter(group => group.workspaceId !== undefined).map(group => ({ ...group, sessions: [], foldedMembers: [], sessionCount: 0, latestSessionUpdate: 0, containsCurrent: false }))
         : groups
       const activeDirectId = active ? target.id : undefined
-      const projected = projectSidebarGroups(nativeGroups, workspaces, expandedGroups, filteredCwds, filter, active, orderBy, directDraft, {
+      const workspacesWithPaths = workspacePathsById
+        ? workspaces.map(ws => {
+            const paths = workspacePathsById.get(ws.workspaceId)
+            return paths?.length ? { ...ws, paths } : ws
+          })
+        : workspaces
+      const projected = projectSidebarGroups(nativeGroups, workspacesWithPaths, expandedGroups, filteredCwds, filter, active, orderBy, directDraft, {
         definitionsByCwd, groupExpansion: sessionGroupExpansion, nativeGroupDraft, showEmpty: agent === 'all', currentId: activeId ?? current, revealSessionId, ungroupedKey,
       })
       const directStates = directWorkspaceStates(statusSnapshot.list, byCwd, agent, filter, activeDirectId)
-      return projected.map(group => paintSidebarGroup(group, failures, directStates, t('sidebar.status.error'), statusSnapshot.byId, activeDirectId))
+      return projected.map(group => paintSidebarGroup(group, failures, directStates, t('sidebar.status.error'), statusSnapshot.byId, activeDirectId, nativeAttention))
     },
-    flat: (rows: HostWorkspace['sessions'], filter: ArchiveFilter, query = '') => mergeSidebarRows(directOnly ? [] : paintNativeRows(hideNativeDraft(rows, active), failures, t('sidebar.status.error')),
+    flat: (rows: HostWorkspace['sessions'], filter: ArchiveFilter, query = '') => mergeSidebarRows(directOnly ? [] : paintNativeRows(hideNativeDraft(rows, active), failures, t('sidebar.status.error'), nativeAttention),
       [
         ...(directDraft && filter !== 'only' && !query ? [{ id: directDraft.key, engine: directDraft.engine, cwd: directDraft.cwd, title: directDraft.title, blank: true, updatedAt: 0 }] : []),
         ...[...filteredCwds.values()].flat().filter(row => sidebarRowVisible(row, filter) &&
@@ -185,7 +215,8 @@ export function useSidebarProjection({ history, statusStore, nativeFailures, nat
       const live = !node.archived ? statusSnapshot.byId.get(node.directChat.id) : undefined
       const liveState = (live?.state === 'done' || live?.state === 'error') && isRowActive ? undefined : live?.state
       const row = node.directChat
-      const rowGroups = sidebarRowsForCwd(definitionsByCwd, row.cwd)
+      const rowCanonical = canonicalCwd(row.cwd)
+      const rowGroups = sidebarRowsForCwd(definitionsByCwd, rowCanonical)
       const currentId = rowGroups.find(group => group.id === row.sessionGroup?.id)?.id ?? null
       return <ExternalSessionRow key={node.id}
         node={node} css={css} label={engineLabel(engines, node.directChat.engine)} compactTime={compactTime} formatTime={formatTime}
@@ -195,7 +226,7 @@ export function useSidebarProjection({ history, statusStore, nativeFailures, nat
           try { await registerWorkspace(row.cwd); report(t('sidebar.registered'),true) }
           catch (error) { report(error instanceof Error && error.message || t('sidebar.registerFailed'),false) }
         } : undefined}
-        moveGroup={rowGroups.length ? () => moveGroup({ kind: 'direct', sessionId: row.id, cwd: row.cwd, currentId }) : undefined} />
+        moveGroup={rowGroups.length ? () => moveGroup({ kind: 'direct', sessionId: row.id, cwd: rowCanonical, currentId }) : undefined} />
     },
   }
   const dialogs = <>

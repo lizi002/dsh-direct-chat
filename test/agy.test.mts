@@ -23,7 +23,22 @@ const { createReadStream, existsSync, readFileSync, writeSync } = require('node:
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const dsh = process.env.DSH_TEST_AGY_DSH;
-if (dsh) {
+if (process.env.DSH_TEST_NATIVE_FIXED) {
+  const args = process.argv.slice(2);
+  const expectedTail = dsh ? ['--disable-telemetry'] : [];
+  assert.deepEqual(args, ['acp', '--gemini-dir', args[2], '--app-data-dir', args[4], ...expectedTail]);
+  const directory = args[2];
+  assert.equal(join(directory, args[4]), dsh ? join(directory, args[4]) : process.env.DSH_TEST_NATIVE_FIXED);
+  if (dsh) {
+    assert.ok(args[4].includes('dsh-'));
+    assert.equal(process.env.GEMINI_API_KEY, 'local-probe-key');
+    assert.equal(process.env.GOOGLE_GEMINI_BASE_URL, 'http://127.0.0.1:9');
+  }
+  assert.equal(readFileSync(join(directory, 'config', 'skills', 'shared', 'SKILL.md'), 'utf8'), 'native skill');
+  assert.equal(readFileSync(join(directory, 'settings.json'), 'utf8'), '{"theme":"dark"}');
+  assert.equal(readFileSync(join(directory, 'config', 'projects', 'p.json'), 'utf8'), '{}');
+  assert.deepEqual(JSON.parse(readFileSync(join(directory, 'config', 'mcp_config.json'), 'utf8')), { mcpServers: {} });
+} else if (dsh) {
   const args = process.argv.slice(2);
   assert.deepEqual(args, ['acp', '--app-data-dir', args[2], '--disable-telemetry']);
   const directory = join(process.env.HOME, '.gemini', args[2]);
@@ -960,6 +975,65 @@ test('fixed OAuth AGY starts and resumes in the account directory and releases o
   await assert.rejects(engine.start(options), { code: 'agy_config_auth_unavailable' });
   assert.deepEqual(await readdir(parent), []);
   assert.equal(await readFile(join(account, 'antigravity-oauth-token'), 'utf8'), 'not a credential');
+});
+
+test('native and DSH fixed AGY configs use --gemini-dir lease with nativeLayout and clean up', { skip: process.platform !== 'linux' }, async t => {
+  const home = await mkdtemp(join(cwd, 'native-fixed-home-'));
+  setFixtureHome(home);
+  t.after(() => setFixtureHome(cwd));
+  const nativeGemini = join(home, '.gemini'), nativeData = join(nativeGemini, 'antigravity-cli');
+  const config = join(nativeGemini, 'config'), projects = join(config, 'projects'), parent = join(cwd, 'native-leases');
+  await Promise.all([nativeData, projects, parent].map(path => mkdir(path, { recursive: true, mode: 0o700 })));
+  for (const [name, text] of [['config.json', '{}'], ['GEMINI.md', 'Native instructions.'], ['mcp_config.json', '{}']]) {
+    await writeFile(join(config, name), text);
+  }
+  await writeFile(join(projects, 'p.json'), '{}');
+  await writeFile(join(nativeGemini, 'settings.json'), '{"theme":"dark"}');
+  await writeFile(join(nativeData, 'settings.json'), '{"modelProvider":"antigravity"}');
+  const skillDir = join(cwd, 'native-skill');
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(join(skillDir, 'SKILL.md'), 'native skill');
+
+  const nativeSession = await engine.start({
+    cwd,
+    fixedConfig: { mode: 'native', nativeGemini, parent, skills: [{ name: 'shared', path: skillDir }], mcpServers: {} },
+    env: { DSH_TEST_NATIVE_FIXED: nativeData },
+    signal: t.signal,
+    emit() {},
+  });
+  assert.equal(nativeSession.id, 'new-session');
+  assert.equal((await readdir(parent)).length, 1);
+  await nativeSession.close();
+  assert.deepEqual(await readdir(parent), []);
+  assert.equal(await readFile(join(nativeGemini, 'settings.json'), 'utf8'), '{"theme":"dark"}');
+
+  const binding = {
+    model: 'dsh-chat',
+    models: [{ id: 'dsh-chat', name: 'Chat' }],
+    imageMimeTypes: [] as string[],
+    setModel(value: string) { this.model = value; },
+    setEffort() {},
+  };
+  const dshSession = await engine.start({
+    cwd,
+    agyDsh: binding,
+    fixedConfig: { mode: 'dsh', nativeGemini, parent, skills: [{ name: 'shared', path: skillDir }], mcpServers: {} },
+    env: {
+      HOME: home,
+      DSH_TEST_NATIVE_FIXED: nativeData,
+      DSH_TEST_AGY_DSH: 'supported',
+      GEMINI_API_KEY: 'local-probe-key',
+      GOOGLE_GEMINI_BASE_URL: 'http://127.0.0.1:9',
+    },
+    signal: t.signal,
+    emit() {},
+  });
+  assert.equal(dshSession.id, 'new-session');
+  assert.equal((await readdir(parent)).length, 1);
+  assert.ok((await readdir(nativeGemini)).some(name => name.startsWith('dsh-')));
+  await dshSession.close();
+  assert.deepEqual(await readdir(parent), []);
+  assert.ok(!(await readdir(nativeGemini)).some(name => name.startsWith('dsh-')));
 });
 
 test('an AGY subagent reports running until its transcript goes quiet', async t => {

@@ -1,6 +1,7 @@
 import type { EngineUpdate } from '../types.mjs'
 import { appendExecutionText, completeExecution } from '../../server/command-execution.mjs'
-import { codexCommandActivity, codexExecution, codexFileActivity, codexMcpTitle, codexWebSearchLabel, codexWebSearchTitle } from '../../server/codex-tool-activity.mjs'
+import { codexCommandActivity, codexExecution, codexFileActivity, codexMcpError, codexMcpOutput, codexMcpTitle, codexWebSearchLabel, codexWebSearchTitle } from '../../server/codex-tool-activity.mjs'
+import type { toolDiffs } from '../../server/tool-preview.mjs'
 
 type Phase = 'commentary' | 'final_answer'
 interface Item extends Record<string, unknown> {
@@ -130,11 +131,15 @@ export function codexStream({ publish, update }: { publish: Publish; update: Upd
     if (!['fileChange', 'mcpToolCall', 'imageView', 'webSearch'].includes(item.type)) return
     if (started) turn.items.set(item.id, item)
     const original = turn.items.get(item.id)
-    let metadata: { kind: string; locations?: { path?: string }[] } = { kind: 'other' }
+    let metadata: { kind: string; locations?: { path?: string }[]; diffs?: ReturnType<typeof toolDiffs>; output?: string; error?: string } = { kind: 'other' }
     let title = item.type === 'mcpToolCall' ? codexMcpTitle(item, original) : (item.tool ?? original?.tool ?? 'MCP tool')
     if (item.type === 'fileChange') {
       metadata = codexFileActivity(item.changes ?? original?.changes)
       title = 'File changes'
+    } else if (item.type === 'mcpToolCall') {
+      const error = codexMcpError(item, original)
+      const output = error ? undefined : codexMcpOutput(item, original)
+      metadata = { kind: 'other', ...(error ? { error } : {}), ...(output ? { output } : {}) }
     } else if (item.type === 'imageView') {
       metadata = { kind: 'read', locations: [{ path: item.path ?? original?.path }] }
       title = 'View image'

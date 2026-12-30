@@ -32,7 +32,7 @@ test('fork tail skips settled display-only rows but never crosses an unsettled o
 })
 
 test('preserves transcript versions, active statuses, capability order and display rules', () => {
-  assert.deepEqual(['agy', 'codex', 'claude', 'other'].map(transcriptVersion), [11, 11, 10, 9])
+  assert.deepEqual(['agy', 'codex', 'claude', 'other'].map(transcriptVersion), [12, 12, 10, 10])
   assert.deepEqual(['queued', 'running', 'waiting', 'completed', undefined].map(activeTask), [true, true, true, false, false])
   assert.deepEqual(['pending', 'in_progress', 'interrupted'].map(isPendingToolStatus), [true, true, false])
   const usage = { update: { sessionUpdate: 'usage_update', used: 5 }, fixture: 'usage' }
@@ -57,10 +57,11 @@ test('compaction keeps display metadata and drops raw tool payloads in both tool
     locations: [{ uri: '/fixture', line: 2 }, { path: '/fixture', line: 2 }],
     execution: { command: 'fixture', exitCode: 1, internal: true },
     error: ' <tool_use_error>sample</tool_use_error> ',
+    output: ' fixture output\n',
   }
   const expected = {
     toolCallId: 3, title: 'example', locations: [{ path: '/fixture', line: 2 }],
-    execution: { command: 'fixture', exitCode: 1 }, error: 'sample',
+    execution: { command: 'fixture', exitCode: 1 }, error: 'sample', output: 'fixture output',
   }
   const compacted = compactTool(raw)
   const compactedId: number = compacted.toolCallId

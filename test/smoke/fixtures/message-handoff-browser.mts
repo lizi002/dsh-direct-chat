@@ -732,7 +732,7 @@ async function run({context,address,home,requests}: Options,{codexInputs,held,re
       assert.ok(allow)
       await api(`/sessions/${a.id}/approve`,{id,option:allow.optionId})
     }
-    if (!current.busy || Date.now()>=deadline) {
+    if ((!current.busy && !current.chatSend) || Date.now()>=deadline) {
       const inputs=codexInputs.filter(input=>input.includes(requestSend))
       const last=JSON.parse(inputs.at(-1) ?? '{}')
       assert.fail('Expected Codex to call the session send tool: '+JSON.stringify({busy:current.busy,error:current.error,
@@ -748,9 +748,7 @@ async function run({context,address,home,requests}: Options,{codexInputs,held,re
   const chatDraft=approval.locator('[data-chat-send-draft]')
   assert.equal(await chatDraft.inputValue(),'Draft plan for Claude.')
   await chatDraft.fill('Confirmed plan for Claude.')
-  const remember=approval.locator('[data-chat-send-remember]')
-  assert.equal(await remember.isChecked(),false)
-  await remember.check()
+  assert.equal(await approval.locator('[data-chat-send-remember]').count(),0)
   if (process.env.HANDOFF_SCREENSHOT_DIR) {
     for (const width of [390,1280]) {
       await page.setViewportSize({width,height:800})
@@ -762,10 +760,10 @@ async function run({context,address,home,requests}: Options,{codexInputs,held,re
   const received=await waitIdle(b.id,4)
   assert.deepEqual(userTexts(received),[privateB,plan,'Final reviewed message','Confirmed plan for Claude.'])
   await waitIdle(a.id,4)
-  assert.ok(codexInputs.at(-1)?.includes('Delivery receipt:'))
-  const grant=page.locator('[data-chat-send="grant"]')
-  await grant.locator('[data-chat-send-action="revoke"]').click()
-  await grant.waitFor({state:'hidden'})
+  assert.ok(codexInputs.some(input => /pending send request/i.test(input)))
+  const peer=page.locator('[data-chat-send="peer"]')
+  await peer.locator('[data-chat-send-action="revoke"]').click()
+  await peer.waitFor({state:'hidden'})
   await page.close()
   const sidebarPage=await openPlannerPage()
   try {

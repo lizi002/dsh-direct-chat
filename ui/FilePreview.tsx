@@ -1,4 +1,6 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { PropsRenderFactories } from '@deepseek-ai/dsh-client-ui-slots'
+import type { CodeViewerScrollNavigation } from '@deepseek-ai/dsh-client-ui-code-viewer/client'
 import {
   Button, CodeBlock, FileTypeIcon, IconChevronRightOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular,
   IconNowrapFillRegular, IconRefreshOutlineRegular, IconWrapFillRegular, MarkdownDelegateProvider, MarkdownText, PathLabel, StateDot, Tooltip, languageForPath,
@@ -10,7 +12,7 @@ import { resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
 import { workspaceEntryTarget, type workspaceEntryMenu } from './workspace-entry-menu.mts'
 import type { createWorkspaceDiffController } from './workspace-diff-view.mts'
 import type { TreeLocation } from './workspace-sidebar-storage.mts'
-import { listWorkspaceFiles, previewAttachment, previewFile } from './chat-api.mts'
+import { listWorkspaceFiles, previewAttachment, previewFile, readDocumentAsset } from './chat-api.mts'
 import { useDeveloperToolsEnabled, openExternalLink } from './host-integration.mts'
 import { fileTreeKey, readFileTreeLevel, readFileTreeState, saveFileTreeExpanded, saveFileTreeLevel, saveFileTreeScroll } from './file-tree-state.mts'
 
@@ -41,6 +43,7 @@ type WorkspaceFilesProps = {
   getTriggerProps?(target: EntryTarget): React.DOMAttributes<HTMLElement> | undefined
   openIn?: OpenIn
   onDirectory?(path: string): boolean
+  renderFactorySlot?: PropsRenderFactories['renderFactorySlot']
 }
 type FileTree = {
   id: string; revision: number; expanded: ReadonlySet<string>; location?: TreeLocation | null
@@ -70,7 +73,34 @@ class PreviewErrorBoundary extends React.Component<BoundaryProps, { error: unkno
   }
 }
 
-export function WorkspaceFiles({ target, selected, location, controller, getTriggerProps, openIn, onDirectory, t }: WorkspaceFilesProps) {
+export function CodeFileViewer({ code, path, wrap, partial, selectedLine, renderFactorySlot, codeLabel, fallback }: {
+  code: string; path: string; wrap: boolean; partial?: boolean; selectedLine?: number
+  renderFactorySlot?: PropsRenderFactories['renderFactorySlot']; codeLabel: string; fallback: React.ReactNode
+}) {
+  const [failedKey, setFailedKey] = useState<string | null>(null)
+  const navRef = useRef<CodeViewerScrollNavigation | null>(null)
+  const contentKey = `${path}\0${code.length}`
+  const failed = failedKey === contentKey
+  useEffect(() => {
+    if (selectedLine !== undefined) navRef.current?.revealLine(selectedLine)
+  }, [selectedLine, code, path])
+  if (!renderFactorySlot || failed) return <>{fallback}</>
+  return <div className="dchat-preview-code-viewer" role="region" aria-label={codeLabel}>
+    {renderFactorySlot('code.viewer', {
+      code,
+      path,
+      wrap,
+      partial,
+      scrollportRef: (_el, navigation) => {
+        navRef.current = navigation ?? null
+        if (navigation && selectedLine !== undefined) navigation.revealLine(selectedLine)
+      },
+      onLoadFailure: () => setFailedKey(contentKey),
+    }, { fallback })}
+  </div>
+}
+
+export function WorkspaceFiles({ target, selected, location, controller, getTriggerProps, openIn, onDirectory, renderFactorySlot, t }: WorkspaceFilesProps) {
   const stateKey = fileTreeKey(target)
   const [revision, refresh] = useState(0)
   const [expanded, setExpanded] = useState(() => new Set(readFileTreeState(stateKey).expanded))
@@ -120,7 +150,7 @@ export function WorkspaceFiles({ target, selected, location, controller, getTrig
     {selected && <PreviewErrorBoundary key={JSON.stringify([selected.path, selected.line, selected.attachmentId])}
       fallbackMessage={t('file.failed')} browseLabel={t('files.title')} onBrowse={controller.browseFiles}>
       <FilePreview id={id} requested={selected} browse={controller.browseFiles}
-        onDirectory={onDirectory} target={target} onReviewDone={controller.closeIfOverlay} t={t} />
+        onDirectory={onDirectory} renderFactorySlot={renderFactorySlot} target={target} onReviewDone={controller.closeIfOverlay} t={t} />
     </PreviewErrorBoundary>}
     <div className="dchat-files-pane" hidden={Boolean(selected)}>
       <div className="dchat-preview-toolbar">
@@ -203,7 +233,7 @@ function WorkspaceDirectory({ files, path }: { files: FileTree; path: string }) 
   </>
 }
 
-type FilePreviewProps = Pick<WorkspaceFilesProps, 'onDirectory' | 't'> & {
+type FilePreviewProps = Pick<WorkspaceFilesProps, 'onDirectory' | 'renderFactorySlot' | 't'> & {
   id: string; requested: FileRequest; target: FilePreviewTarget; browse(): void; onReviewDone?: () => void
 }
 type PreviewFile = Awaited<ReturnType<typeof previewFile>>
@@ -213,7 +243,7 @@ type PreviewState =
   | (NoPreview & { loading?: never; error: string })
   | { loading?: never; error?: never; file: PreviewFile; image: boolean; audio: boolean; video: boolean }
 
-function FilePreview({ id, requested, browse, onDirectory, target, onReviewDone, t }: FilePreviewProps) {
+function FilePreview({ id, requested, browse, onDirectory, renderFactorySlot, target, onReviewDone, t }: FilePreviewProps) {
   const [state, setState] = useState<PreviewState>({ loading: true })
   const [revision, refresh] = useState(0)
   const [wrap, setWrap] = useState(false)
@@ -262,6 +292,8 @@ function FilePreview({ id, requested, browse, onDirectory, target, onReviewDone,
   const kind = file?.documentKind
   const htmlPreviewAllowed = kind !== 'html' || developerToolsEnabled
   const effectiveViewMode = htmlPreviewAllowed ? viewMode : 'code'
+  const readDocumentAssetFile = useCallback((reference: string, signal: AbortSignal) =>
+    readDocumentAsset(id, path, reference, attachmentId, signal), [id, path, attachmentId])
   useEffect(() => {
     if (!htmlPreviewAllowed && viewMode !== 'code') setViewMode('code')
   }, [htmlPreviewAllowed, viewMode])
@@ -370,17 +402,23 @@ function FilePreview({ id, requested, browse, onDirectory, target, onReviewDone,
       {(kind === 'html' || (kind === 'spreadsheet' && isTextDocument && viewMode === 'code')) &&
         <>
           {kind === 'html' && !htmlPreviewAllowed && <p className="dchat-preview-notice" role="status">{t('files.previewDisabled')}</p>}
-          <TextDocumentPreview url={documentUrl} path={displayPath} mode={effectiveViewMode} t={t} />
+          <TextDocumentPreview url={documentUrl} path={displayPath} mode={effectiveViewMode} t={t} readAsset={readDocumentAssetFile}
+            renderCode={codeText => <CodeFileViewer code={codeText} path={displayPath} wrap={wrap} renderFactorySlot={renderFactorySlot}
+              codeLabel={t('file.code')} fallback={<div className="dchat-preview-scroll">
+                <CodeBlock lang={/\.html?$/i.test(displayPath) ? 'html' : 'text'} code={codeText} lineNumbers wrap={wrap}
+                  copyLabel={t('copy')} copiedLabel={t('copied')} />
+              </div>} />} />
         </>}
       {file && !isMedia && !kind && <>
         {markdownPreview ? <MarkdownDelegateProvider openExternalLink={openExternalLink}><div className="dchat-preview-markdown"><MarkdownText text={text} labels={markdownLabels} /></div></MarkdownDelegateProvider>
-          : lines.length ? <div className="dchat-preview-scroll" role="region" aria-label={t('file.code')}
-          style={codeStyle}>
-          <CodeBlock code={code} lang={languageForPath(displayPath)} lineNumbers contentRef={viewer} wrap={wrap}
-            copyLabel={t('copy')} copiedLabel={t('copied')}
-            toolbarLabels={{ codeLabel: t('file.code'), wrapLabel: t('file.wrap'), unwrapLabel: t('file.unwrap') }} />
-        </div> : <p className="dchat-preview-status" role="status">{t('file.empty')}</p>}
-        {(file.truncated || cut) && <p className="dchat-preview-notice" role="status">{t('file.truncated')}</p>}
+          : lines.length ? <CodeFileViewer code={text} path={displayPath} wrap={wrap} partial={Boolean(file.truncated)}
+            selectedLine={selectedLine} renderFactorySlot={renderFactorySlot} codeLabel={t('file.code')}
+            fallback={<div className="dchat-preview-scroll" role="region" aria-label={t('file.code')} style={codeStyle}>
+              <CodeBlock code={code} lang={languageForPath(displayPath)} lineNumbers contentRef={viewer} wrap={wrap}
+                copyLabel={t('copy')} copiedLabel={t('copied')}
+                toolbarLabels={{ codeLabel: t('file.code'), wrapLabel: t('file.wrap'), unwrapLabel: t('file.unwrap') }} />
+            </div>} /> : <p className="dchat-preview-status" role="status">{t('file.empty')}</p>}
+        {(file.truncated || (!renderFactorySlot && cut)) && <p className="dchat-preview-notice" role="status">{t('file.truncated')}</p>}
         {requestedLine !== undefined && selectedLine === undefined && <p className="dchat-preview-notice" role="status">
           {t('file.lineMissing', { line: requestedLine })}
         </p>}
@@ -407,6 +445,7 @@ export const filesCopy = {
     'files.truncated': 'Showing part of this directory.', 'files.preview': 'Preview', 'files.sidebar': 'Toggle right sidebar',
     'files.previewDisabled': 'Interactive HTML preview is disabled in Settings → General → Developer tools.',
     'files.openTab': 'Open file tab',
+    'file.htmlFailed': 'This HTML document could not be previewed.',
   },
   zh: {
     'files.title': '工作区文件', 'files.noWorkspace': '选择工作目录或打开会话后，可浏览文件。',
@@ -416,5 +455,6 @@ export const filesCopy = {
     'files.truncated': '当前仅显示此目录的一部分。', 'files.preview': '预览', 'files.sidebar': '切换右侧边栏',
     'files.previewDisabled': 'HTML 交互预览已在「设置 → 通用 → 开发者工具」中关闭。',
     'files.openTab': '打开文件标签页',
+    'file.htmlFailed': '无法预览这份 HTML 文档。',
   },
 }

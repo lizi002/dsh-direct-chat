@@ -1,5 +1,5 @@
 import type { CatalogEngine, EngineAdminStatus, EngineManagementProfile, EngineProfileChange } from './engine-catalog.mts'
-import type { Message, Session } from './session-events.mts'
+import type { Message, NativeConflictInfo, Session } from './session-events.mts'
 import type { ChatSendAction, ChatSendRequest } from './chat-send.mts'
 export type { Session, ReviewArtifact } from './session-events.mts'
 import type * as Assets from '../server/shared-assets.mjs'
@@ -34,14 +34,15 @@ type ActionResult = Record<'config' | 'configure' | 'cancel' | 'parallel' | 'que
   pin: { id: string; pinned: boolean; pinnedAt?: number }
   rename: { id: string; title: string }
   'sync-native': { status: 'busy' | 'unavailable' | 'conflict' | 'synced' | 'current' }
-  'native-preview': { messages: readonly NativePreviewMessage[] }
+  'native-preview': { messages: readonly NativePreviewMessage[]; conflict?: NativeConflictInfo }
   'adopt-native': { status: 'adopted' | 'busy' | 'unavailable' }
   'dismiss-review': { ok: true }
 }
 export type NativePreviewMessage = { role: string; text?: string; thought?: string; tools?: readonly { kind?: string; status?: string }[] }
-type HandoffRequest = { sourceEngine: string; sourceSessionId: string; targetEngine: string; targetNativeSessionId?: string; summarize?: boolean }
+type HandoffRequest = { sourceEngine: string; sourceSessionId: string; targetEngine: string; targetNativeSessionId?: string; summarize?: boolean; groupId?: string | null }
 type HandoffPreview = { source: HandoffSource; targetEngine: string; mode: string; workspace: WorkspaceSnapshot;
-  stats: HandoffStats; previewPrompt: string; canSummarize: boolean }
+  stats: HandoffStats; previewPrompt: string; canSummarize: boolean;
+  sourceGroupId?: string | null; workspaceGroups?: readonly { id: string; name: string }[] }
 type HandoffResult = { handoffId: string; targetEngine: string; stats: HandoffStats } & (
   | { session: Session }
   | { targetEngine: 'native'; source: HandoffSource & { id: string; mode: string }; cwd?: string; seeded?: boolean; targetSessionId?: string }
@@ -49,10 +50,87 @@ type HandoffResult = { handoffId: string; targetEngine: string; stats: HandoffSt
 
 const sessionsUrl = '/api/direct-chat/sessions'
 
-export function askSideQuestion(id: string, question: string, signal: AbortSignal) {
-  return request<{ text: string }>(`${sessionsUrl}/${encodeURIComponent(id)}/side-question`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }), signal,
+export async function askSideQuestion(
+  id: string,
+  question: string,
+  signal: AbortSignal,
+  onDelta?: (delta: string) => void,
+): Promise<{ text: string }> {
+  const response = await fetch(`${sessionsUrl}/${encodeURIComponent(id)}/side-question`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' },
+    body: JSON.stringify({ question }),
+    signal,
   })
+  const contentType = response.headers.get('content-type') ?? ''
+  if (!response.ok) {
+    const result = await response.json().catch(() => undefined)
+    const message = result?.message ?? result?.error
+    throw Object.assign(
+      new Error(typeof message === 'string' ? message : `HTTP ${response.status}`),
+      { status: response.status, code: result?.code },
+    )
+  }
+  if (!contentType.includes('text/event-stream') || !response.body) {
+    const result = await response.json().catch(() => undefined)
+    if (typeof result?.text !== 'string') throw new Error('No side answer')
+    return { text: result.text }
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let streamed = ''
+  let finalText: string | undefined
+  let streamError: string | undefined
+  const handleBlock = (block: string) => {
+    let event = 'message'
+    const dataLines: string[] = []
+    for (const rawLine of block.split(/\r?\n/)) {
+      if (!rawLine || rawLine.startsWith(':')) continue
+      const colon = rawLine.indexOf(':')
+      const field = colon === -1 ? rawLine : rawLine.slice(0, colon)
+      const value = colon === -1 ? '' : rawLine.slice(colon + 1).replace(/^ /, '')
+      if (field === 'event') event = value
+      else if (field === 'data') dataLines.push(value)
+    }
+    if (!dataLines.length) return
+    let payload: unknown
+    try { payload = JSON.parse(dataLines.join('\n')) } catch { return }
+    if (!payload || typeof payload !== 'object') return
+    if (event === 'delta' && 'delta' in payload && typeof payload.delta === 'string' && payload.delta) {
+      streamed += payload.delta
+      onDelta?.(payload.delta)
+    } else if (event === 'done' && 'text' in payload && typeof payload.text === 'string') {
+      finalText = payload.text
+    } else if (event === 'error' && 'message' in payload && typeof payload.message === 'string') {
+      streamError = payload.message
+    }
+  }
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let boundary = buffer.search(/\r?\n\r?\n/)
+      while (boundary !== -1) {
+        const match = /\r?\n\r?\n/.exec(buffer.slice(boundary))
+        const sepLen = match ? match[0].length : 2
+        const block = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + sepLen)
+        handleBlock(block)
+        boundary = buffer.search(/\r?\n\r?\n/)
+      }
+    }
+    buffer += decoder.decode()
+    if (buffer.trim()) handleBlock(buffer)
+  } finally {
+    reader.releaseLock()
+  }
+  if (streamError) throw new Error(streamError)
+  if (typeof finalText === 'string' && finalText.trim()) return { text: finalText }
+  if (streamed.trim()) return { text: streamed }
+  throw new Error('No side answer')
 }
 
 export async function listSessions(signal?: AbortSignal, relatedTo?: string) {
@@ -218,6 +296,17 @@ export function previewAttachment(id: string, key: string, signal?: AbortSignal)
   return request<Awaited<ReturnType<typeof Files.previewFile>>>(`${sessionsUrl}/${encodeURIComponent(id)}/attachment?${query}`, { signal })
 }
 
+export async function readDocumentAsset(id: string, path: string, reference: string, attachmentId: string | undefined,
+  signal: AbortSignal) {
+  const query = new URLSearchParams({ path, ref: reference })
+  if (attachmentId) query.set('attachment', attachmentId)
+  const response = await fetch(`${sessionsUrl}/${encodeURIComponent(id)}/document-asset?${query}`, {
+    credentials: 'same-origin', signal,
+  })
+  if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status })
+  return new Uint8Array(await response.arrayBuffer())
+}
+
 export function createSession(engine: string, cwd?: string, profileId?: string, dshModel?: string, configId?: string, groupId?: string) {
   return sendJson<Session>(sessionsUrl, 'POST', { engine, cwd: cwd || undefined, profileId: profileId || undefined, dshModel, configId, draft: true, groupId })
 }
@@ -345,4 +434,43 @@ export async function getHandoffContext(handoffId: string, signal?: AbortSignal)
     throw error
   }
   return data
+}
+
+export type IsolatedMcp = NonNullable<ReturnType<typeof import('../server/isolated-mcp.mjs').isolatedMcp>> & {hasActiveAdapter:boolean}
+export type SessionMcpSummary = {
+  engineId:string; configId:string; configName?:string; configReadOnly?:boolean; canAddToConfig?:boolean
+  selectedServers?:string[]; missingServers?:string[]; copySources?:Record<string,string>
+  hasActiveAdapter?:boolean; canReconnect?:boolean; sourceKind:string
+  hostConfigPath?:string; hostServers?:NonNullable<ReturnType<typeof import('../server/isolated-mcp.mjs').hostMcpInventory>>['items']
+}
+export type McpChange = {action:'sync-all'} | {action:'enable'|'disable'|'sync'; name:string}
+export function profileMcp(engineId:string,profileId:string,change?:McpChange,signal?:AbortSignal) {
+  const url=`/api/direct-chat/engines/${encodeURIComponent(engineId)}/profiles/${encodeURIComponent(profileId)}/mcp`
+  return change ? sendJson<IsolatedMcp>(url,'POST',change,undefined,signal) : request<IsolatedMcp>(url,{signal})
+}
+export function sessionMcp(id:string,signal:AbortSignal) {
+  return request<{status:string;text:string;summary?:SessionMcpSummary;isolatedMcp?:IsolatedMcp;isolatedMcpError?:boolean}>(
+    `/api/direct-chat/sessions/${encodeURIComponent(id)}/mcp`,{signal})
+}
+export function reconnectSession(id:string) {
+  return sendJson(`${sessionsUrl}/${encodeURIComponent(id)}/reconnect`,'POST',{})
+}
+export function addSessionMcpToConfig(id:string,name:string) {
+  return sendJson(`${sessionsUrl}/${encodeURIComponent(id)}/mcp-config`,'POST',{action:'add-mcp',name})
+}
+export async function uploadSessionAttachment(id:string,file:File,signal?:AbortSignal) {
+  const params=new URLSearchParams({name:file.name || 'file'})
+  if (file.type) params.set('mimeType',file.type)
+  const response=await fetch(`${sessionsUrl}/${encodeURIComponent(id)}/attachments?${params}`,{
+    method:'POST',
+    credentials:'same-origin',
+    headers:{'Content-Type':'application/octet-stream'},
+    body:file,
+    signal,
+  })
+  const data=await response.json().catch(()=>({}))
+  if (!response.ok) {
+    throw Object.assign(new Error(data.error || data.message || `Upload failed (${response.status})`),{status:response.status,code:data.code})
+  }
+  return data as {uploadId:string;name:string;mimeType:string;bytes:number}
 }

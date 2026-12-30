@@ -1,4 +1,5 @@
 import { messageTextIssue } from '../shared/message-text.mjs'
+import { normalizeCwdKey } from '../shared/workspace-path.mjs'
 import { configGroups } from './composer-state.mts'
 
 type Message = { role: unknown; text: unknown }
@@ -79,6 +80,24 @@ export function sessionMentionTargets<Row extends TargetCandidate>(rows: readonl
 
 export function retainManualTargetId(rows: readonly (TargetCandidate | null | undefined)[] | null | undefined, sourceKey: string | undefined, selectedId: string) {
   return manualHandoffTargets(rows, sourceKey).some(row => row.id === selectedId) ? selectedId : ''
+}
+
+export function defaultNewSessionGroupId({
+  sourceEngine, sourceSessionId, sourceCwd, targetCwd, rows, groups,
+}: {
+  sourceEngine: string; sourceSessionId: string; sourceCwd: string; targetCwd: string
+  rows: readonly { id?: unknown; sessionGroup?: { id?: unknown } }[] | null | undefined
+  groups: readonly { id: string; cwd: string; nativeIds: readonly string[] }[]
+}): string {
+  if (!sourceCwd || !targetCwd || normalizeCwdKey(sourceCwd) !== normalizeCwdKey(targetCwd)) return ''
+  const targetKey = normalizeCwdKey(targetCwd)
+  const workspaceGroups = groups.filter(group => normalizeCwdKey(group.cwd) === targetKey)
+  if (sourceEngine === 'native') {
+    return workspaceGroups.find(group => group.nativeIds.includes(sourceSessionId))?.id ?? ''
+  }
+  const row = rows?.find(item => item.id === sourceSessionId)
+  const id = typeof row?.sessionGroup?.id === 'string' ? row.sessionGroup.id : ''
+  return workspaceGroups.some(group => group.id === id) ? id : ''
 }
 
 export function manualHandoffSourceForMessage<Source>(marker: unknown, entries: readonly ({ deliveryId?: unknown; source?: Source } | null | undefined)[] | null | undefined) {

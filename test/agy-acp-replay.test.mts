@@ -75,3 +75,37 @@ test('AGY tool updates enrich bare titles, emit deduplicated plan entries from u
     { role: 'assistant', text: 'Working', plan: plans[0], steps: [{ kind: 'plan', entries: plans[0] }] },
   ])
 })
+
+test('AGY edit and write tools expose diffs from raw arguments', () => {
+  const single = agyToolActivity('edit_file', { Path: '/repo/a.ts', Target: 'old', Replacement: 'new' })
+  assert.equal(single.kind, 'edit')
+  assert.deepEqual(single.locations, [{ path: '/repo/a.ts' }])
+  assert.deepEqual(single.diffs, [{ path: '/repo/a.ts', oldText: 'old', newText: 'new' }])
+
+  const multi = agyToolActivity('edit_file', {
+    Path: '/repo/a.ts',
+    Edits: [{ Target: 'a', Replacement: 'b' }, { Target: 'c', Replacement: 'd' }],
+  })
+  assert.deepEqual(multi.diffs, [
+    { path: '/repo/a.ts', oldText: 'a', newText: 'b' },
+    { path: '/repo/a.ts', oldText: 'c', newText: 'd' },
+  ])
+
+  const replace = agyToolActivity('replace_file_content', {
+    TargetFile: '/repo/b.ts', TargetContent: 'x', ReplacementContent: 'y',
+  })
+  assert.deepEqual(replace.diffs, [{ path: '/repo/b.ts', oldText: 'x', newText: 'y' }])
+
+  const write = agyToolActivity('write_file', { Path: '/repo/c.ts', Content: 'hello' })
+  assert.equal(write.kind, 'write')
+  assert.deepEqual(write.diffs, [{ path: '/repo/c.ts', oldText: null, newText: 'hello' }])
+
+  const normalize = newAgyToolUpdates(() => {})
+  const started = normalize({
+    sessionUpdate: 'tool_call', toolCallId: 'edit-1', toolName: 'edit_file', title: 'edit_file',
+    status: 'in_progress', rawInput: { Path: '/repo/a.ts', Target: 'old', Replacement: 'new' },
+  })
+  assert.deepEqual(started.diffs, [{ path: '/repo/a.ts', oldText: 'old', newText: 'new' }])
+  const completed = normalize({ sessionUpdate: 'tool_call_update', toolCallId: 'edit-1', status: 'completed' })
+  assert.deepEqual(completed.diffs, [{ path: '/repo/a.ts', oldText: 'old', newText: 'new' }])
+})

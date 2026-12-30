@@ -4,7 +4,7 @@ import { jsonFrame, jsonLines } from '../../server/json-lines.mjs'
 import { pluginVersion } from '../../server/plugin-version.mjs'
 import { metricCount, totalInput } from '../../server/persisted-metrics.mjs'
 import { titlePrefix } from '../../server/preview-text.mjs'
-import { toolDiffs, toolLocations, toolRead, toolSearch } from '../../server/tool-preview.mjs'
+import { toolDiffs, toolLocations, toolOutputText, toolRead, toolSearch } from '../../server/tool-preview.mjs'
 import { resultText } from '../../server/tool-result-text.mjs'
 import { spawnSessionCli } from '../common/cli-process.mjs'
 import { turnUsage } from '../common/turn-usage.mjs'
@@ -457,6 +457,54 @@ function extractAcpDiffs(content: unknown) {
   return items.length ? toolDiffs(items) : undefined
 }
 
+function firstRawString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string') return value
+  }
+  return undefined
+}
+
+function acpInputPath(input: Record<string, unknown> | undefined) {
+  return firstNonEmptyString(input?.filePath, input?.file_path, input?.path, input?.Path,
+    input?.target_file, input?.TargetFile, input?.AbsolutePath)
+}
+
+function acpInputEdit(input: Record<string, unknown> | undefined, fallbackPath: string | undefined) {
+  if (!input) return undefined
+  const path = acpInputPath(input) ?? fallbackPath
+  if (!path) return undefined
+  const oldText = firstRawString(input.oldText, input.old_string, input.oldString, input.Target,
+    input.TargetContent, input.target, input.old_str)
+  const newText = firstRawString(input.newText, input.new_string, input.newString, input.Replacement,
+    input.ReplacementContent, input.new_str, input.content, input.Content)
+  if (newText === undefined) return undefined
+  return { path, oldText: oldText === undefined ? null : oldText, newText }
+}
+
+function extractAcpInputDiffs(kind: string | undefined, input: Record<string, unknown> | undefined) {
+  if (!input) return undefined
+  const path = acpInputPath(input)
+  if (!path) return undefined
+  if (kind === 'write') {
+    const content = firstRawString(input.content, input.contents, input.text, input.newText,
+      input.new_string, input.newString, input.Content, input.ReplacementContent)
+    return content === undefined ? undefined : toolDiffs([{ path, oldText: null, newText: content }])
+  }
+  if (kind !== 'edit') return undefined
+  const list = Array.isArray(input.edits) ? input.edits
+    : Array.isArray(input.Edits) ? input.Edits
+      : Array.isArray(input.replacements) ? input.replacements
+        : Array.isArray(input.ReplacementChunks) ? input.ReplacementChunks : undefined
+  if (list) {
+    const items = list
+      .map(item => isRecord(item) ? acpInputEdit(item, path) : undefined)
+      .filter((item): item is NonNullable<typeof item> => Boolean(item))
+    return items.length ? toolDiffs(items) : undefined
+  }
+  const single = acpInputEdit(input, path)
+  return single ? toolDiffs([single]) : undefined
+}
+
 function buildSearchOrFetchPreview(kind: string, title: string | undefined, rawInput: Record<string, unknown> | undefined, text: string) {
   const cleaned = text.trim()
   if (!cleaned) return undefined
@@ -598,7 +646,9 @@ export function createAcpToolNormalizer() {
     if (resolvedTitle && resolvedTitle !== baseUpdate.title) extra.title = resolvedTitle
     if (kind && !baseUpdate.kind) extra.kind = kind
 
-    const diffs = !baseUpdate.diffs ? extractAcpDiffs(baseUpdate.content) : undefined
+    const diffs = !baseUpdate.diffs
+      ? extractAcpDiffs(baseUpdate.content) ?? extractAcpInputDiffs(kind, rawInput)
+      : undefined
     if (diffs) extra.diffs = diffs
 
     const incomingLocations = Array.isArray(baseUpdate.locations) && baseUpdate.locations.length > 0
@@ -643,10 +693,15 @@ export function createAcpToolNormalizer() {
     if (baseUpdate.status === 'failed' && typeof baseUpdate.error !== 'string') {
       const errText = extractAcpToolError(baseUpdate, rawOutput, baseUpdate.content)
       if (errText) extra.error = errText
-    } else if (!nextExecution && baseUpdate.status !== 'failed' && !diffs && !baseUpdate.read && !baseUpdate.search && output && (kind === 'search' || kind === 'fetch' || kind === 'read')) {
-      const preview = buildSearchOrFetchPreview(kind, resolvedTitle, rawInput, output)
-      if (preview?.read) extra.read = preview.read
-      if (preview?.search) extra.search = preview.search
+    } else if (!nextExecution && baseUpdate.status !== 'failed' && !diffs && !baseUpdate.read && !baseUpdate.search && output) {
+      if (kind === 'search' || kind === 'fetch' || kind === 'read') {
+        const preview = buildSearchOrFetchPreview(kind, resolvedTitle, rawInput, output)
+        if (preview?.read) extra.read = preview.read
+        if (preview?.search) extra.search = preview.search
+      } else {
+        const text = toolOutputText(output)
+        if (text) extra.output = text
+      }
     }
 
     if (toolCallId) {

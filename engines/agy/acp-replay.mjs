@@ -127,6 +127,7 @@ function newAgyToolUpdates(onAgentChange) {
       ...status !== void 0 ? { status } : {},
       ...sessionUpdate === "tool_call" || typeof kind === "string" || metadata.kind !== "other" ? { kind: isCommand ? "execute" : metadata.kind } : {},
       ...metadata.locations ? { locations: metadata.locations } : {},
+      ...metadata.diffs ? { diffs: metadata.diffs } : {},
       ...execution ? { execution } : {},
       ...toolError ? { error: toolError } : {},
       ...searchPreview?.read ? { read: searchPreview.read } : {},

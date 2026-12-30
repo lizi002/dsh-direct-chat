@@ -5,6 +5,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-workspace-files/client'
+import type {} from '@deepseek-ai/dsh-client-input-trigger/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-modules/client'
 import type { ChatViewSlotProps, ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
@@ -42,7 +43,7 @@ import { nativeDirectoryDownloadMenu, nativeWorkspaceDownloadMenu, workspaceEntr
 import { installNativeFolderJump } from './native-folder-nav.mts'
 import { DirectChat } from './DirectChat.tsx'
 import { clearNativeHandoff, listEngines } from './chat-api.mts'
-import { NativeChatSendApproval } from './ChatSend.tsx'
+import { ChatSendCollaborationBar, NativeChatSendApproval } from './ChatSend.tsx'
 import { createNativeSessionMentions, NativeSessionMention } from './NativeSessionMention.tsx'
 import { createEngineCatalog } from './engine-catalog.mts'
 import { createDirectStatusStore } from './direct-status-store.mts'
@@ -72,6 +73,7 @@ import archiveStyles from './archive-settings.css'
 import engineStyles from './engine-hero.css'
 import sidebarStyles from './sidebar.css'
 import styles from './styles.css'
+import sessionPanelStyles from './session-panel.css'
 import workspaceStyles from './workspace-picker.css'
 import diffStyles from './workspace-diff.css'
 
@@ -206,7 +208,7 @@ export function apply(ctx: Context) {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.plugin = 'dsh-direct-chat'
-    style.textContent = compiledNativeStyles + styles + workspaceStyles + sidebarStyles + archiveStyles + engineStyles + engineCapStyles + statusStyles + diffStyles + petStyles
+    style.textContent = compiledNativeStyles + styles + workspaceStyles + sidebarStyles + archiveStyles + engineStyles + engineCapStyles + statusStyles + diffStyles + petStyles + sessionPanelStyles
     document.head.append(style)
     return () => style.remove()
   }, 'direct-chat: styles')
@@ -226,14 +228,9 @@ export function apply(ctx: Context) {
     child.effect(() => child.contextMenus.register(nativeDirectoryDownloadMenu(menuDeps)), 'direct-chat: native directory download menu')
     child.effect(() => child.contextMenus.register(nativeWorkspaceDownloadMenu(menuDeps)), 'direct-chat: native workspace download menu')
   })
-  ctx.inject(['sidebarRight', 'remote', 'remote.workspaceFiles', 'sessions'], child => {
-    const files = child.remote.workspaceFiles
+  ctx.inject(['sidebarRight', 'sessions'], child => {
     child.effect(() => installNativeFolderJump({
       sidebarRight: child.sidebarRight,
-      workspaceFiles: {
-        stat: typeof files.stat === 'function' ? (id, path) => files.stat(SessionId(id), path) : undefined,
-        list: typeof files.list === 'function' ? (id, path) => files.list(SessionId(id), path) : undefined,
-      },
       sessions: child.sessions,
     }), 'direct-chat: native folder jump')
   })
@@ -465,7 +462,7 @@ export function apply(ctx: Context) {
   }, props => <NativePendingHandoffDock {...props} t={t} />))
   ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
     name: 'conversation.input.dock', id: 'direct-chat-native-chat-send', order: 15, locale: panelId,
-    inject: sessionId => ({ sessionId, statusStore, engineSource, mentions, workspaceSource }),
+    inject: sessionId => ({ sessionId, statusStore, engineSource, mentions, workspaceSource, openDirect, openNative }),
   }, props => <NativeChatSendDock {...props} t={t} />))
   ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions', id: 'direct-chat-handoff-origin', order: 120, locale: panelId,
@@ -482,6 +479,7 @@ export function apply(ctx: Context) {
 
   registerMergedWorkspace(ctx.slots, {
     history, statusStore, nativeFailures, navigation, openDirect, startNative, startGroupSession, nativeGroupDraftSource,
+    environmentsSource: ctx.workspaces.environments,
     requestHandoff, panelId, engineSource, archiveRequest, directT: t,
     registerWorkspace: path => ctx.workspaces.create({ path }),
   })
@@ -595,11 +593,13 @@ function NativeComposerAgentSwitch({ sessionId, useSessions, useWorkspaces, engi
   )
 }
 
-function NativeChatSendDock({ sessionId, statusStore, engineSource, t, useSessions, useAccess, workspaceSource, mentions }:
+function NativeChatSendDock({ sessionId, statusStore, engineSource, t, useSessions, useAccess, workspaceSource, mentions, openDirect, openNative }:
   Pick<NativeComposerProps,'sessionId'|'statusStore'|'engineSource'|'t'|'useSessions'> &
-  Pick<ComponentProps<typeof NativeSessionMention>, 'workspaceSource'|'mentions'> & {useAccess(action:'session/prompt'):boolean}) {
+  Pick<ComponentProps<typeof NativeSessionMention>, 'workspaceSource'|'mentions'> &
+  { useAccess(action:'session/prompt'):boolean; openDirect?(id:string):void; openNative?(id:string):void }) {
   const sourceSessionId = `native:${sessionId}`
-  const requestId = useSyncExternalStore(statusStore.subscribe, () => statusStore.getSnapshot().nativeChatRequests?.[sourceSessionId])
+  const requests = useSyncExternalStore(statusStore.subscribe, () => statusStore.getSnapshot().nativeChatRequests?.[sourceSessionId])
+  const peers = useSyncExternalStore(statusStore.subscribe, () => statusStore.getSnapshot().nativeChatPeers?.[sourceSessionId])
   const { engines } = useSyncExternalStore(engineSource.subscribe, engineSource.getSnapshot, engineSource.getSnapshot)
   const session = useSessions(s => sessionId ? s.byId[sessionId] : undefined)
   const writable = useAccess('session/prompt')
@@ -607,7 +607,12 @@ function NativeChatSendDock({ sessionId, statusStore, engineSource, t, useSessio
   return <>
     {writable && session && !session.origin && <NativeSessionMention key={sessionId} sourceCwd={session.cwd || ''}
       {...{sessionId, workspaceSource, mentions, engines, t}} />}
-    {requestId && <NativeChatSendApproval key={requestId} {...{requestId,sourceSessionId,engines,t}} ready />}
+    {((peers?.length ?? 0) > 0 || (requests?.length ?? 0) > 0) && <div className="dchat-approvals dchat-chat-send-approvals dchat-native-chat-send">
+      {peers && peers.length > 0 && <ChatSendCollaborationBar sourceSessionId={sourceSessionId} peers={peers}
+        engines={engines} ready sourceBusy={Boolean(session?.running)} openDirect={openDirect} openNative={openNative} t={t} />}
+      {(requests ?? []).map(item => <NativeChatSendApproval key={item.id} requestId={item.id} liveTargets={item.targets}
+        sourceSessionId={sourceSessionId} engines={engines} t={t} ready />)}
+    </div>}
   </>
 }
 

@@ -4,7 +4,7 @@ import { streamText } from "../shared/stream-text.mjs";
 import { commandExecution, completeExecution } from "./command-execution.mjs";
 import { textPrefix } from "./preview-text.mjs";
 import { historyQuestion } from "./question-history.mjs";
-import { toolDiffs, toolErrorText, toolLocations, toolRead, toolSearch } from "./tool-preview.mjs";
+import { toolDiffs, toolErrorText, toolLocations, toolOutputText, toolRead, toolSearch } from "./tool-preview.mjs";
 function forkTailIndex(messages) {
   const unsettled = (status) => status === "pending" || status === "in_progress" || status === "interrupted" || status === "cancelled";
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -18,7 +18,7 @@ function forkTailIndex(messages) {
   }
 }
 const activeTask = (status) => status === "queued" || status === "running" || status === "waiting";
-const transcriptVersion = (engine) => engine === "agy" || engine === "codex" ? 11 : engine === "claude" ? 10 : 9;
+const transcriptVersion = (engine) => engine === "agy" || engine === "codex" ? 12 : 10;
 const isPendingToolStatus = (status) => status === "in_progress" || status === "pending";
 function capabilityUpdates(list) {
   const items = Array.isArray(list) ? list : [];
@@ -36,6 +36,7 @@ function compactTool(tool) {
   const read = toolRead(tool.read);
   const search = toolSearch(tool.search);
   const error = toolErrorText(tool.error);
+  const output = toolOutputText(tool.output);
   const planText = typeof tool.planText === "string" && tool.planText.trim() ? textPrefix(tool.planText, 128 * 1024) : void 0;
   return {
     ...tool.sessionUpdate ? { sessionUpdate: tool.sessionUpdate } : {},
@@ -49,6 +50,7 @@ function compactTool(tool) {
     ...read ? { read } : {},
     ...search ? { search } : {},
     ...error ? { error } : {},
+    ...output ? { output } : {},
     ...planText ? { planText } : {}
   };
 }

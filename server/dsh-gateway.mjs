@@ -51,7 +51,7 @@ function legacyClaudeDshBinding(profileId) {
 function unavailableModel() {
   return Object.assign(new Error("The selected dsh model is unavailable"), { status: 409 });
 }
-function createDshGateway(ctx, onChange, onDispatch, nativeEndpoints, getRoutePolicy, resolveClient = builtInDshClient) {
+function createDshGateway(ctx, onChange, onDispatch, nativeEndpoints, getRoutePolicy, resolveClient = builtInDshClient, resolveAuxiliaryTitleModel) {
   const sessions = /* @__PURE__ */ new Map();
   const tokens = /* @__PURE__ */ new Map();
   const pendingLaunches = /* @__PURE__ */ new Map();
@@ -144,7 +144,8 @@ function createDshGateway(ctx, onChange, onDispatch, nativeEndpoints, getRoutePo
     const checked = probes.checked(id);
     const route = checked?.baseURL && checked.authFingerprint ? discoveredDshRoute(source, engine, checked.baseURL, checked.authFingerprint) : void 0;
     if (!route && !checked && probes.circuitOpen(scope, source)) return { mode: "converted" };
-    return { source, id, route, mode: route ? "direct" : checked ? "converted" : "auto" };
+    const lazyDirect = !route && Boolean(checked?.lazyPending) && engine === "codex" && source.kind === "pi" && source.protocol === "openai-completions";
+    return { source, id, route, mode: route ? "direct" : checked && !lazyDirect ? "converted" : "auto", ...lazyDirect ? { lazyDirect: true } : {} };
   }
   function routeIdentity({ id, route }, model) {
     return id ?? (route && JSON.stringify([
@@ -366,6 +367,17 @@ function createDshGateway(ctx, onChange, onDispatch, nativeEndpoints, getRoutePo
       const current = routeSelection(client, provider, model);
       if (current.blocked) return fail(res, 409, directOriginError);
       route = compatibleRoute(engine, model, route, reasoningEffort, current.forcedDirect);
+      let lazyConfirmation;
+      if (!route && !auxiliaryPath && current.lazyDirect && current.source && current.id) {
+        const cached = probes.checked(current.id);
+        if (cached?.authFingerprint) {
+          const candidate = discoveredDshRoute(current.source, engine, current.source.baseURL, cached.authFingerprint);
+          if (candidate) {
+            route = { ...candidate, lazyFallback: true };
+            lazyConfirmation = { id: current.id, source: current.source, baseURL: candidate.baseURL, authFingerprint: cached.authFingerprint };
+          }
+        }
+      }
       if (auxiliaryPath && !route) return fail(res, 404, "This endpoint requires a native protocol route");
       const identity = routeIdentity(current, model);
       const ref = provider === "deepseek-account" ? accountGrant : (current.source ?? current.route)?.ref;
@@ -424,11 +436,14 @@ function createDshGateway(ctx, onChange, onDispatch, nativeEndpoints, getRoutePo
           parsedBody,
           dispatch,
           thinkingConfig: engine === "agy" ? nativeAgyThinkingConfig(route, model, reasoningEffort) : void 0,
-          ...lazy ? { fallbackStatuses: route.fallbackOnForbidden ? lazyFallbackWithForbiddenStatuses : lazyFallbackStatuses, onCommit: () => reportDispatch("direct") } : {}
+          ...lazy ? { fallbackStatuses: route.fallbackOnForbidden ? lazyFallbackWithForbiddenStatuses : lazyFallbackStatuses, onCommit: () => {
+            if (lazyConfirmation) probes.confirm(lazyConfirmation.id, client, provider, lazyConfirmation.source, model, lazyConfirmation.baseURL, lazyConfirmation.authFingerprint);
+            reportDispatch("direct");
+          } } : {}
         });
         if (!outcome?.fallbackStatus) return;
         assertSelected();
-        if (current.id) probes.reject(current.id, client, provider);
+        if (current.id) probes.reject(current.id, client, provider, lazyConfirmation?.source, lazyConfirmation ? model : void 0, lazyConfirmation?.authFingerprint);
         parsedBody = outcome.body;
       }
       if (!handle) return fail(res, 404, "This endpoint requires a native protocol route");
@@ -524,6 +539,9 @@ function createDshGateway(ctx, onChange, onDispatch, nativeEndpoints, getRoutePo
     const effort = selectedEffort(details.entries.get(model.id)?.effort, reasoningEffort);
     const selected = modelRoute(client, profile.provider, model.id, effort);
     if (selected.routeBlocked) throw new NativeDshRequestError(409, directOriginError);
+    const explicitTitleModel = engine === "agy" && profile.models.some((row) => row.id === titleModel) ? titleModel : void 0;
+    const resolvedTitleModel = explicitTitleModel ?? (engine === "agy" && resolveAuxiliaryTitleModel ? await resolveAuxiliaryTitleModel(profile.provider, model.id, profile.models, signal).catch(() => void 0) : void 0);
+    assertLaunching();
     revoke(sessionId);
     const key = randomBytes(32).toString("hex");
     sessions.set(sessionId, key);
@@ -537,7 +555,7 @@ function createDshGateway(ctx, onChange, onDispatch, nativeEndpoints, getRoutePo
       epoch,
       lifetime: new AbortController(),
       selection: new AbortController(),
-      titleModel: engine === "agy" && profile.models.some((row) => row.id === titleModel) ? titleModel : void 0,
+      titleModel: engine === "agy" && profile.models.some((row) => row.id === resolvedTitleModel) ? resolvedTitleModel : void 0,
       reasoningEffort: effort
     };
     tokens.set(key, binding);

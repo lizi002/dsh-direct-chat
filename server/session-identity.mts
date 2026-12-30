@@ -115,6 +115,7 @@ export type ChangeGroupDependencies = {
   store: GroupStore
   direct: DirectGroupSource
   resolveNativeWorkspace(sessionId: string): string | null | undefined | Promise<string | null | undefined>
+  canonicalCwd?(cwd: string): string
 }
 
 const groupFields: Record<GroupChange['action'], readonly string[]> = {
@@ -146,11 +147,12 @@ export async function changeGroup(input: Record<string, unknown>, deps: ChangeGr
   if (!isGroupAction(action) || Object.keys(input).some(key => key !== 'action' && !groupFields[action].includes(key))) {
     throw reject(400, 'Invalid session group action')
   }
-  if (action === 'create') return deps.store.change({ action, cwd: groupCwd(input.cwd), name: groupName(input.name) })
+  const canonical = (path: string) => deps.canonicalCwd ? deps.canonicalCwd(path) : path
+  if (action === 'create') return deps.store.change({ action, cwd: canonical(groupCwd(input.cwd)), name: groupName(input.name) })
   if (action === 'rename') return deps.store.change({ action, groupId: existingGroupId(input.groupId), name: groupName(input.name) })
   if (action === 'remove') return deps.store.change({ action, groupId: existingGroupId(input.groupId) })
 
-  const cwd = groupCwd(input.cwd)
+  const cwd = canonical(groupCwd(input.cwd))
   const groupId = input.groupId === null ? null : existingGroupId(input.groupId)
   const { kind, sessionId } = input
   if ((kind !== 'native' && kind !== 'direct') || typeof sessionId !== 'string' || !sessionId ||
@@ -171,7 +173,7 @@ export async function changeGroup(input: Record<string, unknown>, deps: ChangeGr
     workspace = typeof resolved === 'string' || resolved == null ? resolved : await resolved
   }
   if (!workspace) throw reject(404, 'Unknown session in this workspace')
-  if (normalizeCwdKey(workspace) !== normalizeCwdKey(cwd)) throw reject(409, 'Session belongs to a different workspace')
+  if (normalizeCwdKey(canonical(workspace)) !== normalizeCwdKey(cwd)) throw reject(409, 'Session belongs to a different workspace')
   const move = { action, cwd, groupId, kind, sessionId } satisfies Extract<GroupChange, { action: 'move' }> & { sessionId: string }
   return deps.store.change(move, ids)
 }

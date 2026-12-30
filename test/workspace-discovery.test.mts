@@ -14,8 +14,9 @@ async function fixture(t: TestContext) {
   const registered = new Set<string>()
   const added: string[] = []
   const registry = {
-    list: () => Array.from(registered, path => ({path})),
-    async create(path: string) { added.push(path); registered.add(path); return {path} },
+    environments: { mainDirectory: (id: string) => id },
+    list: () => Array.from(registered, path => ({ defaultEnvironmentId: path })),
+    async create(path: string) { added.push(path); registered.add(path); return { defaultEnvironmentId: path } },
   }
   async function project(name: string) {
     const cwd = join(home, name)
@@ -138,4 +139,23 @@ test('only sidebar refresh registers CLI projects, never history reads or new se
   await unload()
   assert.deepEqual(added,[cwd,fresh])
   assert.equal(engine.starts.length,0)
+})
+
+test('secondary directories in a workspace environment are not auto-registered as duplicate workspaces', async t => {
+  const { home, project } = await fixture(t)
+  const main = await project('main')
+  const secondary = await project('secondary')
+  const added: string[] = []
+  const registry = {
+    environments: {
+      mainDirectory: (id: string) => id === 'env-1' ? main : '',
+      get: (id: string) => id === 'env-1' ? { resources: [{ path: main }, { path: secondary }] } : undefined,
+    },
+    list: () => [{ defaultEnvironmentId: 'env-1' }],
+    async create(path: string) { added.push(path); return { defaultEnvironmentId: path } },
+  }
+  const discovery = workspaceDiscovery({ directory: home, home, registry, signal: new AbortController().signal, warn: () => {} })
+  discovery.schedule([{ cwd: main }, { cwd: secondary }])
+  await discovery.drain()
+  assert.deepEqual(added, [])
 })

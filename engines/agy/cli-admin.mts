@@ -257,7 +257,7 @@ export const agyCliAdmin = {
     return { version: parseSemver(stdout) }
   },
   async updateCli({ signal, env }: AdminOptions = {}) {
-    const { stdout, stderr } = await execCli('agy', ['update'], { signal, timeout: 120_000, env })
+    const { stdout, stderr } = await execCli('agy', ['update'], { signal, timeout: 300_000, env })
     const { stdout: verOut } = await execCli('agy', ['--version'], { signal, env }).catch(() => ({ stdout: '' }))
     const text = [stdout, stderr].filter(Boolean).join('\n').trim()
     return {

@@ -1,7 +1,17 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import { Button, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Button, IconCloseOutlineRegular, StateDot, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import { getNativeChatSend, postChatSend } from './chat-api.mts'
-import { chatSendTarget, type ChatSendAction, type ChatSendGrant, type ChatSendRequest } from './chat-send.mts'
+import {
+  chatSendErrorMessage,
+  chatSendRequestedLabel,
+  chatSendTarget,
+  readyChatSendBatch,
+  type ChatSendAction,
+  type ChatSendDraft,
+  type ChatSendPeer,
+  type ChatSendRequest,
+  type ChatSendTarget,
+} from './chat-send.mts'
 import { engineLabel } from './engine-catalog.mts'
 import { EngineLogo } from './EngineHero.tsx'
 import type { Translate } from './SidebarActions.tsx'
@@ -22,9 +32,7 @@ function useChatSendAction(t: Translate) {
       // Leave the action locked after success until the snapshot replaces it.
       await postChatSend(action)
     } catch (reason) {
-      const code = reason instanceof Error && 'code' in reason && typeof reason.code === 'string' ? reason.code : ''
-      const message = code ? t(code) : ''
-      setError(message && message !== code ? message : t('request.failed'))
+      setError(chatSendErrorMessage(reason, t))
       submitting.current = false
       setPending(false)
     }
@@ -32,7 +40,7 @@ function useChatSendAction(t: Translate) {
   return { pending, error, submit }
 }
 
-export function NativeChatSendApproval({requestId,...controls}:Controls & {requestId:string}) {
+export function NativeChatSendApproval({requestId, liveTargets, ...controls}:Controls & {requestId:string; liveTargets?: readonly ChatSendTarget[]}) {
   const [request,setRequest] = useState<ChatSendRequest>()
   const [failed,setFailed] = useState(false)
   const {sourceSessionId,t}=controls
@@ -43,26 +51,111 @@ export function NativeChatSendApproval({requestId,...controls}:Controls & {reque
     }).catch(()=>{ if (!controller.signal.aborted) setFailed(true) })
     return ()=>controller.abort()
   },[sourceSessionId,requestId])
+  const merged = useMemo(() => {
+    if (!request || request.id !== requestId) return undefined
+    if (!liveTargets?.length) return request
+    const busyById = new Map(liveTargets.map(target => [target.id, target.busy]))
+    return {
+      ...request,
+      targets: request.targets.map(target => busyById.has(target.id) ? { ...target, busy: busyById.get(target.id)! } : target),
+    }
+  }, [request, requestId, liveTargets])
   if (failed) return <p role="alert" className="dchat-error">{t('request.failed')}</p>
-  if (!request || request.id !== requestId) return null
-  return <div className="dchat-approvals dchat-chat-send-approvals dchat-native-chat-send">
-    <ChatSendApproval {...controls} request={request} allowRemember={false} />
-  </div>
+  if (!merged) return null
+  return <ChatSendApproval {...controls} request={merged} />
 }
 
-export function ChatSendApproval({ sourceSessionId, request, engines, ready, t, allowRemember=true }: Controls & { request: ChatSendRequest; allowRemember?:boolean }) {
+export function ChatSendRequestList({ sourceSessionId, requests, engines, ready, t }: Controls & { requests: readonly ChatSendRequest[] }) {
+  const [drafts, setDrafts] = useState<Map<string, ChatSendDraft>>(() => new Map())
+  const [batchPending, setBatchPending] = useState(false)
+  const [batchError, setBatchError] = useState('')
+  const submitting = useRef(false)
+
+  useEffect(() => {
+    setDrafts(prev => {
+      if (!prev.size) return prev
+      const validIds = new Set(requests.map(request => request.id))
+      let changed = false
+      const next = new Map(prev)
+      for (const key of next.keys()) {
+        if (!validIds.has(key)) {
+          next.delete(key)
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [requests])
+
+  const updateDraft = (requestId: string, patch: ChatSendDraft) => {
+    setBatchError('')
+    setDrafts(prev => {
+      const next = new Map(prev)
+      next.set(requestId, { ...prev.get(requestId), ...patch })
+      return next
+    })
+  }
+
+  const readyBatch = useMemo(() => readyChatSendBatch(requests, drafts), [requests, drafts])
+
+  const sendAll = async () => {
+    if (submitting.current || readyBatch.length < 2) return
+    submitting.current = true
+    setBatchPending(true)
+    setBatchError('')
+    try {
+      const results = await Promise.allSettled(readyBatch.map(({ request, target, text }) =>
+        postChatSend({ sourceSessionId, requestId: request.id, action: 'send', targetSessionId: target.id, text })))
+      const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+      if (failed) setBatchError(chatSendErrorMessage(failed.reason, t))
+    } finally {
+      submitting.current = false
+      setBatchPending(false)
+    }
+  }
+
+  return <>
+    {requests.length >= 2 && readyBatch.length >= 2 && <div className="dchat-chat-send-batch" data-chat-send="batch">
+      <span className="dchat-chat-send-detail">{t('chatSend.pendingCount', { count: requests.length })}</span>
+      <Button size="sm" variant="primary" data-chat-send-action="send-all" disabled={!ready || batchPending}
+        onClick={() => void sendAll()}>{t('chatSend.sendAll', { count: readyBatch.length })}</Button>
+    </div>}
+    {batchError && <p className="dchat-error" role="alert">{batchError}</p>}
+    {requests.map(request => <ChatSendApproval key={`request:${request.id}`} sourceSessionId={sourceSessionId}
+      request={request} engines={engines} ready={ready && !batchPending} t={t}
+      draft={drafts.get(request.id)} onDraftChange={patch => updateDraft(request.id, patch)} />)}
+  </>
+}
+
+export function ChatSendApproval({
+  sourceSessionId,
+  request,
+  engines,
+  ready,
+  t,
+  draft,
+  onDraftChange,
+}: Controls & {
+  request: ChatSendRequest
+  draft?: ChatSendDraft
+  onDraftChange?(patch: ChatSendDraft): void
+}) {
   const id = useId()
-  const [text, setText] = useState(request.text)
-  const [selectedId, setSelectedId] = useState('')
-  const [rememberedId, setRememberedId] = useState('')
+  const [localText, setLocalText] = useState(request.text)
+  const [localSelectedId, setLocalSelectedId] = useState('')
   const { pending, error, submit } = useChatSendAction(t)
+  const text = draft?.text ?? localText
+  const selectedId = draft?.selectedId ?? localSelectedId
   const target = chatSendTarget(request.targets, selectedId)
   const blocked = !ready || pending
+
+  const setText = (next: string) => onDraftChange ? onDraftChange({ text: next }) : setLocalText(next)
+  const setTarget = (targetId: string) => onDraftChange ? onDraftChange({ selectedId: targetId }) : setLocalSelectedId(targetId)
 
   return <section className="dchat-approval dchat-chat-send" data-chat-send="request" aria-labelledby={`${id}-heading`} aria-busy={pending}>
     <h3 id={`${id}-heading`}>{t('chatSend.confirmTitle')}</h3>
     <p className="dchat-chat-send-detail">{t('chatSend.requestedTarget', {
-      target: [request.title, request.engine && engineLabel(engines, request.engine)].filter(Boolean).join(' / ') || request.targets[0]?.id,
+      target: chatSendRequestedLabel(request, engine => engineLabel(engines, engine)),
     })}</p>
     {request.targets.length > 0 ? <div className="dchat-review-targets dchat-chat-send-targets" role="radiogroup"
       aria-label={t('manualHandoff.targetLabel')}>
@@ -71,10 +164,7 @@ export function ChatSendApproval({ sourceSessionId, request, engines, ready, t, 
         const label = engineLabel(engines, row.engine)
         return <label key={row.id} className="dchat-chat-send-target" data-selected={checked || undefined} data-busy={row.busy || undefined}>
           <input type="radio" name={`${id}-chat-send-target`} value={row.id} data-chat-send-target=""
-            checked={checked} disabled={blocked || row.busy} onChange={() => {
-              setSelectedId(row.id)
-              setRememberedId('')
-            }} />
+            checked={checked} disabled={blocked || row.busy} onChange={() => setTarget(row.id)} />
           <span className="dchat-chat-send-target-body">
             <span className="dchat-chat-send-target-head">
               <EngineLogo engine={row.engine === 'native' ? null : row.engine} label={label} size={14} />
@@ -94,13 +184,7 @@ export function ChatSendApproval({ sourceSessionId, request, engines, ready, t, 
       {t('manualHandoff.outgoing')}
       <textarea rows={3} data-chat-send-draft="" value={text} disabled={blocked} onChange={event => setText(event.target.value)} />
     </label>
-    {allowRemember && <><label className="dchat-chat-send-remember">
-      <input type="checkbox" data-chat-send-remember="" aria-describedby={`${id}-scope`}
-        disabled={blocked || !target} checked={Boolean(target && rememberedId === target.id)}
-        onChange={event => setRememberedId(event.target.checked ? target?.id ?? '' : '')} />
-      {t('chatSend.remember')}
-    </label>
-    <p id={`${id}-scope`} className="dchat-chat-send-detail">{t('chatSend.rememberScope')}</p></>}
+    {request.targets.length === 1 && request.targets[0].busy && !error && <p className="dchat-chat-send-detail" role="status">{t('manualHandoff.targetBusy')}</p>}
     {error && <p className="dchat-error" role="alert">{error}</p>}
     <div className="dchat-approval-actions">
       <Button size="sm" variant="outline" data-chat-send-action="cancel" disabled={blocked}
@@ -108,25 +192,87 @@ export function ChatSendApproval({ sourceSessionId, request, engines, ready, t, 
       <Button size="sm" variant="primary" data-chat-send-action="send" disabled={blocked || !target || !text.trim()}
         onClick={() => {
           if (!target || !text.trim()) return
-          void submit({ sourceSessionId, requestId: request.id, action: 'send', targetSessionId: target.id, text,
-            remember: rememberedId === target.id })
-        }}>{t('manualHandoff.confirm')}</Button>
+          void submit({ sourceSessionId, requestId: request.id, action: 'send', targetSessionId: target.id, text })
+        }}>{error ? t('manualHandoff.retry') : t('manualHandoff.confirm')}</Button>
     </div>
   </section>
 }
 
-export function ChatSendGrantNotice({ sourceSessionId, grant, engines, ready, t }: Controls & { grant: ChatSendGrant }) {
-  const id = useId()
-  const { pending, error, submit } = useChatSendAction(t)
-  return <section className="dchat-approval dchat-chat-send" data-chat-send="grant" aria-labelledby={`${id}-heading`} aria-busy={pending}>
-    <div className="dchat-chat-send-grant-row">
-      <div>
-        <h3 id={`${id}-heading`}>{t('chatSend.allowedTarget', { title: grant.title || grant.id, engine: engineLabel(engines, grant.engine) })}</h3>
-        {grant.cwd && <p className="dchat-chat-send-detail">{grant.cwd}</p>}
-      </div>
-      <Button size="sm" variant="outline" data-chat-send-action="revoke" disabled={!ready || pending}
-        onClick={() => void submit({ sourceSessionId, action: 'revoke', grantId: grant.id })}>{t('chatSend.revoke')}</Button>
+export function ChatSendCollaborationBar({
+  sourceSessionId,
+  peers,
+  engines,
+  ready,
+  sourceBusy = false,
+  openDirect,
+  openNative,
+  t,
+}: Controls & {
+  peers: readonly ChatSendPeer[]
+  sourceBusy?: boolean
+  openDirect?(id: string): void
+  openNative?(id: string): void
+}) {
+  const [busyPeerId, setBusyPeerId] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const submitting = useRef(false)
+
+  const run = async (peerId: string, action: ChatSendAction) => {
+    if (submitting.current) return
+    submitting.current = true
+    setBusyPeerId(peerId)
+    setError('')
+    try {
+      await postChatSend(action)
+    } catch (reason) {
+      setError(chatSendErrorMessage(reason, t))
+    } finally {
+      submitting.current = false
+      setBusyPeerId(null)
+    }
+  }
+
+  const stateLabel = (state: ChatSendPeer['state']) =>
+    state === 'running' ? t('chatSend.peerRunning')
+      : state === 'done' ? t('chatSend.peerDone')
+      : state === 'error' ? t('chatSend.peerError')
+      : ''
+
+  return <div className="dchat-chat-send-bar-wrap">
+    <div className="dchat-chat-send-bar" role="region" aria-label={t('chatSend.collaborating')}>
+      <span className="dchat-chat-send-bar-label">{t('chatSend.collaborating')}</span>
+      {peers.map(peer => {
+        const label = engineLabel(engines, peer.engine)
+        const status = stateLabel(peer.state)
+        const busy = busyPeerId === peer.id
+        const dotState = peer.state === 'running' ? 'ongoing' : peer.state === 'done' ? 'done' : peer.state === 'error' ? 'error' : undefined
+        const openTarget = () => {
+          if (peer.engine === 'native') openNative?.(peer.targetId.slice('native:'.length))
+          else openDirect?.(peer.targetId)
+        }
+        return <div key={peer.id} className="dchat-chat-send-pill" data-chat-send="peer" data-peer-state={peer.state}>
+          <button type="button" className="dchat-chat-send-pill-main" title={[peer.title || peer.targetId, label, peer.cwd].filter(Boolean).join(' · ')}
+            onClick={openTarget}>
+            <EngineLogo engine={peer.engine === 'native' ? null : peer.engine} label={label} size={13} />
+            <span className="dchat-chat-send-pill-title">{peer.title || peer.targetId}</span>
+            {dotState && status && <span className="dchat-chat-send-pill-state">
+              <StateDot size={peer.state === 'running' ? 10 : 6} state={dotState} />
+              <span>{status}</span>
+            </span>}
+          </button>
+          {peer.canReturn && <button type="button" className="dchat-chat-send-pill-return" data-chat-send-action="return"
+            title={t('chatSend.returnReplyTitle')} disabled={!ready || sourceBusy || busy}
+            onClick={() => void run(peer.id, { sourceSessionId, action: 'return', peerId: peer.id })}>
+            {t('chatSend.returnReply')}
+          </button>}
+          <button type="button" className="dchat-chat-send-pill-unlink" data-chat-send-action="revoke"
+            aria-label={t('chatSend.unlink')} title={t('chatSend.unlink')} disabled={!ready || busy}
+            onClick={() => void run(peer.id, { sourceSessionId, action: 'revoke', grantId: peer.id })}>
+            <IconCloseOutlineRegular size={12} />
+          </button>
+        </div>
+      })}
     </div>
-    {error && <p className="dchat-error" role="alert">{error}</p>}
-  </section>
+    {error && <p className="dchat-error dchat-chat-send-bar-error" role="alert">{error}</p>}
+  </div>
 }

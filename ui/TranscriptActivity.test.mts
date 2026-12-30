@@ -101,6 +101,20 @@ test('web search detail keeps the localized globe row and stays out of workspace
   const slotView: Element = slotRow.type(slotRow.props)
   assert.equal(slotView.props.expandable, true)
 
+  // Generic tool output makes an otherwise non-expandable tool row expandable.
+  const outputTool = { kind: 'other', title: 'gitee/get_pull_detail: acme/app#2', status: 'completed', output: '{"state":"open"}' }
+  const outputRoot = TranscriptActivity({
+    activity: { plan: [], tools: [outputTool], steps: [{ kind: 'tool', tool: outputTool }] },
+    t,
+    openFile() {},
+    markdown,
+  }) as unknown as Element
+  const [[outputRow]] = outputRoot.props.children as [Element[]]
+  assert.ok(typeof outputRow.type === 'function')
+  const outputView: Element = outputRow.type(outputRow.props)
+  assert.equal(outputView.props.expandable, true)
+  assert.deepEqual(describeTool(outputTool, t).summary, 'acme/app#2')
+
   // Bare fetch title falls back to read.label, and failed fetch preserves URL alongside error.
   const bareFetch = describeTool({ kind: 'fetch', title: 'webfetch', read: { label: 'https://example.test/page', lines: [], totalLines: 1 } }, t)
   assert.equal(bareFetch.summary, 'https://example.test/page')

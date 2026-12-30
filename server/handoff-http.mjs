@@ -2,15 +2,16 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { normalizeCwdKey } from "../shared/workspace-path.mjs";
 import { buildHandoffPackage, engineDisplayName, formatTranscriptMarkdown } from "./handoff.mjs";
 import { extractDirectMessages, groupIntoTurns, mergeInheritedTurns } from "./handoff-messages.mjs";
 import { cliSummarizer, draftSessionMessage, generateSourceModelSummary } from "./handoff-summary.mjs";
 import { checkDirectMessage, readMessageSource } from "./message-delivery.mjs";
 import { draftContext } from "./message-draft.mjs";
 import { isChild } from "./session-identity.mjs";
+import { nativeUuid } from "./native-history.mjs";
 import { collectWorkspaceSnapshot } from "./handoff-workspace.mjs";
 import { body, json, reject, textField } from "./http.mjs";
+import { nativeWorkspaceForPath } from "./plugin-host.mjs";
 import { sessionConfigId } from "./session-config.mjs";
 const asText = (value) => typeof value === "string" ? value : void 0;
 const sourceModel = (record) => record.options?.find((opt) => opt.id === "model" || opt.category === "model")?.currentValue;
@@ -199,6 +200,7 @@ function createHandoffHttp(deps) {
       const loaded = await loadSourceForHandoff(sourceEngine, sourceSessionId, signal);
       const workspace = await collectWorkspaceSnapshot(loaded.source.cwd, signal);
       const pkg = buildHandoffPackage({ source: loaded.source, turns: loaded.turns, workspace });
+      const targetCwd = realpathSync(loaded.source.cwd && existsSync(loaded.source.cwd) ? loaded.source.cwd : homedir());
       if (!res.destroyed) {
         json(res, 200, {
           source: loaded.source,
@@ -207,7 +209,9 @@ function createHandoffHttp(deps) {
           mode: pkg.mode,
           stats: pkg.stats,
           previewPrompt: pkg.prompt,
-          canSummarize: loaded.canSummarize
+          canSummarize: loaded.canSummarize,
+          sourceGroupId: deps.resolveSourceGroup?.(sourceEngine, sourceSessionId, targetCwd) ?? null,
+          workspaceGroups: deps.listWorkspaceGroups?.(targetCwd) ?? []
         });
       }
     });
@@ -217,19 +221,32 @@ function createHandoffHttp(deps) {
     const { sourceEngine, sourceSessionId, targetEngine } = readTarget(data);
     const summarize = data.summarize === true;
     const targetNativeSessionId = asText(data.targetNativeSessionId)?.trim() || void 0;
+    if (data.groupId !== void 0 && data.groupId !== null && typeof data.groupId !== "string") {
+      throw reject(400, "Invalid session group ID");
+    }
+    const explicitGroup = typeof data.groupId === "string" ? data.groupId.trim() : data.groupId;
+    if (typeof explicitGroup === "string" && explicitGroup && !nativeUuid.test(explicitGroup)) {
+      throw reject(400, "Invalid session group ID");
+    }
     return withSignal(res, async (signal) => {
       const loaded = await loadSourceForHandoff(sourceEngine, sourceSessionId, signal);
       if (summarize && !loaded.canSummarize) throw reject(409, "Summary is unavailable with the current source configuration");
       const workspace = await collectWorkspaceSnapshot(loaded.source.cwd, signal);
       let summary = "", summaryModel = "";
       if (summarize) {
+        let dshBinding = loaded.dshBinding;
+        if ((sourceEngine === "native" || loaded.dshBinding?.provider) && deps.resolveAuxiliaryModel) {
+          const primary = loaded.dshBinding ?? loaded.source.modelSpec ?? void 0;
+          const aux = await deps.resolveAuxiliaryModel(primary, signal);
+          if (aux) dshBinding = aux;
+        }
         const result = await generateSourceModelSummary({
           source: loaded.source,
           turns: loaded.turns,
           workspace,
           targetEngine,
           llm: deps.llm(),
-          dshBinding: loaded.dshBinding,
+          dshBinding,
           cliLaunch: loaded.cliLaunch,
           cliModel: loaded.cliModel,
           cliSummarize: loaded.cliSummarize,
@@ -239,6 +256,14 @@ function createHandoffHttp(deps) {
         summaryModel = result.model;
       }
       const cwd = loaded.source.cwd && existsSync(loaded.source.cwd) ? loaded.source.cwd : homedir();
+      const targetCwd = realpathSync(cwd);
+      let resolvedGroupId;
+      if (explicitGroup === void 0) {
+        resolvedGroupId = deps.resolveSourceGroup?.(sourceEngine, sourceSessionId, targetCwd);
+      } else if (typeof explicitGroup === "string" && explicitGroup) {
+        deps.validateGroup?.(explicitGroup, targetCwd);
+        resolvedGroupId = explicitGroup;
+      }
       const createTarget = targetEngine === "native" ? void 0 : await deps.prepareHandoffSession({
         engine: targetEngine,
         cwd,
@@ -280,10 +305,9 @@ function createHandoffHttp(deps) {
         });
         const pendingPayload = { id: handoffId, prompt: pkg.prompt, mode: pkg.mode, stats: pkg.stats, source: handoffFrom, createdAt: now };
         if (!createTarget) {
-          const { agents, workspaceRegistry, agentDefaultModel } = deps.nativeHost();
+          const { agents, sessionData, workspaceRegistry, agentDefaultModel } = deps.nativeHost();
           const details = { handoffId, targetEngine, cwd: loaded.source.cwd, source: handoffFrom, stats: pkg.stats };
-          if (!targetNativeSessionId && typeof agents?.create === "function" && workspaceRegistry) {
-            const targetCwd = realpathSync(cwd);
+          if (!targetNativeSessionId && typeof agents?.createFromData === "function" && typeof sessionData?.create === "function" && workspaceRegistry) {
             const nativeSessionId = `session-${randomUUID()}`;
             const sessionSeq = (value) => value;
             const summaryLabel = `Handoff from ${engineDisplayName(handoffFrom.engine)}${handoffFrom.title ? `: ${handoffFrom.title}` : ""}`.slice(0, 120);
@@ -318,12 +342,14 @@ function createHandoffHttp(deps) {
               if (selection?.provider && selection.model) agentOptions = { provider: selection.provider, model: selection.model };
             } catch {
             }
-            let targetWorkspace = workspaceRegistry.list?.()?.find((ws) => normalizeCwdKey(ws.path) === normalizeCwdKey(targetCwd));
+            let targetWorkspace = nativeWorkspaceForPath(workspaceRegistry, targetCwd)?.workspace;
             if (!targetWorkspace && typeof workspaceRegistry.create === "function") targetWorkspace = await workspaceRegistry.create(targetCwd);
-            await agents.create({ sessionId: nativeSessionId, seed, meta: { cwd: targetCwd }, agentOptions });
+            const data2 = await sessionData.create(nativeSessionId, { cwd: targetCwd }, { seed, signal });
+            await agents.createFromData(data2, { agentOptions, signal });
             retain();
             if (targetWorkspace && typeof targetWorkspace.attachSession === "function") await targetWorkspace.attachSession(nativeSessionId);
             handoffStore.setNativeLink(nativeSessionId, handoffFrom);
+            if (resolvedGroupId) deps.assignGroup?.("native", nativeSessionId, targetCwd, resolvedGroupId);
             deps.broadcastGlobalStatus();
             if (!res.destroyed) json(res, 201, { ...details, targetSessionId: nativeSessionId, seeded: true, cwd: targetCwd });
             return;
@@ -331,10 +357,12 @@ function createHandoffHttp(deps) {
           if (targetNativeSessionId) {
             const pending = handoffStore.setPendingNative(targetNativeSessionId, pendingPayload);
             retain();
+            if (resolvedGroupId) deps.assignGroup?.("native", targetNativeSessionId, targetCwd, resolvedGroupId);
             deps.broadcastGlobalStatus();
             if (!res.destroyed) json(res, 201, { ...details, targetSessionId: targetNativeSessionId, pending });
           } else {
             nativeHandoffs.stage(pendingPayload, now);
+            if (resolvedGroupId) deps.stageGroup?.(handoffId, resolvedGroupId, targetCwd);
             retain();
             if (!res.destroyed) json(res, 201, details);
           }
@@ -342,6 +370,7 @@ function createHandoffHttp(deps) {
         }
         const created = createTarget({ title: loaded.source.title || targetEngine, handoffFrom, handoffContext: displayContext, pendingHandoff: pendingPayload });
         retain();
+        if (resolvedGroupId) deps.assignGroup?.("direct", created.record.id, created.record.cwd, resolvedGroupId);
         deps.broadcastGlobalStatus();
         if (!res.destroyed) json(res, 201, { handoffId, targetEngine, session: deps.snapshot(created), stats: pkg.stats });
       }
@@ -351,7 +380,9 @@ function createHandoffHttp(deps) {
     const data = await body(req);
     const handoffId = textField(data.handoffId, "handoffId").trim();
     const targetSessionId = textField(data.targetSessionId, "targetSessionId").trim();
-    json(res, 200, { pending: nativeHandoffs.attach(handoffId, targetSessionId) });
+    const pending = nativeHandoffs.attach(handoffId, targetSessionId);
+    deps.consumeStagedGroup?.(handoffId, targetSessionId);
+    json(res, 200, { pending });
   }
   async function clear(req, res) {
     const data = await body(req);

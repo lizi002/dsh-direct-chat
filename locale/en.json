@@ -2,5 +2,21 @@
   "meta": {
     "title": "Direct CLI Chat",
     "description": "Connect Claude Code, Codex, and Antigravity CLI (agy) directly into DSH with multi-account isolation, status monitoring, and workspace tools."
+  },
+  "isolatedMcp": {
+    "isolatedMcp.title": "Isolated account MCP · {name}",
+    "isolatedMcp.counts": "Installed locally: {total} · Enabled from this device: {enabled}",
+    "isolatedMcp.notice": "Uses a copy of your local MCP settings for this isolated account.",
+    "isolatedMcp.enabled": "Enabled",
+    "isolatedMcp.available": "Not enabled",
+    "isolatedMcp.outdated": "Configuration differs",
+    "isolatedMcp.account-only": "Account only",
+    "isolatedMcp.sync": "Sync update",
+    "isolatedMcp.syncAll": "Sync all",
+    "isolatedMcp.compactSummary": "MCP: {enabled}/{total} enabled",
+    "isolatedMcp.compactPending": "MCP: {enabled}/{total} ({pending} to sync)",
+    "isolatedMcp.reconnect": "Reconnect or start a new session for changes to take effect.",
+    "isolatedMcp.error": "Could not read or update MCP settings. Check file permissions and configuration, then retry.",
+    "isolatedMcp.retry": "Retry"
   }
 }

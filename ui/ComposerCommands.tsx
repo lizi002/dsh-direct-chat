@@ -5,7 +5,8 @@ import { MenuView } from '@deepseek-ai/dsh-client-ui-input-trigger/src/client/Me
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { listWorkspaceFiles } from './chat-api.mts'
 import { recipientCandidates, recipientDirectory, recipientQuery, type RecipientContext } from './recipient-candidates.mts'
-import type { InputTriggerCandidate, InputTriggerCrumb, MenuState } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import type { InputTriggerCandidate, InputTriggerCrumb, MenuState } from '@deepseek-ai/dsh-client-input-trigger/client'
 import { stageCommand } from './composer-state.mts'
 import {
   atMentionAt, composerMenuEntries, filterMentionEntries, replaceAtMention,

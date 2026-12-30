@@ -22,8 +22,10 @@ import {
   writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { migrateAgySharedHistory } from "./agy-session-history.mjs";
+import { resolveAssetPath } from "./asset-paths.mjs";
+import { codexMcp } from "./codex-mcp.mjs";
 import { HISTORY_ENGINES } from "./history-layout.mjs";
 import { profileHistoryLayout } from "./session-history-layout.mjs";
 import { requireNoHistoryWriter } from "./history-write.mjs";
@@ -34,6 +36,7 @@ import {
   migrateClaudeSharedHistory,
   migrateCodexSharedHistory
 } from "./profile-migration.mjs";
+const isHistoryEngine = (id) => HISTORY_ENGINES.some((engine) => engine === id);
 function sameTarget(linkPath, expectedTarget) {
   try {
     return realpathSync(linkPath) === realpathSync(expectedTarget);
@@ -173,6 +176,20 @@ function parseSkillFrontmatter(skillDir) {
     return { name: basename(skillDir), description: "", hasSkillMd: false };
   }
 }
+function readTomlMcpInventory(file) {
+  if (!existsSync(file)) return [];
+  try {
+    const raw = readFileSync(file, "utf8").trim();
+    if (!raw) return [];
+    const servers = codexMcp(raw).servers;
+    return Object.entries(servers).sort(([a], [b]) => a.localeCompare(b)).map(([name, cfg]) => ({
+      name,
+      hasAuthHints: Boolean(cfg && typeof cfg === "object" && ("env" in cfg && cfg.env && Object.keys(cfg.env).length > 0 || "headers" in cfg && cfg.headers && Object.keys(cfg.headers).length > 0 || "http_headers" in cfg && cfg.http_headers && Object.keys(cfg.http_headers).length > 0 || "env_http_headers" in cfg && cfg.env_http_headers && Object.keys(cfg.env_http_headers).length > 0 || "bearer_token_env_var" in cfg && typeof cfg.bearer_token_env_var === "string" && cfg.bearer_token_env_var.length > 0))
+    }));
+  } catch {
+    return [];
+  }
+}
 function listNativeMcpServers(engineId, home = homedir()) {
   if (engineId === "agy") {
     const file = join(home, ".gemini", "config", "mcp_config.json");
@@ -214,26 +231,99 @@ function readJsonMcpInventory(file) {
   }
 }
 const ALL_SKILL_ENGINES = ["dsh", "claude", "codex", "agy"];
+const RESERVED_ASSET_IDS = /* @__PURE__ */ new Set(["dsh", "canonical", "scoped", "claude", "codex", "agy"]);
 const SKILL_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
 const SHARED_INSTRUCTION_START = "<!-- direct-chat:shared-start -->";
 const SHARED_INSTRUCTION_END = "<!-- direct-chat:shared-end -->";
-function skillRoots(home, dshHome) {
+function canonicalSkillDirs(home) {
   return {
-    canonical: join(home, ".agents", "skills"),
-    scoped: join(home, ".agents", "skills-scoped"),
-    dsh: join(dshHome, "skills"),
-    claude: join(process.env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "skills"),
-    codex: join(process.env.CODEX_HOME || join(home, ".codex"), "skills"),
-    agy: join(home, ".gemini", "config", "skills")
+    canonical: resolve(join(home, ".agents", "skills")),
+    scoped: resolve(join(home, ".agents", "skills-scoped"))
   };
 }
-function instructionTargets(home, dshHome) {
-  return {
-    dsh: join(dshHome, "AGENTS.md"),
-    claude: join(process.env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "CLAUDE.md"),
-    codex: join(process.env.CODEX_HOME || join(home, ".codex"), "AGENTS.md"),
-    agy: join(home, ".gemini", "config", "GEMINI.md")
-  };
+function resolveAssetEngines(home, dshHome, extraEngines = []) {
+  const { canonical: canonicalDir, scoped: scopedDir } = canonicalSkillDirs(home);
+  const canonicalInst = resolve(join(home, ".agents", "AGENTS.md"));
+  const claudeDir = resolve(process.env.CLAUDE_CONFIG_DIR || join(home, ".claude"));
+  const codexDir = resolve(process.env.CODEX_HOME || join(home, ".codex"));
+  const agyConfig = resolve(join(home, ".gemini", "config"));
+  const resolved = [
+    {
+      id: "dsh",
+      label: "DSH",
+      skillMode: "native-agents",
+      skillDir: resolve(join(dshHome, "skills")),
+      canScopeSkills: true,
+      instructionFile: resolve(join(dshHome, "AGENTS.md"))
+    },
+    {
+      id: "claude",
+      label: "Claude",
+      skillMode: "dir",
+      skillDir: join(claudeDir, "skills"),
+      canScopeSkills: true,
+      instructionFile: join(claudeDir, "CLAUDE.md"),
+      mcpConfig: { file: resolve(join(process.env.CLAUDE_CONFIG_DIR || home, ".claude.json")), format: "json" }
+    },
+    {
+      id: "codex",
+      label: "Codex",
+      skillMode: "native-agents",
+      skillDir: join(codexDir, "skills"),
+      canScopeSkills: true,
+      instructionFile: join(codexDir, "AGENTS.md"),
+      instructionOverrideFile: "AGENTS.override.md",
+      mcpConfig: { file: join(codexDir, "config.toml"), format: "toml" }
+    },
+    {
+      id: "agy",
+      label: "AGY",
+      skillMode: "dir",
+      skillDir: join(agyConfig, "skills"),
+      canScopeSkills: true,
+      instructionFile: join(agyConfig, "GEMINI.md"),
+      mcpConfig: { file: join(agyConfig, "mcp_config.json"), format: "json" }
+    }
+  ];
+  const seen = new Set(RESERVED_ASSET_IDS);
+  for (const extra of extraEngines) {
+    if (!extra?.assets || typeof extra.id !== "string" || seen.has(extra.id)) continue;
+    seen.add(extra.id);
+    let skillMode;
+    let skillDir;
+    if (extra.assets.skills?.mode === "dir") {
+      const dir = resolveAssetPath(extra.assets.skills.dir, home);
+      if (dir && dir !== scopedDir) {
+        if (dir === canonicalDir) {
+          skillMode = "native-agents";
+        } else {
+          skillMode = "dir";
+          skillDir = dir;
+        }
+      }
+    } else if (extra.assets.skills?.mode === "native-agents") {
+      skillMode = "native-agents";
+      const legacy = resolveAssetPath(extra.assets.skills.legacyDir, home);
+      if (legacy && legacy !== canonicalDir && legacy !== scopedDir) skillDir = legacy;
+    }
+    const inst = resolveAssetPath(extra.assets.instructions?.file, home);
+    const instructionFile = inst && inst !== canonicalInst ? inst : void 0;
+    const instructionOverrideFile = instructionFile ? extra.assets.instructions?.overrideFile : void 0;
+    const mcpFile = resolveAssetPath(extra.assets.mcpConfig?.file, home);
+    const mcpConfig = mcpFile && extra.assets.mcpConfig ? { file: mcpFile, format: extra.assets.mcpConfig.format } : void 0;
+    if (!skillMode && !instructionFile && !mcpConfig) continue;
+    resolved.push({
+      id: extra.id,
+      label: extra.label || extra.id,
+      ...skillMode ? { skillMode } : {},
+      ...skillDir ? { skillDir } : {},
+      canScopeSkills: Boolean(skillDir),
+      ...instructionFile ? { instructionFile } : {},
+      ...instructionOverrideFile ? { instructionOverrideFile } : {},
+      ...mcpConfig ? { mcpConfig } : {}
+    });
+  }
+  return resolved;
 }
 function validateSkillName(name) {
   if (typeof name !== "string" || !SKILL_NAME_RE.test(name.trim())) {
@@ -241,11 +331,8 @@ function validateSkillName(name) {
   }
   return name.trim();
 }
-function isSkillEngine(value) {
-  return ALL_SKILL_ENGINES.some((engine) => engine === value);
-}
 function refreshIsolatedPortableLinks({ home, store, profilesByEngine = {}, engines = HISTORY_ENGINES, conflictDir, logger }) {
-  const selected = new Set(engines);
+  const selected = new Set(engines.filter(isHistoryEngine));
   for (const engineId of HISTORY_ENGINES) {
     if (!selected.has(engineId)) continue;
     const list = Array.isArray(profilesByEngine[engineId]) ? profilesByEngine[engineId] : [];
@@ -282,10 +369,10 @@ function ensureRealSkillRoot(dir, canonicalDir, mode = "link") {
   }
   return true;
 }
-function scanSkillsMatrix(home, dshHome) {
-  const roots = skillRoots(home, dshHome);
-  const canonicalDir = roots.canonical;
-  const scopedDir = roots.scoped;
+function scanSkillsMatrix(home, dshHome, extraEngines = []) {
+  const { canonical: canonicalDir, scoped: scopedDir } = canonicalSkillDirs(home);
+  const skillEngines = resolveAssetEngines(home, dshHome, extraEngines).filter((e) => e.skillMode !== void 0);
+  const engineById = new Map(skillEngines.map((e) => [e.id, e]));
   const byName = /* @__PURE__ */ new Map();
   const ensureRow = (skillName, entryPath) => {
     let row = byName.get(skillName);
@@ -301,7 +388,7 @@ function scanSkillsMatrix(home, dshHome) {
         hasDuplicate: false,
         duplicateEngines: [],
         duplicateFrontmatterName: false,
-        engines: { dsh: "missing", claude: "missing", codex: "missing", agy: "missing" },
+        engines: Object.fromEntries(skillEngines.map((e) => [e.id, "missing"])),
         sources: [],
         enabledEngines: [],
         scope: "unassigned"
@@ -334,8 +421,9 @@ function scanSkillsMatrix(home, dshHome) {
       const row = ensureRow(ent.name, full);
       if (rootKey === "canonical") {
         row.inCanonical = true;
-        if (row.engines.dsh === "missing") row.engines.dsh = "linked";
-        if (row.engines.codex === "missing") row.engines.codex = "linked";
+        for (const e of skillEngines) {
+          if (e.skillMode === "native-agents" && row.engines[e.id] === "missing") row.engines[e.id] = "linked";
+        }
         row.sources.push({ engine: "canonical", path: full, kind: "canonical" });
         continue;
       }
@@ -346,7 +434,7 @@ function scanSkillsMatrix(home, dshHome) {
       }
       const linkedToCanonical = dirIsLinkToCanonical || existsSync(join(canonicalDir, ent.name)) && sameTarget(full, join(canonicalDir, ent.name));
       const linkedToScoped = !linkedToCanonical && existsSync(join(scopedDir, ent.name)) && sameTarget(full, join(scopedDir, ent.name));
-      if ((rootKey === "dsh" || rootKey === "codex") && row.inCanonical && !linkedToCanonical) {
+      if (engineById.get(rootKey)?.skillMode === "native-agents" && row.inCanonical && !linkedToCanonical) {
         if (!row.duplicateEngines.includes(rootKey)) row.duplicateEngines.push(rootKey);
         row.hasDuplicate = true;
       }
@@ -359,12 +447,11 @@ function scanSkillsMatrix(home, dshHome) {
       }
     }
   };
-  scanRoot("canonical", roots.canonical);
-  scanRoot("scoped", roots.scoped);
-  scanRoot("dsh", roots.dsh);
-  scanRoot("claude", roots.claude);
-  scanRoot("codex", roots.codex);
-  scanRoot("agy", roots.agy);
+  scanRoot("canonical", canonicalDir);
+  scanRoot("scoped", scopedDir);
+  for (const e of skillEngines) {
+    if (e.skillDir) scanRoot(e.id, e.skillDir);
+  }
   const frontmatterNames = /* @__PURE__ */ new Map();
   for (const row of byName.values()) {
     const distinctSkillMds = [];
@@ -385,8 +472,8 @@ function scanSkillsMatrix(home, dshHome) {
       }
       distinctSkillMds.push({ engine: src.engine, resolved: resolvedMd });
     }
-    row.enabledEngines = ALL_SKILL_ENGINES.filter((eng) => row.engines[eng] !== "missing");
-    row.scope = row.enabledEngines.length === 4 && row.inCanonical ? "all" : row.enabledEngines.length === 1 ? "single" : row.enabledEngines.length > 1 ? "partial" : "unassigned";
+    row.enabledEngines = skillEngines.filter((eng) => row.engines[eng.id] !== "missing").map((eng) => eng.id);
+    row.scope = row.enabledEngines.length === skillEngines.length && row.inCanonical ? "all" : row.enabledEngines.length === 1 ? "single" : row.enabledEngines.length > 1 ? "partial" : "unassigned";
     const fmKey = String(row.displayName || row.name).trim().toLowerCase();
     if (fmKey) {
       const list = frontmatterNames.get(fmKey) || [];
@@ -446,7 +533,7 @@ function linkInstruction(canonical, target) {
     return "composed";
   }
 }
-function scanGlobalInstructions(home, dshHome) {
+function scanGlobalInstructions(home, dshHome, extraEngines = []) {
   const canonical = join(home, ".agents", "AGENTS.md");
   const canonicalExists = existsSync(canonical);
   const canonicalText = canonicalExists ? (() => {
@@ -456,13 +543,14 @@ function scanGlobalInstructions(home, dshHome) {
       return "";
     }
   })() : "";
-  const targets = instructionTargets(home, dshHome);
-  const items = ALL_SKILL_ENGINES.map((engine) => {
-    const path = targets[engine];
+  const instEngines = resolveAssetEngines(home, dshHome, extraEngines).filter((e) => e.instructionFile !== void 0);
+  const items = instEngines.map((entry) => {
+    const engine = entry.id;
+    const path = entry.instructionFile;
     let overridePath;
     let shadowedByOverride = false;
-    if (engine === "codex") {
-      const candidate = join(dirname(path), "AGENTS.override.md");
+    if (entry.instructionOverrideFile) {
+      const candidate = join(dirname(path), entry.instructionOverrideFile);
       const ovStat = statSync(candidate, { throwIfNoEntry: false });
       if (ovStat?.isFile()) {
         const ovText = (() => {
@@ -481,10 +569,10 @@ function scanGlobalInstructions(home, dshHome) {
     const extra = shadowedByOverride ? { overridePath, shadowedByOverride: true } : {};
     const ls = lstatSync(path, { throwIfNoEntry: false });
     if (!ls) {
-      return { engine, path, status: "missing", includeShared: false, hasSpecific: false, outOfSync: false, bytes: 0, ...extra };
+      return { engine, label: entry.label, path, status: "missing", includeShared: false, hasSpecific: false, outOfSync: false, bytes: 0, ...extra };
     }
     if (canonicalExists && ls.isSymbolicLink() && sameTarget(path, canonical)) {
-      return { engine, path, status: "linked", includeShared: true, hasSpecific: false, outOfSync: false, bytes: statSync(path, { throwIfNoEntry: false })?.size ?? 0, ...extra };
+      return { engine, label: entry.label, path, status: "linked", includeShared: true, hasSpecific: false, outOfSync: false, bytes: statSync(path, { throwIfNoEntry: false })?.size ?? 0, ...extra };
     }
     const raw = (() => {
       try {
@@ -497,6 +585,7 @@ function scanGlobalInstructions(home, dshHome) {
     if (parsed.includeShared) {
       return {
         engine,
+        label: entry.label,
         path,
         status: "composed",
         includeShared: true,
@@ -509,6 +598,7 @@ function scanGlobalInstructions(home, dshHome) {
     const normalizedRaw = raw.replace(/\r\n/g, "\n").trim();
     return {
       engine,
+      label: entry.label,
       path,
       status: "custom",
       includeShared: false,
@@ -519,13 +609,14 @@ function scanGlobalInstructions(home, dshHome) {
       ...extra
     };
   });
-  return { canonical, canonicalExists, items };
+  return { canonical, canonicalExists, engines: instEngines.map((e) => ({ id: e.id, label: e.label })), items };
 }
 function scanSharedAssets({
   home = homedir(),
   dshHome = process.env.DSH_HOME || join(home, ".dsh"),
   store = join(dshHome, "direct-chat"),
-  profilesByEngine = {}
+  profilesByEngine = {},
+  extraEngines = []
 } = {}) {
   const profileReports = [];
   const orphanReports = [];
@@ -572,15 +663,27 @@ function scanSharedAssets({
       }
     }
   }
-  const skills = scanSkillsMatrix(home, dshHome);
-  const instructions = scanGlobalInstructions(home, dshHome);
+  const resolved = resolveAssetEngines(home, dshHome, extraEngines);
+  const skills = scanSkillsMatrix(home, dshHome, extraEngines);
+  const instructions = scanGlobalInstructions(home, dshHome, extraEngines);
   const nativeMcp = {
     agy: listNativeMcpServers("agy", home),
     claude: listNativeMcpServers("claude", home),
     codex: listNativeMcpServers("codex", home)
   };
+  for (const entry of resolved) {
+    if (Object.hasOwn(nativeMcp, entry.id) || !entry.mcpConfig) continue;
+    nativeMcp[entry.id] = entry.mcpConfig.format === "toml" ? readTomlMcpInventory(entry.mcpConfig.file) : readJsonMcpInventory(entry.mcpConfig.file);
+  }
   return {
     scannedAt: Date.now(),
+    engines: resolved.map((e) => ({
+      id: e.id,
+      label: e.label,
+      hasSkills: Boolean(e.skillMode),
+      canScopeSkills: e.canScopeSkills,
+      hasInstructions: Boolean(e.instructionFile)
+    })),
     profiles: profileReports,
     orphans: orphanReports,
     skills,
@@ -724,30 +827,33 @@ function syncSharedSkills({
   dshHome = process.env.DSH_HOME || join(home, ".dsh"),
   store = join(dshHome, "direct-chat"),
   profilesByEngine = {},
-  engines = ALL_SKILL_ENGINES,
+  extraEngines = [],
+  engines,
   mode = "link",
   logger
 } = {}) {
-  const selected = new Set(engines);
+  const { canonical: canonicalDir } = canonicalSkillDirs(home);
+  const skillEngines = resolveAssetEngines(home, dshHome, extraEngines).filter((e) => e.skillMode !== void 0);
+  const selected = new Set(engines ?? skillEngines.map((e) => e.id));
   const tag = `skills-${migrationTag()}`;
   const backupRoot = join(store, "migration-backups", tag);
   const conflictRoot = join(store, "migration-conflicts", tag);
   mkdirSync(backupRoot, { recursive: true, mode: 448 });
-  const roots = skillRoots(home, dshHome);
-  const canonicalDir = roots.canonical;
   mkdirSync(canonicalDir, { recursive: true, mode: 448 });
-  ensureRealSkillRoot(roots.claude, canonicalDir, mode);
-  ensureRealSkillRoot(roots.agy, canonicalDir, mode);
+  for (const e of skillEngines) {
+    if (e.skillMode === "dir" && e.skillDir) ensureRealSkillRoot(e.skillDir, canonicalDir, mode);
+  }
   cpSync(canonicalDir, join(backupRoot, "agents-skills"), { recursive: true, dereference: false });
-  for (const eng of selected) {
-    if (roots[eng] && existsSync(roots[eng])) {
-      cpSync(roots[eng], join(backupRoot, `${eng}-skills`), { recursive: true, dereference: false });
+  for (const e of skillEngines) {
+    if (selected.has(e.id) && e.skillDir && existsSync(e.skillDir)) {
+      cpSync(e.skillDir, join(backupRoot, `${e.id}-skills`), { recursive: true, dereference: false });
     }
   }
   const consolidated = [];
   const conflicts = [];
-  for (const eng of selected) {
-    const dir = roots[eng];
+  for (const e of skillEngines) {
+    if (!selected.has(e.id)) continue;
+    const dir = e.skillDir;
     if (!dir || !existsSync(dir) || sameTarget(dir, canonicalDir)) continue;
     for (const ent of readdirSync(dir, { withFileTypes: true })) {
       if (ent.name.startsWith(".")) continue;
@@ -758,15 +864,15 @@ function syncSharedSkills({
       if (existsSync(dst) && sameTarget(src, dst)) continue;
       if (!existsSync(dst)) {
         cpSync(src, dst, { recursive: true, dereference: true });
-        consolidated.push({ name: ent.name, from: eng });
+        consolidated.push({ name: ent.name, from: e.id });
       } else {
         const srcMd = join(src, "SKILL.md");
         const dstMd = join(dst, "SKILL.md");
         if (existsSync(srcMd) && existsSync(dstMd) && !filesEqual(srcMd, dstMd)) {
-          const archived = join(conflictRoot, eng, ent.name);
+          const archived = join(conflictRoot, e.id, ent.name);
           mkdirSync(archived, { recursive: true, mode: 448 });
           cpSync(src, archived, { recursive: true, dereference: true });
-          conflicts.push({ name: ent.name, from: eng, archived });
+          conflicts.push({ name: ent.name, from: e.id, archived });
         }
       }
     }
@@ -794,17 +900,15 @@ function syncSharedSkills({
       }
     }
   };
-  if (selected.has("dsh")) {
-    pruneNativeRootDuplicates("dsh", roots.dsh);
-    engineStatus.dsh = "native_root";
-  }
-  if (selected.has("codex")) {
-    pruneNativeRootDuplicates("codex", roots.codex);
-    engineStatus.codex = "native_root";
-  }
-  for (const eng of ["claude", "agy"]) {
-    if (!selected.has(eng)) continue;
-    const engDir = roots[eng];
+  for (const e of skillEngines) {
+    if (!selected.has(e.id)) continue;
+    if (e.skillMode === "native-agents") {
+      if (e.skillDir) pruneNativeRootDuplicates(e.id, e.skillDir);
+      engineStatus[e.id] = "native_root";
+      continue;
+    }
+    const engDir = e.skillDir;
+    if (!engDir) continue;
     mkdirSync(engDir, { recursive: true, mode: 448 });
     let status = "linked";
     for (const name of allSkills) {
@@ -817,7 +921,7 @@ function syncSharedSkills({
       const ls = lstatSync(p, { throwIfNoEntry: false });
       if (ls?.isSymbolicLink() && !existsSync(p)) unlinkSync(p);
     }
-    engineStatus[eng] = status;
+    engineStatus[e.id] = status;
   }
   refreshIsolatedPortableLinks({ home, store, profilesByEngine, engines: [...selected], conflictDir: conflictRoot, logger });
   return {
@@ -844,11 +948,12 @@ const MAX_SKILL_CONTENT_BYTES = 1024 * 1024;
 function readSkillContent({
   home = homedir(),
   dshHome = process.env.DSH_HOME || join(home, ".dsh"),
+  extraEngines = [],
   name,
   sourceEngine
 } = {}) {
   const safeName = validateSkillName(name);
-  const matrix = scanSkillsMatrix(home, dshHome);
+  const matrix = scanSkillsMatrix(home, dshHome, extraEngines);
   const row = matrix.skills.find((s) => s.name === safeName);
   if (!row) throw Object.assign(new Error(`Skill "${safeName}" was not found`), { status: 404 });
   const { chosen, sources } = skillSource(row, sourceEngine, "read");
@@ -906,6 +1011,7 @@ function saveSkill({
   dshHome = process.env.DSH_HOME || join(home, ".dsh"),
   store = join(dshHome, "direct-chat"),
   profilesByEngine = {},
+  extraEngines = [],
   name,
   content,
   engines,
@@ -915,10 +1021,12 @@ function saveSkill({
   logger
 } = {}) {
   const safeName = validateSkillName(name);
-  const requested = Array.isArray(engines) ? engines : ALL_SKILL_ENGINES;
-  const targetEngines = [...new Set(requested.filter(isSkillEngine))];
-  const roots = skillRoots(home, dshHome);
-  const matrix = scanSkillsMatrix(home, dshHome);
+  const { canonical: canonicalDir, scoped: scopedDir } = canonicalSkillDirs(home);
+  const skillEngines = resolveAssetEngines(home, dshHome, extraEngines).filter((e) => e.skillMode !== void 0);
+  const byId = new Map(skillEngines.map((e) => [e.id, e]));
+  const requested = Array.isArray(engines) ? engines : skillEngines.map((e) => e.id);
+  const targetEngines = [...new Set(requested.filter((id) => typeof id === "string" && byId.has(id)))];
+  const matrix = scanSkillsMatrix(home, dshHome, extraEngines);
   const existing = matrix.skills.find((s) => s.name === safeName);
   if (isNew && existing) {
     throw Object.assign(new Error(`A skill named "${safeName}" already exists`), { status: 409 });
@@ -939,12 +1047,31 @@ function saveSkill({
       }
     }
   }
-  const destDir = targetEngines.length === ALL_SKILL_ENGINES.length ? join(roots.canonical, safeName) : targetEngines.length === 1 ? join(roots[targetEngines[0]], safeName) : join(roots.scoped, safeName);
+  let destDir;
+  if (targetEngines.length === skillEngines.length) {
+    destDir = join(canonicalDir, safeName);
+  } else if (targetEngines.length === 1) {
+    const only = byId.get(targetEngines[0]);
+    if (!only.skillDir) {
+      throw Object.assign(new Error(`Engine "${only.id}" uses ~/.agents/skills natively and cannot hold isolated per-engine skills`), { status: 400 });
+    }
+    destDir = join(only.skillDir, safeName);
+  } else if (targetEngines.length > 1) {
+    for (const id of targetEngines) {
+      if (!byId.get(id)?.skillDir) {
+        throw Object.assign(new Error(`Engine "${id}" uses ~/.agents/skills natively and cannot hold isolated per-engine skills`), { status: 400 });
+      }
+    }
+    destDir = join(scopedDir, safeName);
+  } else {
+    destDir = join(scopedDir, safeName);
+  }
   const source = existing && skillSource(existing, sourceEngine, "save");
   const realSources = source?.sources ?? [];
   const primarySource = source?.chosen.path;
-  ensureRealSkillRoot(roots.claude, roots.canonical, mode);
-  ensureRealSkillRoot(roots.agy, roots.canonical, mode);
+  for (const e of skillEngines) {
+    if (e.skillMode === "dir" && e.skillDir) ensureRealSkillRoot(e.skillDir, canonicalDir, mode);
+  }
   const tag = `skill-${safeName}-${migrationTag()}`;
   const backupRoot = join(store, "migration-backups", tag);
   let backedUp = false;
@@ -985,25 +1112,26 @@ function saveSkill({
     if (sameTarget(entryPath, destDir)) return;
     rmSync(entryPath, { recursive: true, force: true });
   };
-  const canonicalEntry = join(roots.canonical, safeName);
-  const scopedEntry = join(roots.scoped, safeName);
+  const canonicalEntry = join(canonicalDir, safeName);
+  const scopedEntry = join(scopedDir, safeName);
   if (destDir !== canonicalEntry) removeIfNotDest(canonicalEntry);
   if (destDir !== scopedEntry) removeIfNotDest(scopedEntry);
   const targetSet = new Set(targetEngines);
-  for (const eng of ALL_SKILL_ENGINES) {
-    const entryPath = join(roots[eng], safeName);
+  for (const e of skillEngines) {
+    if (!e.skillDir) continue;
+    const entryPath = join(e.skillDir, safeName);
     if (entryPath === destDir) continue;
-    if (!targetSet.has(eng)) {
+    if (!targetSet.has(e.id)) {
       removeIfNotDest(entryPath);
       continue;
     }
-    if (destDir === canonicalEntry && (eng === "dsh" || eng === "codex")) {
+    if (destDir === canonicalEntry && e.skillMode === "native-agents") {
       removeIfNotDest(entryPath);
     } else {
       linkOrCopyDir(destDir, entryPath, mode);
     }
   }
-  refreshIsolatedPortableLinks({ home, store, profilesByEngine, engines: ["agy", "codex", "claude"], logger });
+  refreshIsolatedPortableLinks({ home, store, profilesByEngine, engines: HISTORY_ENGINES, logger });
   return {
     ok: true,
     name: safeName,
@@ -1016,17 +1144,25 @@ function deleteSkill({
   home = homedir(),
   dshHome = process.env.DSH_HOME || join(home, ".dsh"),
   store = join(dshHome, "direct-chat"),
+  extraEngines = [],
   name
 } = {}) {
   const safeName = validateSkillName(name);
-  const roots = skillRoots(home, dshHome);
-  ensureRealSkillRoot(roots.claude, roots.canonical);
-  ensureRealSkillRoot(roots.agy, roots.canonical);
+  const { canonical: canonicalDir, scoped: scopedDir } = canonicalSkillDirs(home);
+  const skillEngines = resolveAssetEngines(home, dshHome, extraEngines).filter((e) => e.skillMode !== void 0);
+  for (const e of skillEngines) {
+    if (e.skillMode === "dir" && e.skillDir) ensureRealSkillRoot(e.skillDir, canonicalDir);
+  }
   const tag = `delete-skill-${safeName}-${migrationTag()}`;
   const backupRoot = join(store, "migration-backups", tag);
   const removedPaths = [];
   let backedUp = false;
-  for (const [key, rootDir] of Object.entries(roots)) {
+  const rootEntries = [
+    ["canonical", canonicalDir],
+    ["scoped", scopedDir],
+    ...skillEngines.filter((e) => Boolean(e.skillDir)).map((e) => [e.id, e.skillDir])
+  ];
+  for (const [key, rootDir] of rootEntries) {
     const entryPath = join(rootDir, safeName);
     const ls = lstatSync(entryPath, { throwIfNoEntry: false });
     if (!ls) continue;
@@ -1052,12 +1188,13 @@ function deleteSkill({
 }
 function readGlobalInstructions({
   home = homedir(),
-  dshHome = process.env.DSH_HOME || join(home, ".dsh")
+  dshHome = process.env.DSH_HOME || join(home, ".dsh"),
+  extraEngines = []
 } = {}) {
   const canonicalPath = join(home, ".agents", "AGENTS.md");
   const canonicalExists = existsSync(canonicalPath);
   const canonicalContent = canonicalExists ? readFileSync(canonicalPath, "utf8") : "";
-  const scanned = scanGlobalInstructions(home, dshHome);
+  const scanned = scanGlobalInstructions(home, dshHome, extraEngines);
   const items = scanned.items.map((item) => {
     if (item.status === "missing") {
       return { ...item, specificContent: "", rawContent: "" };
@@ -1077,6 +1214,7 @@ function readGlobalInstructions({
     canonicalPath,
     canonicalExists,
     canonicalContent,
+    engines: scanned.engines,
     items
   };
 }
@@ -1115,6 +1253,7 @@ function saveSharedInstruction({
   dshHome = process.env.DSH_HOME || join(home, ".dsh"),
   store = join(dshHome, "direct-chat"),
   profilesByEngine = {},
+  extraEngines = [],
   content,
   logger
 } = {}) {
@@ -1124,16 +1263,16 @@ function saveSharedInstruction({
   const canonicalPath = join(home, ".agents", "AGENTS.md");
   mkdirSync(join(home, ".agents"), { recursive: true, mode: 448 });
   const normalized = content.endsWith("\n") || content === "" ? content : content + "\n";
-  const targets = instructionTargets(home, dshHome);
+  const instEngines = resolveAssetEngines(home, dshHome, extraEngines).filter((e) => e.instructionFile !== void 0);
   const composed = [];
-  for (const engine of ALL_SKILL_ENGINES) {
-    const targetPath = targets[engine];
+  for (const entry of instEngines) {
+    const targetPath = entry.instructionFile;
     const ls = lstatSync(targetPath, { throwIfNoEntry: false });
     if (!ls || ls.isSymbolicLink()) continue;
     const raw = readFileSync(targetPath, "utf8");
     const parsed = parseComposedInstruction(raw);
     if (!parsed.includeShared) continue;
-    composed.push({ engine, targetPath, next: composeInstructionFile(normalized, parsed.specificPart) });
+    composed.push({ engine: entry.id, targetPath, next: composeInstructionFile(normalized, parsed.specificPart) });
   }
   const canonicalLink = lstatSync(canonicalPath, { throwIfNoEntry: false });
   const backupRoot = join(store, "migration-backups", `instruction-shared-${migrationTag()}`);
@@ -1153,7 +1292,7 @@ function saveSharedInstruction({
   writeFileAtomic(canonicalPath, normalized);
   for (const item of composed) writeFileAtomic(item.targetPath, item.next);
   const updatedEngines = composed.map((item) => item.engine);
-  refreshIsolatedPortableLinks({ home, store, profilesByEngine, engines: ["agy", "codex", "claude"], logger });
+  refreshIsolatedPortableLinks({ home, store, profilesByEngine, engines: HISTORY_ENGINES, logger });
   return { ok: true, canonicalPath, updatedEngines, backupDir };
 }
 function saveEngineInstruction({
@@ -1161,19 +1300,21 @@ function saveEngineInstruction({
   dshHome = process.env.DSH_HOME || join(home, ".dsh"),
   store = join(dshHome, "direct-chat"),
   profilesByEngine = {},
+  extraEngines = [],
   engine,
   includeShared = false,
   specificContent = "",
   logger
 } = {}) {
-  if (!isSkillEngine(engine)) {
+  const instEngines = resolveAssetEngines(home, dshHome, extraEngines).filter((e) => e.instructionFile !== void 0);
+  const entry = typeof engine === "string" ? instEngines.find((e) => e.id === engine) : void 0;
+  if (!entry) {
     throw Object.assign(new Error(`Unknown engine "${engine}"`), { status: 400 });
   }
   const canonicalPath = join(home, ".agents", "AGENTS.md");
-  const targets = instructionTargets(home, dshHome);
-  const targetPath = targets[engine];
+  const targetPath = entry.instructionFile;
   const specific = String(specificContent || "").replace(/\r\n/g, "\n").trim();
-  const tag = `instruction-${engine}-${migrationTag()}`;
+  const tag = `instruction-${entry.id}-${migrationTag()}`;
   const backupRoot = join(store, "migration-backups", tag);
   let backupDir;
   const ls = lstatSync(targetPath, { throwIfNoEntry: false });
@@ -1208,39 +1349,42 @@ function saveEngineInstruction({
     if (ls) unlinkSync(targetPath);
     status = "missing";
   }
-  refreshIsolatedPortableLinks({ home, store, profilesByEngine, engines: [engine], logger });
-  return { ok: true, engine, path: targetPath, status, backupDir };
+  if (isHistoryEngine(entry.id)) {
+    refreshIsolatedPortableLinks({ home, store, profilesByEngine, engines: [entry.id], logger });
+  }
+  return { ok: true, engine: entry.id, path: targetPath, status, backupDir };
 }
 function linkGlobalInstructions({
   home = homedir(),
   dshHome = process.env.DSH_HOME || join(home, ".dsh"),
   store = join(dshHome, "direct-chat"),
   profilesByEngine = {},
-  engines = ALL_SKILL_ENGINES,
+  extraEngines = [],
+  engines,
   logger
 } = {}) {
-  const selected = new Set(engines);
+  const instEngines = resolveAssetEngines(home, dshHome, extraEngines).filter((e) => e.instructionFile !== void 0);
+  const selected = new Set(engines ?? instEngines.map((e) => e.id));
   const canonical = join(home, ".agents", "AGENTS.md");
   mkdirSync(join(home, ".agents"), { recursive: true, mode: 448 });
   ensureCanonicalInstruction(canonical);
-  const targets = instructionTargets(home, dshHome);
   const results = {};
-  for (const eng of selected) {
-    const targetPath = targets[eng];
-    if (!targetPath) continue;
+  for (const entry of instEngines) {
+    if (!selected.has(entry.id)) continue;
+    const targetPath = entry.instructionFile;
     const ls = lstatSync(targetPath, { throwIfNoEntry: false });
     if (ls?.isSymbolicLink() && sameTarget(targetPath, canonical)) {
-      results[eng] = "linked";
+      results[entry.id] = "linked";
       continue;
     }
     if (ls) {
-      results[eng] = "skipped_custom";
+      results[entry.id] = "skipped_custom";
       continue;
     }
     mkdirSync(join(targetPath, ".."), { recursive: true, mode: 448 });
-    results[eng] = linkInstruction(canonical, targetPath) === "linked" ? "created" : "composed";
+    results[entry.id] = linkInstruction(canonical, targetPath) === "linked" ? "created" : "composed";
   }
-  refreshIsolatedPortableLinks({ home, store, profilesByEngine, engines: [...selected], logger });
+  refreshIsolatedPortableLinks({ home, store, profilesByEngine, engines: [...selected].filter(isHistoryEngine), logger });
   return { ok: true, canonical, results };
 }
 export {

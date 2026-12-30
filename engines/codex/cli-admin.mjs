@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { codexDirectory } from "../../server/cli-directory.mjs";
-import { accountEmail, execCli, fetchNpmLatest, parseSemver } from "../common/cli-admin-common.mjs";
+import { accountEmail, compareSemver, execCli, fetchNpmLatest, parseSemver } from "../common/cli-admin-common.mjs";
 function asRecord(value) {
   return typeof value === "object" && value !== null ? value : void 0;
 }
@@ -131,12 +131,40 @@ const codexCliAdmin = {
     return { version, latestVersion };
   },
   async updateCli({ signal, env } = {}) {
-    const { stdout, stderr } = await execCli("codex", ["update"], { signal, timeout: 12e4, env });
-    const { stdout: verOut } = await execCli("codex", ["--version"], { signal, env }).catch(() => ({ stdout: "" }));
-    return {
-      version: parseSemver(verOut),
-      output: [stdout, stderr].filter(Boolean).join("\n").trim().slice(0, 1e3)
+    const readVersion = async () => {
+      const { stdout } = await execCli("codex", ["--version"], { signal, env }).catch(() => ({ stdout: "" }));
+      return parseSemver(stdout);
     };
+    const beforeVersion = await readVersion();
+    try {
+      const { stdout, stderr } = await execCli("codex", ["update"], { signal, timeout: 3e5, env });
+      const version = await readVersion();
+      return {
+        version,
+        output: [stdout, stderr].filter(Boolean).join("\n").trim().slice(0, 1e3)
+      };
+    } catch (error) {
+      const record = asRecord(error);
+      const stdout = typeof record?.stdout === "string" ? record.stdout.trim() : "";
+      const stderr = typeof record?.stderr === "string" ? record.stderr.trim() : "";
+      const timedOut = record?.timedOut === true || record?.code === "ETIMEDOUT" || Boolean(record?.killed);
+      const details = [stdout, stderr].filter(Boolean).join("\n").trim();
+      if (!signal?.aborted) {
+        const afterVersion = await readVersion();
+        if (afterVersion && (!beforeVersion || compareSemver(beforeVersion, afterVersion) < 0)) {
+          const note = timedOut ? `Codex CLI updated to ${afterVersion}, but the background update step timed out.` : `Codex CLI updated to ${afterVersion}, but a follow-up step did not finish cleanly.`;
+          return {
+            version: afterVersion,
+            restartSuggested: true,
+            output: [note, details].filter(Boolean).join("\n").slice(0, 1e3)
+          };
+        }
+      }
+      const fallback = error instanceof Error ? error.message : "Codex update failed";
+      const message = timedOut ? `Codex update timed out after 5 minutes.${details ? `
+${details}` : ""}` : details || fallback;
+      throw new Error(message.slice(0, 1e3), { cause: error });
+    }
   },
   async logoutCli({ signal, env } = {}) {
     await execCli("codex", ["logout"], { signal, env });

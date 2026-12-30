@@ -196,3 +196,19 @@ test('a move writes before yielding after the final presence check or a synchron
     resolveNativeWorkspace() { recordLookup(); return workspace } })
   assert.deepEqual(events, ['lookup', 'write', 'yield'])
 })
+
+test('group changes canonicalize secondary environment directories to their primary workspace cwd', async () => {
+  const secondary = '/fixture/secondary'
+  const { deps, calls } = groupFixture({
+    canonicalCwd: path => path === secondary ? workspace : path,
+    direct: {
+      listNative: async () => index(),
+      listCached: () => [cached(sessionId, { cwd: secondary, imported: true })],
+      hasEngine: id => id === 'codex',
+      requirePresent() {},
+    },
+  })
+  const move = { action: 'move', cwd: secondary, groupId, kind: 'direct', sessionId }
+  await changeGroup(move, deps)
+  assert.deepEqual(calls, [[{ ...move, cwd: workspace }, [sessionId]]])
+})

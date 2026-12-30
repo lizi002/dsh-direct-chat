@@ -137,6 +137,7 @@ export interface AcpEngineOptions {
   readonly mcpServers?: readonly AcpMcpServer[] | ((context: AcpStartContext | AcpForkContext) => readonly AcpMcpServer[])
   readonly skillsDir?: AcpSkillsDirConfig
   readonly sessionConfigAdapter?: EngineSessionConfigAdapter
+  readonly assets?: PermissionEngineDefinition['assets']
   readonly requestTimeoutMs?: number
   readonly transformToolUpdate?: (rawUpdate: Record<string, unknown>, normalized: Record<string, unknown>) => Record<string, unknown>
   readonly transformUserText?: (text: string) => string

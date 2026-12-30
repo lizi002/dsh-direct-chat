@@ -7,11 +7,14 @@ export type ReadTarget = {id:string; engine:string; cwd:string}
 export type RecentText = {messages:readonly SessionMessage[];total:number}
 export const readTail = 24
 
-export function readSelection(args:unknown,userText:string) {
+export function readSelection(args:unknown,userText:string,linkedIds?:ReadonlySet<string>) {
   if (!isObject(args) || Object.keys(args).some(k=>k!=='mode' && k!=='sessionId') ||
       (args.mode!=='status' && args.mode!=='context') || (args.sessionId!==undefined && typeof args.sessionId!=='string')) return
   const ids = mentionedSessions(userText)
-  const id = ids && selectedSession(ids,args.sessionId ?? '')
+  if (!ids) throw reject(400,'No matching session marker')
+  const supplied = (args.sessionId ?? '').trim()
+  const id = (ids.length ? selectedSession(ids,supplied) : undefined)
+    ?? (linkedIds?.size ? selectedSession([...linkedIds],supplied) : undefined)
   if (!id) throw reject(400,'No matching session marker')
   return {id,context:args.mode==='context'}
 }

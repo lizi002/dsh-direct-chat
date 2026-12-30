@@ -25,7 +25,7 @@ export type SessionView = Pick<EngineSession, 'capabilities'> & {
   commands?: Extract<EngineUpdate, { sessionUpdate: 'available_commands_update' }>['availableCommands']
   options?: SessionRecord['options']
 }
-export type Turn = { settling?: Promise<void>; userMessage?: SessionMessage; footerUsage?: EngineEvents['turn_usage']; steerError?: string; cancelChatSend?: () => void }
+export type Turn = { settling?: Promise<void>; userMessage?: SessionMessage; footerUsage?: EngineEvents['turn_usage']; steerError?: string }
 export type Steering = {
   items: Set<QueueItem>; dispatched: Promise<void>; promise: Promise<void>; cancelled?: boolean
   stopWaiting(): void
@@ -57,7 +57,7 @@ export type LiveSession = SessionTerminals & {
   unreadError?: boolean; unreadDone?: boolean; codexLoginWarning: boolean; view?: SessionView
   inspecting?: { controller: AbortController; done: Promise<void> }
   reviewArtifacts?: (ReturnType<typeof listAgyReviewArtifacts>[number] & { pending: boolean })[]
-  importViewOnly: boolean; nativeConflict?: boolean; nativeReadUnavailable?: boolean; nativeSync?: Promise<boolean> | null
+  importViewOnly: boolean; nativeConflict?: boolean; nativeConflictInfo?: import('./native-merge.mjs').NativeConflictInfo; nativeReadUnavailable?: boolean; nativeSync?: Promise<boolean> | null
   nativeMergeCheck?: { revision: string; account?: string; web: SessionMessage[]; length: number; updatedAt: number; fileBacked: boolean }
   nativeCursor?: { account?: string; position: import('./native-continuation.mjs').NativeCursor }
   importedTranscriptRevision?: string; metricsSourceModified?: number

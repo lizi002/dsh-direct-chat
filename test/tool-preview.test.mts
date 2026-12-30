@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { activity, toolDiffs, toolErrorText, toolLocations, toolRead, toolSearch } from '../server/tool-preview.mjs'
+import { activity, toolDiffs, toolErrorText, toolLocations, toolOutputText, toolRead, toolSearch } from '../server/tool-preview.mjs'
 
 function splitPairAt(limit: number) {
   return 'x'.repeat(limit - 1) + '\u{1F331}'
@@ -72,4 +72,12 @@ test('strips error wrappers, trims whitespace, and bounds the resulting preview'
   assert.equal(toolErrorText(` <TOOL_USE_ERROR>${splitPairAt(2048)}</tool_use_error> `), 'x'.repeat(2047))
   assert.equal(toolErrorText('<tool_use_error> </tool_use_error>'), undefined)
   assert.equal(toolErrorText({ error: 'fixture' }), undefined)
+})
+
+test('trims generic tool output and bounds its preview without splitting surrogate pairs', () => {
+  assert.equal(toolOutputText('  {"ok":true}\n'), '{"ok":true}')
+  assert.equal(toolOutputText('   '), undefined)
+  assert.equal(toolOutputText({ output: 'fixture' }), undefined)
+  assert.equal(toolOutputText('x'.repeat(16 * 1024 + 100))?.length, 16 * 1024)
+  assert.equal(toolOutputText(splitPairAt(16 * 1024) + 'tail'), 'x'.repeat(16 * 1024 - 1))
 })

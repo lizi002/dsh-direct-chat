@@ -62,6 +62,54 @@ function hasProperties(value: unknown): value is Record<string, unknown> {
 const inlineIconPattern = /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/
 const MAX_INLINE_ICON_LENGTH = 65_536
 
+function isSafeAssetPathSpec(value: unknown): boolean {
+  if (typeof value === 'function') return true
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0')) return false
+  if (!(isAbsolute(value) || /^~[/\\]/.test(value))) return false
+  return !value.split(/[/\\]/).includes('..')
+}
+
+function validateAssets(assets: unknown) {
+  if (!hasProperties(assets) || Array.isArray(assets)) {
+    throw new Error('Direct-chat engine assets must be an object')
+  }
+  if (assets.skills !== undefined) {
+    const skills = assets.skills
+    if (!hasProperties(skills) || Array.isArray(skills)) {
+      throw new Error('Direct-chat engine assets.skills must be an object')
+    }
+    if (skills.mode === 'native-agents') {
+      if (skills.legacyDir !== undefined && !isSafeAssetPathSpec(skills.legacyDir)) {
+        throw new Error('Direct-chat engine assets.skills.legacyDir must be an absolute path, ~/ path, or resolver function without ".."')
+      }
+    } else if (skills.mode === 'dir') {
+      if (!isSafeAssetPathSpec(skills.dir)) {
+        throw new Error('Direct-chat engine assets.skills.dir must be an absolute path, ~/ path, or resolver function without ".."')
+      }
+    } else {
+      throw new Error('Direct-chat engine assets.skills.mode must be "native-agents" or "dir"')
+    }
+  }
+  if (assets.instructions !== undefined) {
+    const inst = assets.instructions
+    if (!hasProperties(inst) || Array.isArray(inst) || !isSafeAssetPathSpec(inst.file)) {
+      throw new Error('Direct-chat engine assets.instructions.file must be an absolute path, ~/ path, or resolver function without ".."')
+    }
+    if (inst.overrideFile !== undefined &&
+        (typeof inst.overrideFile !== 'string' || !inst.overrideFile.length || /[/\\\0]/.test(inst.overrideFile) ||
+          inst.overrideFile === '.' || inst.overrideFile === '..')) {
+      throw new Error('Direct-chat engine assets.instructions.overrideFile must be a plain filename')
+    }
+  }
+  if (assets.mcpConfig !== undefined) {
+    const mcp = assets.mcpConfig
+    if (!hasProperties(mcp) || Array.isArray(mcp) || !isSafeAssetPathSpec(mcp.file) ||
+        (mcp.format !== 'json' && mcp.format !== 'toml')) {
+      throw new Error('Direct-chat engine assets.mcpConfig requires a safe file path and format "json" or "toml"')
+    }
+  }
+}
+
 function validate(input: unknown): RuntimeEngine {
   const definition = hasProperties(input) ? input : {}
   const { id, label, start, history } = definition
@@ -142,6 +190,10 @@ function validate(input: unknown): RuntimeEngine {
       throw new Error('Direct-chat engine sessionConfigAdapter requires supportsSource and prepareLaunch functions')
     }
     entry.sessionConfigAdapter = definition.sessionConfigAdapter
+  }
+  if (definition.assets !== undefined) {
+    validateAssets(definition.assets)
+    entry.assets = definition.assets
   }
   if (history !== undefined) {
     if (!hasProperties(history) || typeof history.list !== 'function' || typeof history.messages !== 'function') {

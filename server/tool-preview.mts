@@ -7,6 +7,7 @@ const maxReadLineChars = 500
 export const maxSearchPaths = 100
 export const maxSearchMatches = 100
 const maxToolErrorChars = 2048
+const maxToolOutputChars = 16 * 1024
 
 type Fields<Key extends string> = Partial<Record<Key, unknown>>
 type Location = { path: string; line?: number }
@@ -129,6 +130,13 @@ export function toolErrorText(error: unknown) {
   if (typeof error !== 'string') return undefined
   const cleaned = error.replace(/<\/?tool_use_error>/gi, '').trim()
   return cleaned ? linePrefix(cleaned, maxToolErrorChars, cleaned.length !== error.length) : undefined
+}
+
+export function toolOutputText(output: unknown) {
+  if (typeof output !== 'string') return undefined
+  const trimmed = output.trim()
+  if (!trimmed) return undefined
+  return trimmed.length <= maxToolOutputChars ? copyExcerpt(trimmed) : textPrefix(trimmed, maxToolOutputChars)
 }
 
 export function activity<Kind, Extra extends object = object>(kind: Kind, locations: unknown = [], extra?: Extra) {

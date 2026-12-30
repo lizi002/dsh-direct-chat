@@ -1,5 +1,5 @@
 // Only engines with a native definition reader and a scoped launch path participate.
-export const mcpEngines = ['claude', 'agy'] as const
+export const mcpEngines = ['claude', 'agy', 'codex'] as const
 export type McpEngine = typeof mcpEngines[number]
 
 export function isMcpEngine(value: unknown): value is McpEngine {

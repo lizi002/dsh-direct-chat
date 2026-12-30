@@ -1,26 +1,49 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import {
-  Button, IconChevronDownOutlineRegular, IconLinkOutlineRegular, IconPlusOutlineRegular, Menu, Tag, type MenuEntry,
+  Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconLinkOutlineRegular, IconPlusOutlineRegular, Menu, Tag, type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { accountChoiceLabel, type Account } from './engine-catalog.mts'
+import { sessionConfigButtonLabel } from './session-config-settings.mts'
 import { connectionGroup, connectionOrder, orderedChoices } from './connection-menu.mts'
 import { configGroups } from './composer-state.mts'
 import type { SessionState } from './session-events.mts'
 import type { Translate } from './SidebarActions.tsx'
 
+export type SessionConfigChoice = { id: string; name: string; unavailable?: boolean; selectable: boolean; missingMcpServers?: readonly string[] }
+export type SessionConfigMenuControl = {
+  selectedId: string
+  choices: readonly SessionConfigChoice[]
+  hasAnyConfigs: boolean
+  disabled: boolean
+  change(id: string): void
+  manage?(): void
+}
 type AccountProps = {
   engine?: string; account: Account & { switchBlockedReason?: string }; disabled: boolean
-  change(id: string): void; manage?(): void; t: Translate
+  change(id: string): void; manage?(): void
+  sessionConfig?: SessionConfigMenuControl
+  open?: boolean; onOpenChange?(open: boolean): void
+  triggerRef?: RefObject<HTMLButtonElement | null>
+  t: Translate
 }
 type AccountChoice = Parameters<typeof accountChoiceLabel>[0]
 
-export function SessionAccount({ engine, account, disabled, change, manage, t }: AccountProps) {
-  const [open, setOpen] = useState(false)
+export function SessionAccount({
+  engine, account, disabled, change, manage, sessionConfig, open: controlledOpen, onOpenChange, triggerRef, t,
+}: AccountProps) {
+  const [innerOpen, setInnerOpen] = useState(false)
+  const isOpen = controlledOpen ?? innerOpen
+  const setMenuOpen = (next: boolean) => {
+    setInnerOpen(next)
+    onOpenChange?.(next)
+  }
   const canSwitch = account.canSwitch && !disabled && account.choices?.some(choice => choice.id !== account.id)
   const blocked = account.switchBlockedReason
   const canManage = Boolean(manage) && !disabled && blocked !== 'busy' && blocked !== 'readOnly'
-  const selectable = canSwitch || canManage
-  useEffect(() => { if (!selectable) setOpen(false) }, [selectable])
+  const hasConfigSection = Boolean(sessionConfig && (sessionConfig.choices.length > 0 || sessionConfig.selectedId !== 'default' || sessionConfig.hasAnyConfigs))
+  const canManageConfigs = Boolean(sessionConfig?.manage) && !disabled && blocked !== 'busy' && blocked !== 'readOnly'
+  const selectable = canSwitch || canManage || hasConfigSection || canManageConfigs
+  useEffect(() => { if (!selectable) setMenuOpen(false) }, [selectable]) // eslint-disable-line react-hooks/exhaustive-deps
   const baseLabel = (item: AccountChoice) => accountChoiceLabel(item, t('engine.defaultAccount'))
   const profileLabel = (item: AccountChoice) => {
     const label = baseLabel(item)
@@ -30,8 +53,16 @@ export function SessionAccount({ engine, account, disabled, change, manage, t }:
     return label + ' · ' + t('engineSettings.agyIsolated') + suffix
   }
   const label = profileLabel(account)
+  const activeConfigName = sessionConfig && sessionConfig.selectedId !== 'default'
+    ? (sessionConfig.choices.find(choice => choice.id === sessionConfig.selectedId)?.name ?? sessionConfig.selectedId)
+    : undefined
+  const buttonLabel = sessionConfigButtonLabel(label, sessionConfig?.selectedId, sessionConfig?.choices)
   const reason = blocked && ['busy', 'history', 'readOnly', 'unavailable'].includes(blocked) ? t('engine.switch.' + blocked) : ''
-  const title = [t('engine.profileLabel') + ' · ' + label, reason].filter(Boolean).join(' — ')
+  const title = [
+    t('engine.profileLabel') + ' · ' + label,
+    activeConfigName ? `${t('composer.sessionConfig')}: ${activeConfigName}` : '',
+    reason,
+  ].filter(Boolean).join(' — ')
   const choices = account.choices?.length ? account.choices : [account]
   const order = useRef<ReturnType<typeof connectionOrder> | undefined>(undefined)
   const items: MenuEntry[] = []
@@ -47,27 +78,98 @@ export function SessionAccount({ engine, account, disabled, change, manage, t }:
       disabled: !canSwitch && choice.id !== account.id,
     })))
   }
-  if (canManage) {
-    items.push(
-      { type: 'separator', id: 'manage-sep' },
-      { id: '__manage__', label: t('engine.manageAccounts'), icon: <IconPlusOutlineRegular size={14} /> },
-    )
+  const footer: MenuEntry[] = []
+  if (hasConfigSection && sessionConfig) {
+    const configRowLabel = (text: string, active: boolean, missingTag?: string) => <span className="dchat-menu-item-row">
+      <span className="dchat-menu-item-name">{text}</span>
+      {missingTag && <Tag tone="neutral" className="dchat-route-tag">{missingTag}</Tag>}
+      {active && <IconCheckOutlineRegular size={12} aria-hidden="true" />}
+    </span>
+    const configEntries: MenuEntry[] = []
+    if (sessionConfig.choices.length > 0 || sessionConfig.selectedId !== 'default') {
+      if (sessionConfig.selectedId !== 'default' && !sessionConfig.choices.some(choice => choice.id === sessionConfig.selectedId)) {
+        configEntries.push({
+          id: '__cfg__:' + sessionConfig.selectedId,
+          label: configRowLabel(t('composer.sessionConfigUnavailable', { name: sessionConfig.selectedId }), true),
+          disabled: true,
+        })
+      }
+      configEntries.push({
+        id: '__cfg__:default',
+        label: configRowLabel(t('composer.sessionConfigDefault'), sessionConfig.selectedId === 'default'),
+        disabled: sessionConfig.disabled,
+      })
+      for (const choice of sessionConfig.choices) {
+        const missingList = choice.missingMcpServers?.length ? choice.missingMcpServers.join(', ') : ''
+        const text = choice.unavailable
+          ? (missingList
+            ? t('composer.sessionConfigMissing', { name: choice.name, missing: missingList })
+            : t('composer.sessionConfigUnavailable', { name: choice.name }))
+          : choice.name
+        const missingTag = !choice.unavailable && missingList
+          ? t('composer.sessionConfigMissingTag', { missing: missingList })
+          : undefined
+        configEntries.push({
+          id: '__cfg__:' + choice.id,
+          label: configRowLabel(text, sessionConfig.selectedId === choice.id, missingTag),
+          disabled: sessionConfig.disabled || !choice.selectable,
+        })
+      }
+    } else {
+      configEntries.push({
+        id: '__cfg_unsupported__',
+        label: <span className="dchat-menu-item-name">{t('composer.sessionConfigUnsupportedSource')}</span>,
+        disabled: true,
+      })
+    }
+    if (canManageConfigs) {
+      configEntries.push(
+        { type: 'separator', id: 'cfg-manage-sep' },
+        { id: '__manage_configs__', label: t('composer.manageSessionConfigs'), icon: <IconPlusOutlineRegular size={14} /> },
+      )
+    }
+    const activeConfigLabel = activeConfigName ?? t('composer.sessionConfigDefault')
+    footer.push({
+      id: '__cfg_submenu__',
+      label: <span className="dchat-menu-item-row">
+        <span className="dchat-menu-item-name">{t('composer.sessionConfig')}</span>
+        <span className="dchat-menu-item-meta">{activeConfigLabel}</span>
+      </span>,
+      submenu: configEntries,
+    })
+  } else if (canManageConfigs) {
+    footer.push({ id: '__manage_configs__', label: t('composer.manageSessionConfigs'), icon: <IconPlusOutlineRegular size={14} /> })
   }
-  return <Menu open={selectable && open} portal side="top" align="start" dense onClose={() => setOpen(false)}
-    selectedId={account.id} items={items} onSelect={id => {
-      setOpen(false)
+  if (canManage) {
+    footer.push({ id: '__manage__', label: t('engine.manageAccounts'), icon: <IconPlusOutlineRegular size={14} /> })
+  }
+  return <Menu open={selectable && isOpen} portal side="top" align="start" dense onClose={() => setMenuOpen(false)}
+    listClassName="dchat-account-menu" maxVisibleRows={9}
+    selectedId={account.id} items={items} footer={footer.length ? footer : undefined} onSelect={id => {
+      setMenuOpen(false)
       if (id === '__manage__') {
         manage?.()
         return
       }
+      if (id === '__manage_configs__') {
+        sessionConfig?.manage?.()
+        return
+      }
+      if (id.startsWith('__cfg__:')) {
+        const next = id.slice('__cfg__:'.length)
+        if (sessionConfig && !sessionConfig.disabled && next !== sessionConfig.selectedId) {
+          sessionConfig.change(next)
+        }
+        return
+      }
       if (canSwitch && id !== account.id) void change(id)
-    }} anchor={<Button type="button" size="sm" className="dchat-session-account" disabled={!selectable}
+    }} anchor={<Button ref={triggerRef} type="button" size="sm" className="dchat-session-account" disabled={!selectable}
       title={title} aria-label={title} aria-haspopup={selectable ? 'menu' : undefined}
-      aria-expanded={selectable ? open : undefined} onClick={() => {
-        if (!open) order.current = connectionOrder(choices,account.id)
-        setOpen(!open)
+      aria-expanded={selectable ? isOpen : undefined} onClick={() => {
+        if (!isOpen) order.current = connectionOrder(choices,account.id)
+        setMenuOpen(!isOpen)
       }}>
-      <IconLinkOutlineRegular size={14} /><span>{label}</span><IconChevronDownOutlineRegular size={12} />
+      <IconLinkOutlineRegular size={14} /><span>{buttonLabel}</span><IconChevronDownOutlineRegular size={12} />
     </Button>} />
 }
 

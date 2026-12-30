@@ -108,3 +108,30 @@ test('native question choices and original answer receiver survive projection', 
   assert.deepEqual(answer, { answers: [{ id: 'host_other', selected: ['A'] }] })
   assert.equal(entry.nativePending.answer?.(answer), 'q')
 })
+
+test('direct chatSends and nativeChatRequests promote sessions to attention and synthesize missing native rows', () => {
+  const req = {
+    id: 'r1', sourceSessionId: 'native:missing', sourceTitle: 'Planner DSH', text: 'Ship it',
+    engine: 'codex', title: 'Backend', pinned: true,
+    targets: [{ id: 'b', title: 'Backend', engine: 'codex', cwd: '/work/app', busy: false }],
+  }
+  const tasks = sessionPetTasks({
+    ...snapshot(),
+    direct: [{ id: 'd1', engine: 'agy', title: 'Direct', cwd: '/work', updatedAt: 5, state: 'attention', chatSends: [{ ...req, sourceSessionId: 'd1' }] }],
+    live: { byId: { n1: { id: 'n1', title: 'Native One', updatedAt: 20 } } },
+    archived: ['gone'],
+    nativeChatRequests: {
+      'native:n1': [{ ...req, sourceSessionId: 'native:n1' }],
+      'native:missing': [req],
+      'native:gone': [{ ...req, sourceSessionId: 'native:gone' }],
+    },
+  })
+  assert.deepEqual(tasks.map(item => [item.key, item.state, item.title]), [
+    ['native:n1', 'attention', 'Native One'],
+    ['direct:d1', 'attention', 'Direct'],
+    ['native:missing', 'attention', 'Planner DSH'],
+  ])
+  assert.equal(buildPetTaskEntries(tasks[0], key => key)[0].kind, 'chat-send')
+  assert.equal(buildPetTaskEntries(tasks[1], key => key)[0].kind, 'chat-send')
+  assert.equal(buildPetTaskEntries(tasks[2], key => key)[0].kind, 'chat-send')
+})

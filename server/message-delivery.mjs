@@ -34,7 +34,7 @@ const notFound = () => reject(404, "Handoff session not found");
 const requestConflict = () => reject(409, "This request was already used for another message");
 const targetBusy = () => Object.assign(reject(409, "The destination is busy. Message not sent."), { code: "handoff_target_busy" });
 function isNewSession(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value) && Object.entries(value).every(([key, field]) => ["profileId", "configId", "model", "permission"].includes(key) && typeof field === "string" && Boolean(field.trim()));
+  return value !== null && typeof value === "object" && !Array.isArray(value) && Object.entries(value).every(([key, field]) => ["profileId", "configId", "model", "permission", "groupId"].includes(key) && typeof field === "string" && Boolean(field.trim()) && (key !== "groupId" || nativeUuid.test(field)));
 }
 function ordinaryText(text) {
   if (typeof text !== "string" || !text.trim()) throw invalidHandoff();
@@ -95,6 +95,7 @@ function deliveryDigest({ source, destination, role, text, sourceText }, canonic
   if (destination.kind === "native") fingerprint.push(["native", destination.id, destination.cwd]);
   if (source.kind === "direct" && source.scope === "turnText") fingerprint.push(source.scope);
   if (sourceText !== void 0) fingerprint.push(["source", sourceText]);
+  if (destination.kind === "new" && destination.selection.groupId) fingerprint.push(["group", destination.selection.groupId]);
   return createHash("sha256").update(JSON.stringify(fingerprint)).digest("hex");
 }
 async function deliverManualHandoff(data, createDestination, deps) {
@@ -172,7 +173,7 @@ async function deliver(request, deps, createDestination, checkLiveTurn) {
       reconcileOnly: Boolean(reservation),
       checkSource() {
         checkSource();
-        if (!deps.listNativeWorkspaces()?.some((ws) => normalizeCwdKey(ws.path) === normalizeCwdKey(targetCwd) && ws.sessionIds.includes(targetSessionId))) {
+        if (!deps.listNativeWorkspaces()?.some((ws) => (ws.paths ?? [ws.path]).some((p) => normalizeCwdKey(p) === normalizeCwdKey(targetCwd)) && ws.sessionIds.includes(targetSessionId))) {
           throw reject(409, "The destination is no longer in this workspace");
         }
         if (deps.hasPendingNativeHandoff(targetSessionId)) throw reject(409, "Resolve the pending handoff before sending");

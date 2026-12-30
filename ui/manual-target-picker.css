@@ -30,8 +30,10 @@
   transition: border-color 120ms ease;
 }
 
-.dchat-manual-picker .dchat-manual-picker-search:hover {
-  border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));
+@media (hover: hover) {
+  .dchat-manual-picker .dchat-manual-picker-search:hover {
+    border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));
+  }
 }
 
 .dchat-manual-picker .dchat-manual-picker-search:focus-within {
@@ -99,9 +101,11 @@
   cursor: pointer;
 }
 
-.dchat-manual-picker .dchat-manual-picker-heading:hover:enabled {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
+@media (hover: hover) {
+  .dchat-manual-picker .dchat-manual-picker-heading:hover:enabled {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
 }
 
 .dchat-manual-picker .dchat-manual-picker-heading:focus-visible {
@@ -124,9 +128,11 @@
   transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 
-.dchat-manual-picker .dchat-manual-picker-related:hover {
-  border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));
-  color: var(--dsw-alias-label-primary);
+@media (hover: hover) {
+  .dchat-manual-picker .dchat-manual-picker-related:hover {
+    border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));
+    color: var(--dsw-alias-label-primary);
+  }
 }
 
 .dchat-manual-picker .dchat-manual-picker-related[data-checked] {
@@ -147,8 +153,10 @@
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.dchat-manual-picker .dchat-manual-picker-target:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+@media (hover: hover) {
+  .dchat-manual-picker .dchat-manual-picker-target:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .dchat-manual-picker .dchat-manual-picker-target[data-selected] {
@@ -290,5 +298,11 @@
     max-width: none;
     font-size: 10.5px;
     line-height: 15px;
+  }
+}
+
+@media (pointer: coarse) {
+  .dchat-manual-picker .dchat-manual-picker-search input {
+    font-size: 16px;
   }
 }

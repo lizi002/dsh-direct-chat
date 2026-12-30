@@ -31,7 +31,7 @@ function createRouteProbeCache() {
     if (!result) return previous !== void 0;
     checkedRoutes.set(id, result);
     trimOldest(checkedRoutes);
-    return !(previous && previous.expiresAt > Date.now() && previous.baseURL === result.baseURL);
+    return !(previous && previous.expiresAt > Date.now() && previous.baseURL === result.baseURL && Boolean(previous.lazyPending) === Boolean(result.lazyPending));
   }
   function isOriginCircuitOpen(scope, source) {
     const key = originProbeKey(scope, source);

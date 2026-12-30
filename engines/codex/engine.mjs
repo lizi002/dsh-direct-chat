@@ -23,7 +23,7 @@ const engine = {
   terminalResumeArgs: codexTerminalResume(false),
   prepareTerminalResume: prepareCodexTerminalResume(async () => (await execCliFile("codex", ["resume", "--help"], { timeout: 1500 })).stdout),
   composerVersion: 3,
-  transcriptVersion: 11,
+  transcriptVersion: 12,
   summarize: summarizeViaCodexCli,
   isolation: {
     env: (dir) => ({
@@ -38,13 +38,19 @@ const engine = {
     }),
     nativeRoot: (home) => process.env.CODEX_HOME || join(home, ".codex")
   },
+  assets: {
+    skills: { mode: "native-agents", legacyDir: (home) => join(process.env.CODEX_HOME || join(home, ".codex"), "skills") },
+    instructions: { file: (home) => join(process.env.CODEX_HOME || join(home, ".codex"), "AGENTS.md"), overrideFile: "AGENTS.override.md" },
+    mcpConfig: { file: (home) => join(process.env.CODEX_HOME || join(home, ".codex"), "config.toml"), format: "toml" }
+  },
   meta: { accentColor: "#8a74f4" },
   ...codexCliAdmin,
   capabilities: {
     sideQuestion: true,
     cacheWriteOptional: true,
     structuredUserReply: true,
-    commandDialogs: ["review", "compact"]
+    commandDialogs: ["review", "compact"],
+    sessionConfig: true
   },
   resolvePrompt({ text, attachmentCount, adapter }) {
     let command;

@@ -60,6 +60,7 @@ function mount(profiles: readonly EngineProfile[], engine: Partial<CatalogEngine
   const modules = new Map<string, unknown>([
     ['react', react], ['react/jsx-runtime', { jsx, jsxs: jsx, Fragment: 'Fragment' }],
     ['@deepseek-ai/dsh-client-ui-primitives', new Proxy({}, { get: (_, tag) => tag })],
+    ['./IsolatedMcpPanel.tsx', { IsolatedMcpPanel: 'IsolatedMcpPanel' }],
     ['./EngineHero.tsx', { EngineLogo: 'EngineLogo' }], ['./chat-api.mts', api],
     ['./EngineCapabilities.tsx', { EngineCapabilitiesModal: 'EngineCapabilitiesModal' }],
     ['./engine-catalog.mts', engineCatalog],
@@ -143,10 +144,11 @@ test('only the DSH provider group starts collapsed, including when it is the sol
     const group = byTag(tree, 'details')
     const content = nodes(group.props.children)
     assert.ok(!group.props.open)
-    assert.equal(byTag(content, 'summary').props.children, 'engine.sources.dsh')
+    assert.equal(byTag(content, 'summary').props.children, 'engineSettings.dshSourcesSummary')
     assert.equal(byTag(content, 'strong').props.children, provider.name)
     assert.ok(!content.some(node => node.props.children === isolated.name))
     assert.equal(tree.some(node => node.props.children === isolated.name), profiles.length > 1)
+    assert.deepEqual(tree.filter(node=>node.tag==='IsolatedMcpPanel').map(node=>node.props.profileId),profiles.length>1?[isolated.id]:[])
     await setImmediate()
     render.unmount()
   }
@@ -267,6 +269,30 @@ test('a cross-origin DSH save shows a localized error and keeps the draft open',
   const form = render()
   assert.equal(byTag(form, 'Input').props.value, submittedUrl)
   assert.ok(form.some(node => node.props.role === 'alert' && node.props.children === 'engineSettings.dshDirectOriginError'))
+})
+
+test('DSH source group explains single source of truth, hides auto tag, and resets overrides in one click', async t => {
+  const autoProvider = { id: 'dsh:auto', kind: 'dsh', name: 'Auto provider', routePolicy: 'auto' }
+  const pinnedProvider = { id: 'dsh:pinned', kind: 'dsh', name: 'Pinned provider', routePolicy: 'direct', baseUrl: 'https://relay.example/v1', authStyle: 'bearer' }
+  const requested: unknown[] = []
+  mockProfiles(t, () => profileList(autoProvider, pinnedProvider), payload => { requested.push(payload); return profileList(autoProvider, { id: 'dsh:pinned', kind: 'dsh', name: 'Pinned provider' }) })
+  const render = mount([autoProvider, pinnedProvider])
+  render()
+  await setImmediate()
+  const tree = render()
+  assert.ok(tree.some(node => node.props.children === 'engineSettings.dshSourceNote'))
+  assert.equal(tree.some(node => node.tag === 'Tag' && node.props.children === 'engineSettings.dshRoute.auto'), false)
+  assert.ok(tree.some(node => node.tag === 'Tag' && node.props.children === 'engineSettings.dshRoute.direct'))
+  const menus = tree.filter(node => node.tag === 'Menu')
+  assert.equal(menus.length, 2)
+  const autoItems = menus[0].props.items as { id: string; label: string }[]
+  assert.equal(autoItems.find(item => item.id === 'edit')?.label, 'engineSettings.dshEditOverride')
+  assert.equal(autoItems.some(item => item.id === 'resetDshOverride'), false)
+  const pinnedItems = menus[1].props.items as { id: string; label: string }[]
+  assert.equal(pinnedItems.find(item => item.id === 'resetDshOverride')?.label, 'engineSettings.dshResetOverride')
+  invoke(menus[1], 'onSelect', 'resetDshOverride')
+  await setImmediate()
+  assert.deepEqual(requested, [{ action: 'update', profileId: 'dsh:pinned', routePolicy: 'auto', baseUrl: '', authStyle: 'default' }])
 })
 
 test('isolated account editing waits for management data and only submits the trimmed name', async t => {

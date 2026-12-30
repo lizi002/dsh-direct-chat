@@ -3,7 +3,7 @@ import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { commandExecution } from "./command-execution.mjs";
 import { textPrefix, titlePrefix } from "./preview-text.mjs";
-import { activity } from "./tool-preview.mjs";
+import { activity, toolDiffs, toolOutputText } from "./tool-preview.mjs";
 import { resultText } from "./tool-result-text.mjs";
 const codexWebSearchLabel = "Web search";
 const webDetailLimit = 512;
@@ -50,6 +50,17 @@ function webActionDetail(action) {
   }
 }
 const mcpDetailKeys = ["skill", "query", "path", "url", "sessionId", "action", "title", "name"];
+function mcpReferenceDetail(args) {
+  const owner = webDetail(args.owner) || webDetail(args.org) || webDetail(args.organization);
+  const repo = webDetail(args.repo) || webDetail(args.repository);
+  if (!owner && !repo) return "";
+  const ref = owner && repo ? `${owner}/${repo}` : repo || owner;
+  const rawNumber = args.number ?? args.iid ?? args.pr_number ?? args.pull_number ?? args.pullNumber ?? args.issue_number;
+  const number = typeof rawNumber === "number" && Number.isFinite(rawNumber) ? String(rawNumber) : webDetail(rawNumber);
+  const target = number ? `${ref}#${number}` : ref;
+  const extras = [webDetail(args.action), webDetail(args.state)].filter(Boolean);
+  return extras.length ? `${target} \xB7 ${extras.join(" \xB7 ")}` : target;
+}
 function codexMcpTitle(item, original) {
   const server = webDetail(item.server ?? original?.server);
   const tool = webDetail(item.tool ?? original?.tool);
@@ -64,8 +75,73 @@ function codexMcpTitle(item, original) {
     } catch {
     }
   }
-  const detail = args ? mcpDetailKeys.map((key) => webDetail(args[key])).find(Boolean) ?? "" : "";
+  let detail = "";
+  if (args) {
+    detail = webDetail(args.title) || mcpReferenceDetail(args) || mcpDetailKeys.map((key) => webDetail(args[key])).find(Boolean) || "";
+  }
   return detail ? `${base}: ${titlePrefix(detail, 80)}` : base;
+}
+function mcpContentText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return resultText(content);
+  const parts = [];
+  for (const raw of content) {
+    if (typeof raw === "string") {
+      parts.push(raw);
+      continue;
+    }
+    if (!raw || typeof raw !== "object") continue;
+    const block = raw;
+    if (block.type === "text" && typeof block.text === "string") parts.push(block.text);
+    else if (block.type === "content") {
+      const nested = mcpContentText(block.content);
+      if (nested) parts.push(nested);
+    } else if (block.type === "resource" && block.resource && typeof block.resource === "object") {
+      const text = block.resource.text;
+      if (typeof text === "string") parts.push(text);
+    } else if (block.type === "resource_link") {
+      const detail = webDetail(block.uri) || webDetail(block.title) || webDetail(block.description);
+      if (detail) parts.push(detail);
+    }
+  }
+  return parts.length ? parts.join("\n") : void 0;
+}
+function codexMcpOutputText(value) {
+  if (value === null || value === void 0) return void 0;
+  if (typeof value === "object" && !Array.isArray(value)) {
+    const row = value;
+    if ("content" in row || "structuredContent" in row) {
+      const text2 = mcpContentText(row.content);
+      if (text2) return toolOutputText(text2);
+      if (row.structuredContent !== void 0) {
+        try {
+          return toolOutputText(JSON.stringify(row.structuredContent));
+        } catch {
+        }
+      }
+      return void 0;
+    }
+  }
+  const text = mcpContentText(value);
+  return text === void 0 ? void 0 : toolOutputText(text);
+}
+function codexMcpOutput(item, original) {
+  const result = item.result ?? original?.result;
+  return result === null || result === void 0 ? void 0 : codexMcpOutputText(result);
+}
+function cleanMcpError(text) {
+  const stripped = text.replace(/^tool call error:\s*tool call failed for\s+`[^`]*`\s*/i, "").replace(/^Caused by:\s*/im, "").trim();
+  return stripped || text.trim();
+}
+function codexMcpError(item, original) {
+  const raw = item.error ?? original?.error;
+  if (typeof raw === "string") return raw.trim() ? cleanMcpError(raw) : void 0;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const row = raw;
+    const message = typeof row.message === "string" && row.message.trim() ? row.message : typeof row.detail === "string" && row.detail.trim() ? row.detail : void 0;
+    if (message) return cleanMcpError(message);
+  }
+  return void 0;
 }
 function codexWebSearchTitle(item, original) {
   const current = webActionDetail(item.action);
@@ -126,19 +202,52 @@ function codexCommandActivity(actions, cwd) {
   const kinds = new Set(entries.map((action) => commandKinds.get(action?.type ?? "") ?? "execute"));
   return activity(kinds.size === 1 ? kinds.values().next().value : "execute", entries.filter((action) => action?.type === "read" || action?.type === "search").map((action) => ({ path: shellPath(action.path, cwd), line: action.line })));
 }
+function unifiedDiffSides(diff, kindType) {
+  const oldLines = [];
+  const newLines = [];
+  let changed = false;
+  for (const line of diff.split(/\r?\n/)) {
+    if (!line || line.startsWith("\\") || line.startsWith("@@") || line.startsWith("--- ") || line.startsWith("+++ ") || line.startsWith("diff ") || line.startsWith("index ")) continue;
+    const marker = line[0];
+    if (marker === " ") {
+      const text = line.slice(1);
+      oldLines.push(text);
+      newLines.push(text);
+      changed = true;
+    } else if (marker === "-") {
+      oldLines.push(line.slice(1));
+      changed = true;
+    } else if (marker === "+") {
+      newLines.push(line.slice(1));
+      changed = true;
+    }
+  }
+  if (!changed) return void 0;
+  return {
+    oldText: kindType === "add" ? null : oldLines.join("\n"),
+    newText: newLines.join("\n")
+  };
+}
 function codexFileActivity(changes) {
   const items = Array.isArray(changes) ? changes : Object.entries(changes ?? {}).map(([path, raw]) => {
     const change = raw;
-    return { path, kind: { type: change?.type, move_path: change?.move_path } };
+    return { path, kind: { type: change?.type, move_path: change?.move_path }, diff: change?.unified_diff ?? change?.diff };
   });
-  const locations = [], kinds = /* @__PURE__ */ new Set();
+  const locations = [], kinds = /* @__PURE__ */ new Set(), diffs = [];
   for (const change of items) {
     const type = change?.kind?.type, destination = change?.kind?.move_path ?? change?.kind?.movePath;
     kinds.add(type === "delete" ? "delete" : type === "add" ? "write" : destination ? "move" : "edit");
     locations.push({ path: change?.path });
     if (destination) locations.push({ path: destination });
+    const rawDiff = change?.diff ?? change?.unified_diff;
+    const path = change?.path;
+    if (typeof rawDiff === "string" && typeof path === "string" && path.trim()) {
+      const sides = unifiedDiffSides(rawDiff, type);
+      if (sides) diffs.push({ path, ...sides });
+    }
   }
-  return activity(kinds.size === 1 ? kinds.values().next().value : "edit", locations);
+  const bounded = toolDiffs(diffs);
+  return activity(kinds.size === 1 ? kinds.values().next().value : "edit", locations, bounded ? { diffs: bounded } : {});
 }
 function codexPatchActivity(patch) {
   if (typeof patch !== "string") return { kind: "edit" };
@@ -158,6 +267,9 @@ export {
   codexCommandResult,
   codexExecution,
   codexFileActivity,
+  codexMcpError,
+  codexMcpOutput,
+  codexMcpOutputText,
   codexMcpTitle,
   codexPatchActivity,
   codexWebSearchLabel,

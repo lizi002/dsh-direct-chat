@@ -5,7 +5,7 @@ import { commandExecution, completeExecution } from './command-execution.mjs'
 import { textPrefix } from './preview-text.mjs'
 import { historyQuestion } from './question-history.mjs'
 import type { attachmentFilename } from './session-attachments.mjs'
-import { toolDiffs, toolErrorText, toolLocations, toolRead, toolSearch } from './tool-preview.mjs'
+import { toolDiffs, toolErrorText, toolLocations, toolOutputText, toolRead, toolSearch } from './tool-preview.mjs'
 
 type PlanEntry = Extract<EngineUpdate, { sessionUpdate: 'plan' }>['entries'][number]
 export type TranscriptPlanEntry = Omit<PlanEntry, 'status'> & { status: string }
@@ -26,10 +26,11 @@ export type TranscriptTool = ToolFields & {
   read?: ReturnType<typeof toolRead>
   search?: ReturnType<typeof toolSearch>
   error?: ReturnType<typeof toolErrorText>
+  output?: string
   planText?: string
 }
 
-type ToolInput = ToolFields & Partial<Record<'locations' | 'execution' | 'diffs' | 'read' | 'search' | 'error' | 'planText', unknown>>
+type ToolInput = ToolFields & Partial<Record<'locations' | 'execution' | 'diffs' | 'read' | 'search' | 'error' | 'output' | 'planText', unknown>>
 type ActivityStep =
   | { kind: 'thought'; text: string }
   | { kind: 'tool'; tool: TranscriptTool }
@@ -89,7 +90,7 @@ export function forkTailIndex(messages: readonly TranscriptMessage[]): number | 
 }
 
 export const activeTask = (status: unknown) => status === 'queued' || status === 'running' || status === 'waiting'
-export const transcriptVersion = (engine: string) => engine === 'agy' || engine === 'codex' ? 11 : engine === 'claude' ? 10 : 9
+export const transcriptVersion = (engine: string) => engine === 'agy' || engine === 'codex' ? 12 : 10
 export const isPendingToolStatus = (status: unknown) => status === 'in_progress' || status === 'pending'
 
 export function capabilityUpdates<T extends UpdateEnvelope<UpdateHeader> | null | undefined>(list: readonly T[] | null | undefined): T[] {
@@ -115,6 +116,7 @@ export function compactTool(tool: ToolInput | null | undefined): TranscriptTool 
   const read = toolRead(tool.read)
   const search = toolSearch(tool.search)
   const error = toolErrorText(tool.error)
+  const output = toolOutputText(tool.output)
   const planText = typeof tool.planText === 'string' && tool.planText.trim()
     ? textPrefix(tool.planText, 128 * 1024)
     : undefined
@@ -130,6 +132,7 @@ export function compactTool(tool: ToolInput | null | undefined): TranscriptTool 
     ...(read ? { read } : {}),
     ...(search ? { search } : {}),
     ...(error ? { error } : {}),
+    ...(output ? { output } : {}),
     ...(planText ? { planText } : {}),
   }
 }

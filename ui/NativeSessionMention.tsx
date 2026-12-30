@@ -1,5 +1,5 @@
 import { useLayoutEffect } from 'react'
-import type { InputTriggerSource } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import type { InputTriggerSource } from '@deepseek-ai/dsh-client-input-trigger/client'
 import { recipientCandidates, recipientDirectory, recipientQuery, type RecipientContext } from './recipient-candidates.mts'
 
 export function createNativeSessionMentions() {

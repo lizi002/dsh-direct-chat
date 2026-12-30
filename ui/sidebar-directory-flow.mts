@@ -2,12 +2,14 @@ import type { StoredEntry } from '@deepseek-ai/dsh-client-ui-slots'
 
 export const nativeDirectorySlot = 'sidebar.workspaces.directoryFlow'
 export const sidebarDirectorySlot = 'direct-chat.sidebar.directoryFlow'
+export const sidebarHeaderActionSlot = 'direct-chat.sidebar.header.action'
 export const sidebarActionsSlot = 'direct-chat.sidebar.row.action'
 export const sidebarLeadingSlot = 'direct-chat.sidebar.row.leading'
 export const sidebarTrailingSlot = 'direct-chat.sidebar.row.trailing'
 export const sidebarHoverSlot = 'direct-chat.sidebar.row.hover'
 const nativeSlots = {
   [sidebarDirectorySlot]: nativeDirectorySlot,
+  [sidebarHeaderActionSlot]: 'sidebar.workspaces.header.action',
   [sidebarActionsSlot]: 'sidebar.workspaces.session.row.action',
   [sidebarLeadingSlot]: 'sidebar.session.row.leading',
   [sidebarTrailingSlot]: 'sidebar.session.row.trailing',

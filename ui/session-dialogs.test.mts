@@ -36,10 +36,13 @@ function mount(ready = true) {
   const modules = new Map<string, unknown>([
     ['react/jsx-runtime', { jsx, jsxs: jsx }],
     ['react', {
-      useId: () => 'form', useLayoutEffect() {}, useRef: (current: unknown) => ({ current }),
+      useCallback: (fn: unknown) => fn, useEffect() {}, useId: () => 'form', useLayoutEffect() {},
+      useRef: (current: unknown) => ({ current }),
       useState: (initial: unknown) => [Array.isArray(initial) ? [{ id: 0, text: ' Task ' }, { id: 1, text: ' ' }] : initial, () => {}],
+      useSyncExternalStore: (_sub: unknown, get: () => unknown) => get(),
     }],
     ['@deepseek-ai/dsh-client-ui-primitives', {}],
+    ['./side-question-store.mts', {}],
     ['./request-id.mts', { canCreateRequestId: () => true, createRequestId: () => String(++requestId) }],
     ['./chat-api.mts', { sessionAction(...args: unknown[]) { requests.push(args); return gate.promise } }],
   ])

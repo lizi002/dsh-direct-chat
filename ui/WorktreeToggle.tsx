@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import clsx from 'clsx'
 import { IconBranchOutlineRegular, IconChevronDownOutlineRegular, Menu, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import { en as forgeEn, zh as forgeZh } from '@deepseek-ai/dsh-experimental-client-ui-forge/src/client/locales.ts'
-import css from '@deepseek-ai/dsh-experimental-client-ui-forge/src/client/WorktreeToggle.module.css'
+import { en as worktreeEn, zh as worktreeZh } from '@deepseek-ai/dsh-client-ui-worktree/src/client/locales.ts'
+import css from '@deepseek-ai/dsh-client-ui-worktree/src/client/WorktreeToggle.module.css'
 
 const worktreeKeys = [
   'worktree.label',
@@ -13,7 +13,7 @@ const worktreeKeys = [
   'worktree.currentBranch',
   'worktree.currentBranchTip',
   'worktree.detachedTip',
-  'checkout.detached',
+  'worktree.detached',
 ] as const
 
 type WorktreeKey = typeof worktreeKeys[number]
@@ -29,13 +29,13 @@ type WorktreeToggleProps = {
   t: (key: WorktreeKey, values?: Record<string, string>) => string
 }
 
-function pickKeys(source: Record<Exclude<WorktreeKey, 'worktree.baseMenu'> | 'diff.base.local', string>) {
-  return Object.fromEntries(worktreeKeys.map(key => [key, source[key === 'worktree.baseMenu' ? 'diff.base.local' : key]]))
+function pickKeys(source: Record<Exclude<WorktreeKey, 'worktree.baseMenu'> | 'bases.local', string>) {
+  return Object.fromEntries(worktreeKeys.map(key => [key, source[key === 'worktree.baseMenu' ? 'bases.local' : key]]))
 }
 
 export const worktreeCopy = {
-  en: pickKeys(forgeEn),
-  zh: pickKeys(forgeZh),
+  en: pickKeys(worktreeEn),
+  zh: pickKeys(worktreeZh),
 }
 
 type BaseMenuProps = Pick<GitBranchInfo, 'current' | 'branches'> & Pick<WorktreeToggleProps, 'disabled' | 't'> & {
@@ -100,7 +100,7 @@ function BaseMenu({ base, current, branches, disabled, onRefresh, onSelect, t }:
 export function WorktreeToggle({ gitInfo, enabled, from, disabled, onToggle, onSelectBase, onRefreshBranches, t }: WorktreeToggleProps) {
   if (!gitInfo?.isGit) return null
 
-  const current = gitInfo.current ?? (gitInfo.commit === null ? t('checkout.detached') : t('worktree.detachedTip', { commit: gitInfo.commit }))
+  const current = gitInfo.current ?? (gitInfo.commit === null ? t('worktree.detached') : t('worktree.detachedTip', { commit: gitInfo.commit }))
   const base = enabled ? (from !== undefined ? from : gitInfo.current) : gitInfo.current
   const branchText = enabled
     ? (base === null ? t('worktree.baseHead') : t('worktree.base', { branch: base }))

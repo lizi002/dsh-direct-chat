@@ -47,7 +47,12 @@ export type DirectChatProps = ApplicableHostProps & Pick<ComponentProps<typeof S
 }
 
 type Catalog = DirectChatProps['engineSource']
-export type Metadata = Pick<Session, 'id' | 'engine' | 'cwd' | 'title' | 'parentId' | 'handoffFrom' | 'handoffContext'>
+export type Metadata = Pick<Session, 'id' | 'engine' | 'cwd' | 'title' | 'parentId' | 'handoffFrom' | 'handoffContext'> & {
+  accountLabel?: string
+  configName?: string
+  peerCount?: number
+  openMcp?(): void
+}
 export type RuntimeSummary = {
   id: string; tools: readonly Tool[]; ready: boolean; busy: boolean; pending: string | null
   readOnly?: boolean; nativeConflict: boolean; stop: ((sessionId: string, jobId: string) => Promise<boolean>) | null

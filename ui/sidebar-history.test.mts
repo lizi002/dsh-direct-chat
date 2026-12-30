@@ -297,6 +297,9 @@ test('collapsed workspaces aggregate native and direct status before rows are mo
   assert.equal(paintSidebarGroup({...group, foldedMembers:[failed]}, failures, direct).liveState, 'error')
   assert.equal(paintNativeRows([{...failed, running:true}], failures)[0].liveState, 'running')
   assert.equal(paintNativeRows([{...failed, completed:false}], failures)[0].liveState, undefined)
+  const nativeAttention = new Set(['native'])
+  assert.equal(paintNativeRows([{ id: 'native', running: true }], failures, undefined, nativeAttention)[0].liveState, 'attention')
+  assert.equal(paintSidebarGroup({ ...group, expanded: false, foldedMembers: [{ id: 'native' }] }, new Map(), new Map(), undefined, undefined, undefined, nativeAttention).liveState, 'attention')
 })
 
 test('direct workspace colors respect agent, archive filter and acknowledged active session', () => {
@@ -474,4 +477,35 @@ test('a successful group change defeats stale reads and disbanding keeps the con
   assert.deepEqual(history.getSnapshot().sessionGroups, [])
   assert.deepEqual(writes, [move, remove])
   unsubscribe()
+})
+
+test('multi-directory workspaces aggregate rows, roll up collapsed state, and match candidates without duplicating in ungrouped', () => {
+  const primary = '/ws/main'
+  const secondary = '/ws/extra'
+  const workspaces = [{ workspaceId: 'ws-1', path: primary, paths: [primary, secondary], title: 'Main' }]
+  const byCwd = groupSidebarSessions([
+    { id: 'main-row', engine: 'claude', cwd: primary, updatedAt: 10 },
+    { id: 'extra-row', engine: 'codex', cwd: secondary, updatedAt: 20 },
+  ])
+  const projected = projectSidebarGroups([], workspaces, ['ws-1'], byCwd, 'default', false, 'manual', null, {})
+  assert.equal(projected.length, 1)
+  assert.equal(projected[0].workspaceId, 'ws-1')
+  assert.deepEqual(projected[0].sessions.map(r => r.directChat?.id), ['extra-row', 'main-row'])
+
+  const collapsed = projectSidebarGroups([], workspaces, [], byCwd, 'default', false, 'manual', null, {})[0]
+  assert.deepEqual(collapsed.foldedCwds, [secondary])
+  const states: LiveStates = new Map([[secondary, 'attention']])
+  assert.equal(paintSidebarGroup(collapsed, new Map(), states).liveState, 'attention')
+
+  const group = { id: 'g', name: 'Review', cwd: primary, nativeIds: [] }
+  const candidates = sessionGroupCandidates(
+    group,
+    [group],
+    [{ id: 'extra-row', cwd: secondary, updatedAt: 20 }],
+    {},
+    new Map(),
+    new Set(),
+    new Set([primary, secondary]),
+  )
+  assert.deepEqual(candidates.map(item => item.id), ['extra-row'])
 })

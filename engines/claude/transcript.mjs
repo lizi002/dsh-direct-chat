@@ -22,9 +22,10 @@ function toolResultBlock(value) {
   return record(value)?.type === "tool_result";
 }
 const claudeInternalTag = /^<(?:command-name|command-message|command-args|local-command-stdout|local-command-caveat|task-notification|bash-stdout|bash-stderr)\b/i;
+const claudeInterruptMarker = /^\[Request interrupted by user(?: for tool use)?\]$/;
 function formatClaudeUserText(raw) {
   const trimmed = raw.trim();
-  if (!trimmed || claudeInternalTag.test(trimmed)) return "";
+  if (!trimmed || claudeInternalTag.test(trimmed) || claudeInterruptMarker.test(trimmed)) return "";
   const bash = /^<bash-input>([\s\S]*?)<\/bash-input>$/i.exec(trimmed);
   if (bash) return `\`! ${bash[1].trim()}\``;
   return raw;
@@ -45,6 +46,7 @@ async function readClaudeContinuation({ file, agentId, remoteId }) {
     const {
       uuid,
       parentUuid,
+      logicalParentUuid,
       type,
       subtype,
       timestamp,
@@ -61,6 +63,7 @@ async function readClaudeContinuation({ file, agentId, remoteId }) {
     const row = {
       uuid,
       parentUuid,
+      logicalParentUuid,
       type,
       subtype,
       timestamp,
@@ -89,7 +92,7 @@ async function readClaudeContinuation({ file, agentId, remoteId }) {
     } else if (tail.subtype === "compact_boundary" || tail.isCompactSummary) {
       rawRows.push(tail);
     }
-    const parent = tail.parentUuid;
+    const parent = tail.parentUuid ?? (tail.subtype === "compact_boundary" ? tail.logicalParentUuid : null);
     tail = chain.get(parent);
     if (parent != null && !tail) disconnected = true;
   }
@@ -141,6 +144,7 @@ ${pendingThought}` : pendingThought;
   };
   for (const row of rawRows) {
     if (row.subtype === "compact_boundary" || row.isCompactSummary) {
+      finishFooter();
       footer = void 0;
       continue;
     }
@@ -172,6 +176,7 @@ ${pendingThought}` : pendingThought;
         ordered.push({ role: "user", text, ...messageClock(row.timestamp) });
       }
     } else if (row.type === "assistant") {
+      if (isSyntheticNoResponse(row, message)) continue;
       const requestId = message?.id;
       if (footer) {
         footer.completed = assistantRow(row) && stopReason(message?.stop_reason);
@@ -232,13 +237,20 @@ ${thought}`;
   );
   return { rows, start: 0, blockedUsers, disconnected, fileBacked: true };
 }
+function isSyntheticNoResponse(row, message) {
+  return message?.model === "<synthetic>" && !row.isApiErrorMessage && messageText(message?.content).trim() === "No response requested.";
+}
 function promptRow(row) {
   if (row.type !== "user" || row.isMeta || row.isSynthetic || row.isCompactSummary || row.sourceToolAssistantUUID) return false;
   const content = record(row.message)?.content;
-  return typeof content === "string" ? Boolean(content.trim()) && !localCommand.test(content.trim()) : isList(content) && !content.some(toolResultBlock) && content.some((value) => {
+  if (typeof content === "string") {
+    const trimmed = content.trim();
+    return Boolean(trimmed) && !localCommand.test(trimmed) && !claudeInterruptMarker.test(trimmed);
+  }
+  return isList(content) && !content.some(toolResultBlock) && (content.some((value) => {
     const type = record(value)?.type;
-    return type === "text" || type === "image" || type === "document";
-  });
+    return type === "image" || type === "document";
+  }) || Boolean(formatClaudeUserText(messageText(content)).trim()));
 }
 function assistantRow(row) {
   return row.type === "assistant" && !row.isMeta && !row.isSynthetic && !row.isApiErrorMessage && record(row.message)?.model !== "<synthetic>";

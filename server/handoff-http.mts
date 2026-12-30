@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
-import type { CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+import type { AgentStartOptions } from '@deepseek-ai/dsh-agent'
 import type { MessageId } from '@deepseek-ai/dsh-llm/types'
-import type { SessionEvent, SessionId, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeaderMeta, SessionId, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
+import type { SessionData, SessionDataCreateOptions } from '@deepseek-ai/dsh-session-data'
 import type {} from '@deepseek-ai/dsh-session-title'
 import type { RuntimeEngine } from '../registry.mjs'
 import { normalizeCwdKey } from '../shared/workspace-path.mjs'
@@ -16,9 +17,11 @@ import { checkDirectMessage, readMessageSource } from './message-delivery.mjs'
 import { draftContext, type DraftMessage } from './message-draft.mjs'
 import type { resolveDshMessage } from './dsh-message-source.mjs'
 import { isChild } from './session-identity.mjs'
+import { nativeUuid } from './native-history.mjs'
 import { collectWorkspaceSnapshot } from './handoff-workspace.mjs'
 import { body, json, reject, textField } from './http.mjs'
 import type { LiveSession } from './live-session.mjs'
+import { nativeWorkspaceForPath, type NativeWorkspaceRegistry } from './plugin-host.mjs'
 import type { createNativeHandoffBridge } from './native-handoff-bridge.mjs'
 import { sessionConfigId } from './session-config.mjs'
 import type { AccountLaunch } from './session-profiles.mjs'
@@ -31,16 +34,10 @@ type HandoffStore = Pick<ReturnType<typeof createHandoffStore>, 'getPendingNativ
 type NativeHandoffs = Pick<ReturnType<typeof createNativeHandoffBridge>, 'nativeHandoffSnapshot' | 'attach' | 'stage'>
 export type HandoffNativeSourceReader = (sessionId: string, signal: AbortSignal) => ReturnType<typeof readNativeSessionForHandoff>
 
-export type HandoffNativeWorkspace = {
-  path: string
-  attachSession?(sessionId: SessionId): void | Promise<void>
-}
 export type HandoffNativeHost = {
-  agents?: { create?(input: Pick<CreateAgentOptions, 'sessionId' | 'seed' | 'meta' | 'agentOptions'>): unknown }
-  workspaceRegistry?: {
-    list?(): readonly HandoffNativeWorkspace[] | undefined
-    create?(cwd: string): HandoffNativeWorkspace | undefined | Promise<HandoffNativeWorkspace | undefined>
-  }
+  agents?: { createFromData?(data: SessionData, options?: Pick<AgentStartOptions, 'agentOptions' | 'signal'>): unknown }
+  sessionData?: { create?(id: SessionId, meta?: SessionHeaderMeta, options?: SessionDataCreateOptions): Promise<SessionData> }
+  workspaceRegistry?: NativeWorkspaceRegistry
   agentDefaultModel?: { currentSelection?(): { provider?: string; model?: string } | null | undefined }
 }
 
@@ -61,6 +58,7 @@ export type HandoffHttpDependencies = {
   pendingDrafts: Set<string>
   nativeHost(): HandoffNativeHost
   llm(): SummaryInput['llm']
+  resolveAuxiliaryModel?(primary: { provider?: string; model?: string } | undefined, signal: AbortSignal): Promise<{ provider: string; model: string; reasoningEffort?: string } | undefined>
   engines: { has(id: string): boolean; get(id: string): RuntimeEngine | undefined }
   dshGateway: {
     refresh(): Promise<unknown>
@@ -74,6 +72,12 @@ export type HandoffHttpDependencies = {
   snapshot(session: LiveSession): unknown
   prepareHandoffSession(input: HandoffSessionInput): Promise<(fields: HandoffFields) => LiveSession>
   broadcastGlobalStatus(): void
+  resolveSourceGroup?(sourceEngine: string, sourceSessionId: string, cwd: string): string | undefined
+  listWorkspaceGroups?(cwd: string): { id: string; name: string }[]
+  validateGroup?(groupId: string, cwd: string): void
+  assignGroup?(kind: 'direct' | 'native', sessionId: string, cwd: string, groupId: string): void
+  stageGroup?(handoffId: string, groupId: string, cwd: string): void
+  consumeStagedGroup?(handoffId: string, targetSessionId: string): void
 }
 
 type TranscriptInput = Parameters<typeof extractDirectMessages>[0][number]
@@ -272,9 +276,12 @@ export function createHandoffHttp(deps: HandoffHttpDependencies) {
       const loaded = await loadSourceForHandoff(sourceEngine, sourceSessionId, signal)
       const workspace = await collectWorkspaceSnapshot(loaded.source.cwd, signal)
       const pkg = buildHandoffPackage({ source: loaded.source, turns: loaded.turns, workspace })
+      const targetCwd = realpathSync(loaded.source.cwd && existsSync(loaded.source.cwd) ? loaded.source.cwd : homedir())
       if (!res.destroyed) {
         json(res, 200, { source: loaded.source, targetEngine, workspace, mode: pkg.mode, stats: pkg.stats,
-          previewPrompt: pkg.prompt, canSummarize: loaded.canSummarize })
+          previewPrompt: pkg.prompt, canSummarize: loaded.canSummarize,
+          sourceGroupId: deps.resolveSourceGroup?.(sourceEngine, sourceSessionId, targetCwd) ?? null,
+          workspaceGroups: deps.listWorkspaceGroups?.(targetCwd) ?? [] })
       }
     })
   }
@@ -284,21 +291,42 @@ export function createHandoffHttp(deps: HandoffHttpDependencies) {
     const { sourceEngine, sourceSessionId, targetEngine } = readTarget(data)
     const summarize = data.summarize === true
     const targetNativeSessionId = asText(data.targetNativeSessionId)?.trim() || undefined
+    if (data.groupId !== undefined && data.groupId !== null && typeof data.groupId !== 'string') {
+      throw reject(400, 'Invalid session group ID')
+    }
+    const explicitGroup = typeof data.groupId === 'string' ? data.groupId.trim() : data.groupId
+    if (typeof explicitGroup === 'string' && explicitGroup && !nativeUuid.test(explicitGroup)) {
+      throw reject(400, 'Invalid session group ID')
+    }
     return withSignal(res, async signal => {
       const loaded = await loadSourceForHandoff(sourceEngine, sourceSessionId, signal)
       if (summarize && !loaded.canSummarize) throw reject(409, 'Summary is unavailable with the current source configuration')
       const workspace = await collectWorkspaceSnapshot(loaded.source.cwd, signal)
       let summary = '', summaryModel = ''
       if (summarize) {
+        let dshBinding = loaded.dshBinding
+        if ((sourceEngine === 'native' || loaded.dshBinding?.provider) && deps.resolveAuxiliaryModel) {
+          const primary = loaded.dshBinding ?? loaded.source.modelSpec ?? undefined
+          const aux = await deps.resolveAuxiliaryModel(primary, signal)
+          if (aux) dshBinding = aux
+        }
         const result = await generateSourceModelSummary({
           source: loaded.source, turns: loaded.turns, workspace, targetEngine, llm: deps.llm(),
-          dshBinding: loaded.dshBinding, cliLaunch: loaded.cliLaunch, cliModel: loaded.cliModel, cliSummarize: loaded.cliSummarize, signal,
+          dshBinding, cliLaunch: loaded.cliLaunch, cliModel: loaded.cliModel, cliSummarize: loaded.cliSummarize, signal,
         })
         summary = result.summary
         summaryModel = result.model
       }
 
       const cwd = loaded.source.cwd && existsSync(loaded.source.cwd) ? loaded.source.cwd : homedir()
+      const targetCwd = realpathSync(cwd)
+      let resolvedGroupId: string | undefined
+      if (explicitGroup === undefined) {
+        resolvedGroupId = deps.resolveSourceGroup?.(sourceEngine, sourceSessionId, targetCwd)
+      } else if (typeof explicitGroup === 'string' && explicitGroup) {
+        deps.validateGroup?.(explicitGroup, targetCwd)
+        resolvedGroupId = explicitGroup
+      }
       const createTarget = targetEngine === 'native' ? undefined : await deps.prepareHandoffSession({
         engine: targetEngine, cwd, configId: data.configId, profileId: data.profileId, dshModel: data.dshModel, draft: false,
       })
@@ -321,10 +349,9 @@ export function createHandoffHttp(deps: HandoffHttpDependencies) {
         const pendingPayload = { id: handoffId, prompt: pkg.prompt, mode: pkg.mode, stats: pkg.stats, source: handoffFrom, createdAt: now }
 
         if (!createTarget) {
-          const { agents, workspaceRegistry, agentDefaultModel } = deps.nativeHost()
+          const { agents, sessionData, workspaceRegistry, agentDefaultModel } = deps.nativeHost()
           const details = { handoffId, targetEngine, cwd: loaded.source.cwd, source: handoffFrom, stats: pkg.stats }
-          if (!targetNativeSessionId && typeof agents?.create === 'function' && workspaceRegistry) {
-            const targetCwd = realpathSync(cwd)
+          if (!targetNativeSessionId && typeof agents?.createFromData === 'function' && typeof sessionData?.create === 'function' && workspaceRegistry) {
             // Brand only locally generated IDs and the contiguous positions of this seed.
             const nativeSessionId = `session-${randomUUID()}` as SessionId
             const sessionSeq = (value: 0 | 1 | 2 | 3) => value as SessionSeq
@@ -341,18 +368,20 @@ export function createHandoffHttp(deps: HandoffHttpDependencies) {
             ]
             if (handoffFrom.title) seed.push({ type: 'session/title', seq: sessionSeq(3), time: now,
               data: { title: handoffFrom.title.slice(0, 120), messageSeqs: [], source: { kind: 'user' } } })
-            let agentOptions: CreateAgentOptions['agentOptions'] = {}
+            let agentOptions: AgentStartOptions['agentOptions'] = {}
             try {
               const selection = agentDefaultModel?.currentSelection?.()
               if (selection?.provider && selection.model) agentOptions = { provider: selection.provider, model: selection.model }
             } catch {}
-            let targetWorkspace = workspaceRegistry.list?.()?.find(ws => normalizeCwdKey(ws.path) === normalizeCwdKey(targetCwd))
+            let targetWorkspace = nativeWorkspaceForPath(workspaceRegistry, targetCwd)?.workspace
             if (!targetWorkspace && typeof workspaceRegistry.create === 'function') targetWorkspace = await workspaceRegistry.create(targetCwd)
-            await agents.create({ sessionId: nativeSessionId, seed, meta: { cwd: targetCwd }, agentOptions })
+            const data = await sessionData.create(nativeSessionId, { cwd: targetCwd }, { seed, signal })
+            await agents.createFromData(data, { agentOptions, signal })
             // The seed now references this export even if workspace attachment fails.
             retain()
             if (targetWorkspace && typeof targetWorkspace.attachSession === 'function') await targetWorkspace.attachSession(nativeSessionId)
             handoffStore.setNativeLink(nativeSessionId, handoffFrom)
+            if (resolvedGroupId) deps.assignGroup?.('native', nativeSessionId, targetCwd, resolvedGroupId)
             deps.broadcastGlobalStatus()
             if (!res.destroyed) json(res, 201, { ...details, targetSessionId: nativeSessionId, seeded: true, cwd: targetCwd })
             return
@@ -361,10 +390,12 @@ export function createHandoffHttp(deps: HandoffHttpDependencies) {
           if (targetNativeSessionId) {
             const pending = handoffStore.setPendingNative(targetNativeSessionId, pendingPayload)
             retain()
+            if (resolvedGroupId) deps.assignGroup?.('native', targetNativeSessionId, targetCwd, resolvedGroupId)
             deps.broadcastGlobalStatus()
             if (!res.destroyed) json(res, 201, { ...details, targetSessionId: targetNativeSessionId, pending })
           } else {
             nativeHandoffs.stage(pendingPayload, now)
+            if (resolvedGroupId) deps.stageGroup?.(handoffId, resolvedGroupId, targetCwd)
             retain()
             if (!res.destroyed) json(res, 201, details)
           }
@@ -373,6 +404,7 @@ export function createHandoffHttp(deps: HandoffHttpDependencies) {
 
         const created = createTarget({ title: loaded.source.title || targetEngine, handoffFrom, handoffContext: displayContext, pendingHandoff: pendingPayload })
         retain()
+        if (resolvedGroupId) deps.assignGroup?.('direct', created.record.id, created.record.cwd, resolvedGroupId)
         deps.broadcastGlobalStatus()
         if (!res.destroyed) json(res, 201, { handoffId, targetEngine, session: deps.snapshot(created), stats: pkg.stats })
       }
@@ -383,7 +415,9 @@ export function createHandoffHttp(deps: HandoffHttpDependencies) {
     const data = await body(req)
     const handoffId = textField(data.handoffId, 'handoffId').trim()
     const targetSessionId = textField(data.targetSessionId, 'targetSessionId').trim()
-    json(res, 200, { pending: nativeHandoffs.attach(handoffId, targetSessionId) })
+    const pending = nativeHandoffs.attach(handoffId, targetSessionId)
+    deps.consumeStagedGroup?.(handoffId, targetSessionId)
+    json(res, 200, { pending })
   }
 
   async function clear(req: IncomingMessage, res: ServerResponse) {

@@ -78,6 +78,12 @@ function lastMessageRole(record) {
   const entry = cold.get(record);
   return entry ? entry.lastRole : record.messages?.at(-1)?.role;
 }
+function loadedMessages(record) {
+  if (cold.has(record)) return void 0;
+  const descriptor = Object.getOwnPropertyDescriptor(record, "messages");
+  if (descriptor && !("value" in descriptor)) return void 0;
+  return record.messages;
+}
 function createSessionStorage(store, warn) {
   const unreadable = /* @__PURE__ */ new Set();
   const removed = /* @__PURE__ */ new Set();
@@ -272,6 +278,7 @@ function createSessionStorage(store, warn) {
 export {
   createSessionStorage,
   lastMessageRole,
+  loadedMessages,
   messageCount,
   validSessionId
 };

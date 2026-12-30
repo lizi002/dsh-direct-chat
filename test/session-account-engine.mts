@@ -10,14 +10,15 @@ const name = params.get('engine')
 assert.ok(name)
 type Env = Record<string,string>
 type Launch = {
-  env?:Env; resumeId?:string; emit(event:string, data:object):void
+  env?:Env; extraArgs?:string[]; resumeId?:string; emit(event:string, data:object):void
   modelProvider?:string; dsh?:DshConnection
   historyDirectory?:string; runtimeDirectory?:string
-  fixedConfig?:{accountHome:string; mcpServers:Record<string,{command:string}>}
+  fixedConfig?:{mode?:'isolated'|'native'|'dsh';accountHome?:string;nativeGemini?:string;mcpServers:Record<string,{command:string}>}
+  strictMcpServers?:Record<string,unknown>
 }
 type RecordEntry = {remoteId:string; cwd:string; createdAt:number; updatedAt:number; title?:string; messages:object[]}
 type Stop = {stopReason:string}
-export const starts:(Pick<Launch,'resumeId'|'fixedConfig'|'historyDirectory'|'runtimeDirectory'> & {id:string; env:Env})[]=[]
+export const starts:(Pick<Launch,'resumeId'|'fixedConfig'|'strictMcpServers'|'historyDirectory'|'runtimeDirectory'|'dsh'|'extraArgs'> & {id:string; env:Env})[]=[]
 export const turns:PromiseWithResolvers<Stop>[]=[]
 export const continuations:((result:Promise<Stop>)=>boolean)[]=[]
 export const disconnects:PromiseWithResolvers<void>[]=[]
@@ -51,7 +52,7 @@ export const emitters:Launch['emit'][]=[]
 const providers=new Map<string,string>()
 export function failNext() { failNextStart=true }
 
-function start({env={},resumeId,emit,modelProvider,dsh:connection,historyDirectory,runtimeDirectory,fixedConfig}:Launch) {
+function start({env={},extraArgs,resumeId,emit,modelProvider,dsh:connection,historyDirectory,runtimeDirectory,fixedConfig,strictMcpServers}:Launch) {
   const dsh=connection?.controls
   const codexDsh=name==='codex' && dsh, agyDsh=name==='agy' && dsh
   const account=env.ACCOUNT || (env.HOME ? 'isolated' : 'default')
@@ -72,7 +73,7 @@ function start({env={},resumeId,emit,modelProvider,dsh:connection,historyDirecto
     ...(agyDsh ? [{id:'dsh_title_model', currentValue:agyDsh.titleModel ? 'model:'+agyDsh.titleModel : 'session',
       options:['session',...models.map(value=>'model:'+value)].map(value=>({value}))}] : []),
   ]
-  starts.push({env,resumeId,id,...(fixedConfig ? {fixedConfig} : {}),...(historyDirectory ? {historyDirectory,runtimeDirectory} : {})})
+  starts.push({env,resumeId,id,...(extraArgs ? {extraArgs} : {}),...(connection ? {dsh:connection} : {}),...(fixedConfig ? {fixedConfig} : {}),...(strictMcpServers ? {strictMcpServers} : {}),...(historyDirectory ? {historyDirectory,runtimeDirectory} : {})})
   emitters.push(emit)
   const disconnected = Promise.withResolvers<void>()
   disconnects.push(disconnected)

@@ -232,18 +232,21 @@ test('late cancel and delivery responses preserve the streamed idle state and dr
   }
 })
 
-test('chat-send requests and grants follow only the current session snapshot', () => {
-  const grant = { id: 'grant', title: 'Review', engine: 'codex', cwd: '/tmp/review' }
+test('chat-send requests and peers follow only the current session snapshot', () => {
+  const peer = {
+    id: 'peer', targetId: 'target', title: 'Review', engine: 'codex', cwd: '/tmp/review',
+    state: 'done' as const, canReturn: true, lastSentAt: 1,
+  }
   const request = { id: 'request', text: 'Please review.', title: 'Review', engine: 'codex',
-    targets: [{ ...grant, id: 'target', busy: false }] }
+    targets: [{ id: 'target', title: 'Review', engine: 'codex', cwd: '/tmp/review', busy: false }] }
   const base = { id: 'source', messages: [], updates: [] }
-  const next = applyEvent(null, snapshot({ ...base, chatSend: { request, grant } }))
-  assert.deepEqual(applyEvent(next, chunk('Waiting')).chatSend, { request, grant })
+  const next = applyEvent(null, snapshot({ ...base, chatSend: { requests: [request], peers: [peer] } }))
+  assert.deepEqual(applyEvent(next, chunk('Waiting')).chatSend, { requests: [request], peers: [peer] })
   assert.deepEqual(applyEvent(next, { type: 'action_response', action: 'configure', data: base }).chatSend,
-    { request, grant })
-  const granted = applyEvent(next, snapshot({ ...base, chatSend: { grant } }))
-  assert.deepEqual(granted.chatSend, { grant })
-  const cleared = applyEvent(granted, snapshot(base))
+    { requests: [request], peers: [peer] })
+  const linked = applyEvent(next, snapshot({ ...base, chatSend: { peers: [peer] } }))
+  assert.deepEqual(linked.chatSend, { peers: [peer] })
+  const cleared = applyEvent(linked, snapshot(base))
   assert.equal(cleared.chatSend, undefined)
   assert.equal(applyEvent(cleared, { type: 'action_response', action: 'configure', data: next }).chatSend, undefined)
   assert.equal(applyEvent(next, snapshot({ ...base, id: 'other' })).chatSend, undefined)

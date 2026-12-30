@@ -60,7 +60,14 @@ function codexAdapter(wire, { cwd, resumeId, forkFrom, modelProvider, codexDsh, 
   let activeProvider;
   let effort;
   let serviceTier;
-  const side = codexSideQuestion(wire, () => ({ threadId, cwd, model, modelProvider: activeProvider, effort, chatTool: chatToolEnabled }));
+  const sideEffort = () => {
+    const available = effortOptions();
+    for (const candidate of ["low", "minimal", "medium"]) {
+      if (available.some((option) => option.value === candidate)) return candidate;
+    }
+    return effort;
+  };
+  const side = codexSideQuestion(wire, () => ({ threadId, cwd, model, modelProvider: activeProvider, effort: sideEffort(), chatTool: chatToolEnabled }));
   let mode = cliDefaultMode;
   let defaultMode = mode;
   let previousTurnId;

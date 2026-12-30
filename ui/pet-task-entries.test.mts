@@ -51,3 +51,27 @@ test('native plan review opens the conversation while plain questions remain ans
   assert.equal(question.title, 'Which label?')
   assert.equal(questionEntry.nativePending, nativeQuestion)
 })
+
+test('chat-send entries emit for both direct and native items including alongside native plan reviews or null pending', () => {
+  const request = {
+    id: 'req-1', sourceSessionId: 'source', text: 'Review this', engine: 'codex', title: 'Backend',
+    pinned: true, targets: [{ id: 'b', title: 'Backend', engine: 'codex', cwd: '/work/app', busy: false }],
+  }
+  const directItem = { id: 'source', kind: 'direct', state: 'attention', permissions: [], elicitations: [], chatSends: [request] } satisfies Parameters<typeof buildPetTaskEntries>[0]
+  const directEntries = buildPetTaskEntries(directItem, t)
+  assert.equal(directEntries.length, 1)
+  assert.equal(directEntries[0].kind, 'chat-send')
+  assert.equal(directEntries[0].kindLabel, 'pet.kindChatSend')
+
+  const nativeNoPending: NativeItem = { id: 'dsh', kind: 'native', state: 'attention', nativePending: null, chatSends: [{ ...request, sourceSessionId: 'native:dsh' }] }
+  const nativeOnly = buildPetTaskEntries(nativeNoPending, t)
+  assert.equal(nativeOnly.length, 1)
+  assert.equal(nativeOnly[0].kind, 'chat-send')
+  assert.equal(nativeOnly[0].key, 'native:dsh:chat-send:req-1')
+
+  const nativeWithPlan: NativeItem = {
+    ...nativeNoPending,
+    nativePending: { kind: 'plan-review', key: 'plan-1' },
+  }
+  assert.deepEqual(buildPetTaskEntries(nativeWithPlan, t).map(e => e.kind), ['plan-review', 'chat-send'])
+})

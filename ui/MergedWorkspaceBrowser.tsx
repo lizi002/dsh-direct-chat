@@ -5,20 +5,29 @@ import type { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { createWorkspaceViewStore } from '@deepseek-ai/dsh-client-ui-workspace/src/client/stores.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type { DirectoryFlowOwnerProps, SessionRowOwnerProps, WorkspaceBrowserInjected, WorkspaceBrowserProps } from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { DirectoryFlowOwnerProps, SessionRowOwnerProps, WorkspaceBrowserInjected, WorkspaceBrowserProps, WorkspaceHeaderActionOwnerProps } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { WorkspaceBrowser } from '@deepseek-ai/dsh-client-ui-workspace/src/client/rows/WorkspaceBrowser.tsx'
 import RowsCss from '@deepseek-ai/dsh-client-ui-workspace/src/client/rows/Rows.module.css'
-import { connectSidebarChildren, nativeDirectorySlot, sidebarActionsSlot, sidebarDirectorySlot, sidebarHoverSlot, sidebarLeadingSlot, sidebarTrailingSlot, type ChildSlot, type DirectorySlots } from './sidebar-directory-flow.mts'
+import { connectSidebarChildren, nativeDirectorySlot, sidebarActionsSlot, sidebarDirectorySlot, sidebarHeaderActionSlot, sidebarHoverSlot, sidebarLeadingSlot, sidebarTrailingSlot, type ChildSlot, type DirectorySlots } from './sidebar-directory-flow.mts'
 import { SidebarRefresh, useSidebarProjection, type SidebarServices } from './SidebarProjection.tsx'
 import { normalizeCwdKey, sidebarNativeGroupTarget } from './sidebar-history.mts'
 import { SessionGroupAction } from './SidebarSessionGroups.tsx'
 import type { Translate } from './SidebarActions.tsx'
 import type { createNativeGroupDraft } from './native-draft.mts'
 
-type Services = SidebarServices & { directT: Translate; nativeGroupDraftSource: ReturnType<typeof createNativeGroupDraft> }
+type EnvironmentViewLike = { readonly environmentId: string; readonly resources: readonly { readonly kind?: string; readonly path: string }[] }
+type EnvironmentsSource = { getSnapshot(): readonly EnvironmentViewLike[]; subscribe(listener: () => void): () => void }
+type Services = SidebarServices & {
+  directT: Translate
+  nativeGroupDraftSource: ReturnType<typeof createNativeGroupDraft>
+  environmentsSource?: EnvironmentsSource
+}
+const emptyEnvironments: readonly EnvironmentViewLike[] = []
+const noEnvironmentsSource: EnvironmentsSource = { getSnapshot: () => emptyEnvironments, subscribe: () => () => {} }
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     [sidebarDirectorySlot]: SlotMap[typeof nativeDirectorySlot]
+    [sidebarHeaderActionSlot]: SlotMap['sidebar.workspaces.header.action']
     [sidebarActionsSlot]: SlotMap['sidebar.workspaces.session.row.action']
     [sidebarLeadingSlot]: SlotMap['sidebar.session.row.leading']
     [sidebarTrailingSlot]: SlotMap['sidebar.session.row.trailing']
@@ -54,7 +63,7 @@ function mirrorChildren(slots: SlotRegistry): DirectorySlots {
 
 export function registerMergedWorkspace(slots: SlotRegistry, services: Services) {
   const children = mirrorChildren(slots)
-  for (const child of [sidebarDirectorySlot, sidebarActionsSlot, sidebarLeadingSlot, sidebarTrailingSlot, sidebarHoverSlot] as const) {
+  for (const child of [sidebarDirectorySlot, sidebarHeaderActionSlot, sidebarActionsSlot, sidebarLeadingSlot, sidebarTrailingSlot, sidebarHoverSlot] as const) {
     slots.inject(child, () => connectSidebarChildren(children, child))
   }
   // The directory slot belongs to the native browser. Its declaration tracks
@@ -68,6 +77,7 @@ export function registerMergedWorkspace(slots: SlotRegistry, services: Services)
       name: 'sidebar.workspaces', priority: -10, locale: 'workspace', store: owner.store,
       children: {
         [sidebarDirectorySlot]: { kind: 'single', scope: 'root' },
+        [sidebarHeaderActionSlot]: { kind: 'list', scope: 'root' },
         [sidebarActionsSlot]: { kind: 'list', scope: 'root' },
         [sidebarLeadingSlot]: { kind: 'list', scope: 'root', inline: true },
         [sidebarTrailingSlot]: { kind: 'list', scope: 'root', inline: true },
@@ -85,6 +95,10 @@ function isDirectoryOwner(owner: object): owner is DirectoryFlowOwnerProps {
   return 'open' in owner && 'busy' in owner && 'onPicked' in owner && 'onCancel' in owner && 'onError' in owner
 }
 
+function isHeaderActionOwner(owner: object): owner is WorkspaceHeaderActionOwnerProps {
+  return 'busy' in owner && 'addWorkspace' in owner
+}
+
 function hasSessionId(owner: object): owner is Pick<SessionRowOwnerProps, 'sessionId'> {
   return 'sessionId' in owner && typeof owner.sessionId === 'string'
 }
@@ -95,24 +109,62 @@ function isRowOwner(owner: object): owner is SessionRowOwnerProps {
 
 function MergedWorkspaceBrowser({
   history, statusStore, nativeFailures, navigation, openDirect, startNative, startGroupSession, nativeGroupDraftSource,
-  requestHandoff, panelId, engineSource, archiveRequest, registerWorkspace, directT, renderSlot, __renders, ...browser
+  environmentsSource, requestHandoff, panelId, engineSource, archiveRequest, registerWorkspace, directT, renderSlot, __renders, ...browser
 }: Props) {
   const workspaces = browser.useWorkspaces(state => state)
-  const registeredCwds = useMemo(()=>new Set(workspaces.items.map(item=>normalizeCwdKey(item.path))),[workspaces.items])
+  const envSource = environmentsSource ?? noEnvironmentsSource
+  const environments = useSyncExternalStore(envSource.subscribe, envSource.getSnapshot)
+  const { workspacePathsById, registeredCwds, canonicalCwdByKey } = useMemo(() => {
+    const envById = new Map(environments.map(env => [env.environmentId, env]))
+    const byId = new Map<string, readonly string[]>()
+    const registered = new Set<string>()
+    const canonical = new Map<string, string>()
+    for (const item of workspaces.items) {
+      const paths: string[] = []
+      const seen = new Set<string>()
+      const add = (raw: string | undefined) => {
+        if (!raw) return
+        const key = normalizeCwdKey(raw)
+        if (!key || seen.has(key)) return
+        seen.add(key)
+        paths.push(raw)
+        registered.add(key)
+      }
+      add(item.path)
+      const primaryKey = normalizeCwdKey(item.path)
+      if (primaryKey && !canonical.has(primaryKey)) canonical.set(primaryKey, item.path)
+      const env = 'defaultEnvironmentId' in item && typeof item.defaultEnvironmentId === 'string'
+        ? envById.get(item.defaultEnvironmentId) : undefined
+      for (const resource of env?.resources ?? []) {
+        if (!resource.kind || resource.kind === 'dir') add(resource.path)
+      }
+      byId.set(item.workspaceId, paths)
+    }
+    for (const item of workspaces.items) {
+      for (const path of byId.get(item.workspaceId) ?? []) {
+        const key = normalizeCwdKey(path)
+        if (key && !canonical.has(key)) canonical.set(key, item.path)
+      }
+    }
+    return { workspacePathsById: byId, registeredCwds: registered, canonicalCwdByKey: canonical }
+  }, [workspaces.items, environments])
   const nativeSessions = browser.useSessions(state => state.byId)
   const nativeGroupDraft = useSyncExternalStore(nativeGroupDraftSource.subscribe, nativeGroupDraftSource.getSnapshot)
-  const nativeWorkspaces = useMemo(() => new Map(workspaces.items.flatMap(workspace => (
-    workspace.sessionIds.map(id => [id, workspace] as const)
-  ))), [workspaces.items])
+  const nativeWorkspaces = useMemo(() => new Map(workspaces.items.flatMap(workspace => {
+    const paths = workspacePathsById.get(workspace.workspaceId)
+    const entry = paths?.length ? { ...workspace, paths } : workspace
+    return workspace.sessionIds.map(id => [id, entry] as const)
+  })), [workspaces.items, workspacePathsById])
   const archivedNativeIds = useMemo(() => new Set(workspaces.archivedSessionIds), [workspaces.archivedSessionIds])
   const { extension, dialogs } = useSidebarProjection({
-    history, statusStore, nativeFailures, navigation, openDirect, registeredCwds, startNative, startGroupSession, requestHandoff,
+    history, statusStore, nativeFailures, navigation, openDirect, workspacePathsById, canonicalCwdByKey, registeredCwds, startNative, startGroupSession, requestHandoff,
     panelId, engineSource, archiveRequest, registerWorkspace, nativeGroupDraft, nativeSessions, nativeWorkspaces, archivedNativeIds,
     usePanelInfo: browser.usePanelInfo, useWorkspaceAccess: browser.useWorkspaceAccess, t: directT,
   })
 
   const renderChild: WorkspaceBrowserProps['renderSlot'] = (slot, owner) => {
     if (slot === nativeDirectorySlot && isDirectoryOwner(owner)) return renderSlot(sidebarDirectorySlot, owner)
+    if (slot === 'sidebar.workspaces.header.action' && isHeaderActionOwner(owner)) return renderSlot(sidebarHeaderActionSlot, owner)
     if (slot === 'sidebar.session.row.leading' && hasSessionId(owner)) return renderSlot(sidebarLeadingSlot, owner)
     if (slot === 'sidebar.session.row.trailing' && hasSessionId(owner)) return renderSlot(sidebarTrailingSlot, owner)
     if (slot === 'sidebar.session.row.hover' && hasSessionId(owner)) return renderSlot(sidebarHoverSlot, owner)

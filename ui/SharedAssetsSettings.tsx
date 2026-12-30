@@ -303,8 +303,15 @@ type EditorMode = 'preview' | 'edit'
 type Notice = { text: string; error: boolean; backupDir?: string }
 type ReportProps = { report: Report | null; onReportChange?: (report: Report | null, optimistic?: boolean) => void; t: Translate }
 
+type AssetEngine = { id: string; label: string; hasSkills: boolean; canScopeSkills: boolean; hasInstructions: boolean }
+const DEFAULT_ENGINES: AssetEngine[] = [
+  { id: 'dsh', label: 'DSH', hasSkills: true, canScopeSkills: true, hasInstructions: true },
+  { id: 'claude', label: 'Claude', hasSkills: true, canScopeSkills: true, hasInstructions: true },
+  { id: 'codex', label: 'Codex', hasSkills: true, canScopeSkills: true, hasInstructions: true },
+  { id: 'agy', label: 'AGY', hasSkills: true, canScopeSkills: true, hasInstructions: true },
+]
 const ENGINE_KEYS: Engine[] = ['dsh', 'claude', 'codex', 'agy']
-const ENGINE_SHORT_LABELS = { dsh: 'DSH', claude: 'Claude', codex: 'Codex', agy: 'AGY', canonical: '共享源', scoped: '部分共享' }
+const ENGINE_SHORT_LABELS: Record<string, string> = { dsh: 'DSH', claude: 'Claude', codex: 'Codex', agy: 'AGY', canonical: '共享源', scoped: '部分共享' }
 
 function failureNotice(error: unknown, t: Translate): Notice {
   const message = error && typeof error === 'object' && 'message' in error ? error.message : undefined
@@ -556,16 +563,16 @@ export function HistoryMigrationBanner({ report, onReportChange, engineSource, h
  *   - In Agent A: Left = non-shared skills not used by A; Right = A's selected skills + inherited shared skills.
  * - Clicking any skill name opens a full-width editor/preview/conflict-resolver.
  */
-function projectSkillMove(report: Report | null, skillName: string, nextEngines: Engine[]): Report | null {
+function projectSkillMove(report: Report | null, skillName: string, nextEngines: Engine[], engineIds: readonly Engine[] = ENGINE_KEYS): Report | null {
   if (!report?.skills?.skills) return report
   const nextSet = new Set(nextEngines)
   const skills = report.skills.skills.map((s): Skill => {
     if (s.name !== skillName) return s
     const engines = { ...s.engines }
-    for (const k of ENGINE_KEYS) {
+    for (const k of engineIds) {
       engines[k] = nextSet.has(k) ? (nextEngines.length === 1 ? 'local' : 'linked') : 'missing'
     }
-    const inCanonical = nextEngines.length === ENGINE_KEYS.length
+    const inCanonical = nextEngines.length === engineIds.length
     const scope = inCanonical
       ? 'all'
       : nextEngines.length === 1
@@ -633,11 +640,25 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
   const moveResult = useRef<Report | null>(null)
   const editorRevision = useRef(0)
 
+  const skillEngines = useMemo(() => {
+    const list = report?.engines?.filter(e => e.hasSkills)
+    return list?.length ? list : DEFAULT_ENGINES
+  }, [report?.engines])
+  const engineIds = useMemo(() => skillEngines.map(e => e.id), [skillEngines])
+  const scopeableIds = useMemo(() => new Set(skillEngines.filter(e => e.canScopeSkills).map(e => e.id)), [skillEngines])
+  const engineLabel = useCallback((id: string) => skillEngines.find(e => e.id === id)?.label || ENGINE_SHORT_LABELS[id] || id, [skillEngines])
+
+  useEffect(() => {
+    if (activeScope !== 'shared' && !engineIds.includes(activeScope)) {
+      setActiveScope('shared')
+    }
+  }, [activeScope, engineIds])
+
   const allSkills = report?.skills?.skills || []
   const dedupableSkills = useMemo(() => allSkills.filter(s => s.hasDuplicate && !s.hasConflict), [allSkills])
 
   const isSharedSkill = (s: Skill) => s.scope === 'all' && !s.hasConflict
-  const enabledOf = (s: Skill) => s.enabledEngines || ENGINE_KEYS.filter(k => s.engines[k] !== 'missing')
+  const enabledOf = (s: Skill) => s.enabledEngines || engineIds.filter(k => s.engines[k] !== 'missing')
   const matchesQuery = useCallback((s: Skill) => {
     const needle = query.trim().toLowerCase()
     if (!needle) return true
@@ -675,7 +696,7 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
     setDraftName('')
     setDraftDesc('')
     setDraftContent('')
-    setDraftEngines(activeScope === 'shared' ? ENGINE_KEYS : [activeScope])
+    setDraftEngines(activeScope === 'shared' ? engineIds : (scopeableIds.has(activeScope) ? [activeScope] : engineIds))
     setSavedSnapshot(null)
     setView({ mode: 'create' })
   }
@@ -729,7 +750,7 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
       return
     }
     // Optimistically project the move immediately so the UI never flashes/freezes or dims unrelated buttons
-    const projected = projectSkillMove(reportRef.current, skill.name, nextEngines)
+    const projected = projectSkillMove(reportRef.current, skill.name, nextEngines, engineIds)
     reportRef.current = projected
     onReportChange?.(projected, true)
 
@@ -768,9 +789,9 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
   // Promote a non-shared skill to Shared.
   const handlePromoteToShared = async (skill: Skill) => {
     const prevEngines = enabledOf(skill)
-    await runSkillMove(skill, ENGINE_KEYS, () =>
+    await runSkillMove(skill, engineIds, () =>
       prevEngines.length
-        ? t('sharedAssets.skillsPromotedMerged', { name: skill.name, engines: prevEngines.map(k => ENGINE_SHORT_LABELS[k]).join(' · ') })
+        ? t('sharedAssets.skillsPromotedMerged', { name: skill.name, engines: prevEngines.map(engineLabel).join(' · ') })
         : t('sharedAssets.skillsPromoted', { name: skill.name }),
     )
   }
@@ -783,10 +804,10 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
   // Add a non-shared skill to a specific agent A
   const handleAddToAgent = async (skill: Skill, eng: Engine) => {
     const prev = enabledOf(skill)
-    const next = ENGINE_KEYS.filter(k => k === eng || prev.includes(k))
-    const engLabel = ENGINE_SHORT_LABELS[eng] || eng
+    const next = engineIds.filter(k => k === eng || prev.includes(k))
+    const engLabel = engineLabel(eng)
     await runSkillMove(skill, next, () =>
-      next.length === ENGINE_KEYS.length
+      next.length === engineIds.length
         ? t('sharedAssets.skillsAddedNowShared', { name: skill.name, engine: engLabel })
         : t('sharedAssets.skillsAddedToAgent', { name: skill.name, engine: engLabel }),
     )
@@ -796,7 +817,7 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
   const handleRemoveFromAgent = async (skill: Skill, eng: Engine) => {
     const prev = enabledOf(skill)
     const next = prev.filter(k => k !== eng)
-    const engLabel = ENGINE_SHORT_LABELS[eng] || eng
+    const engLabel = engineLabel(eng)
     await runSkillMove(skill, next, () =>
       next.length === 0
         ? t('sharedAssets.skillsRemovedUnassigned', { name: skill.name, engine: engLabel })
@@ -805,9 +826,10 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
   }
 
   const toggleDraftEngine = (eng: Engine) => {
+    if (!scopeableIds.has(eng)) return
     setDraftEngines(prev => prev.includes(eng)
       ? prev.filter(k => k !== eng)
-      : ENGINE_KEYS.filter(k => k === eng || prev.includes(k)))
+      : engineIds.filter(k => k === eng || prev.includes(k)))
   }
 
   const needsSource = view?.mode === 'edit' && skillDetail?.hasConflict && !view.selectedSource
@@ -967,8 +989,8 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
             <div className="dchat-engine-pill-group">
               <button type="button" className="dchat-engine-pill-btn"
                 disabled={loadingSource}
-                data-active={draftEngines.length === ENGINE_KEYS.length || undefined}
-                onClick={() => setDraftEngines(ENGINE_KEYS)}>
+                data-active={draftEngines.length === engineIds.length || undefined}
+                onClick={() => setDraftEngines(engineIds)}>
                 {t('sharedAssets.skillScopeSharedBtn')}
               </button>
               <button type="button" className="dchat-engine-pill-btn"
@@ -978,12 +1000,13 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
                 {t('sharedAssets.skillScopeNoneBtn')}
               </button>
               <span className="dchat-pill-divider" aria-hidden="true" />
-              {ENGINE_KEYS.map(key => {
+              {engineIds.map(key => {
                 const active = draftEngines.includes(key)
-                return <button key={key} type="button" className="dchat-engine-pill-btn" disabled={loadingSource}
+                const canScope = scopeableIds.has(key)
+                return <button key={key} type="button" className="dchat-engine-pill-btn" disabled={loadingSource || !canScope}
                   data-active={active || undefined} aria-pressed={active}
                   onClick={() => toggleDraftEngine(key)}>
-                  {ENGINE_SHORT_LABELS[key]}
+                  {engineLabel(key)}
                 </button>
               })}
             </div>
@@ -1002,7 +1025,7 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
                 size="sm"
                 onClick={() => void openEdit(view.name, src.engine, draftEngines)}
               >
-                {ENGINE_SHORT_LABELS[src.engine] || src.engine}
+                {engineLabel(src.engine)}
               </Button>)}
             </div>
           </div>}
@@ -1062,10 +1085,11 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
   }
 
   // Scope-first Transfer View (clean vertical stack, optimistic updates, zero layout jump)
-  const activeEngLabel = activeScope === 'shared' ? t('sharedAssets.skillsScopeShared') : (ENGINE_SHORT_LABELS[activeScope] || activeScope)
+  const activeEngLabel = activeScope === 'shared' ? t('sharedAssets.skillsScopeShared') : engineLabel(activeScope)
+  const activeScopeable = activeScope === 'shared' || scopeableIds.has(activeScope)
   const renderSkillItem = (skill: Skill, { metaTag, actionLabel, onAction, actionVariant = 'outline' }: SkillAction) => {
     const movingThis = pendingMoves.has(skill.name) || busy === 'dedupe-all'
-    const dupEnginesText = (skill.duplicateEngines || []).map(k => ENGINE_SHORT_LABELS[k] || k).join(' · ')
+    const dupEnginesText = (skill.duplicateEngines || []).map(engineLabel).join(' · ')
     return <li key={skill.name} className="dchat-transfer-item">
       <button type="button" className="dchat-transfer-item-main" onClick={() => void openEdit(skill.name)}>
         <div className="dchat-skill-name-row">
@@ -1118,12 +1142,12 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
         <span>{t('sharedAssets.skillsScopeShared')}</span>
         <span className="dchat-pill-count">{sharedSkills.length}</span>
       </button>
-      {ENGINE_KEYS.map(eng => {
+      {engineIds.map(eng => {
         const specCount = specificCountFor(eng)
         return <button key={eng} type="button" role="tab" aria-selected={activeScope === eng}
           className="dchat-filter-pill" data-active={activeScope === eng || undefined}
           onClick={() => selectScope(eng)}>
-          <span>{ENGINE_SHORT_LABELS[eng]}</span>
+          <span>{engineLabel(eng)}</span>
           {specCount > 0 && <span className="dchat-pill-count">+{specCount}</span>}
         </button>
       })}
@@ -1200,7 +1224,7 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
               {filteredNonShared.map(skill => {
                 const used = enabledOf(skill)
                 const metaTag = used.length
-                  ? t('sharedAssets.skillsUsedBy', { engines: used.map(k => ENGINE_SHORT_LABELS[k]).join(' · ') })
+                  ? t('sharedAssets.skillsUsedBy', { engines: used.map(engineLabel).join(' · ') })
                   : t('sharedAssets.skillsUnassigned')
                 return renderSkillItem(skill, {
                   metaTag,
@@ -1216,18 +1240,20 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
               {agentSelected.map(skill => {
                 const others = enabledOf(skill).filter(k => k !== activeScope)
                 const metaTag = others.length
-                  ? t('sharedAssets.skillsAlsoUsedBy', { engines: others.map(k => ENGINE_SHORT_LABELS[k]).join(' · ') })
+                  ? t('sharedAssets.skillsAlsoUsedBy', { engines: others.map(engineLabel).join(' · ') })
                   : undefined
                 return renderSkillItem(skill, {
                   metaTag,
-                  actionLabel: t('sharedAssets.skillsActionRemove'),
-                  actionVariant: 'ghost',
-                  onAction: s => handleRemoveFromAgent(s, activeScope),
+                  ...(activeScopeable ? {
+                    actionLabel: t('sharedAssets.skillsActionRemove'),
+                    actionVariant: 'ghost' as const,
+                    onAction: (s: Skill) => handleRemoveFromAgent(s, activeScope),
+                  } : {}),
                 })
               })}
             </ul> : <div className="dchat-empty-row">
               <span className="dchat-transfer-empty">{t(query ? 'sharedAssets.noMatch' : 'sharedAssets.skillsEmptyRightAgent', { engine: activeEngLabel })}</span>
-              {!query && agentAvailable.length > 0 && <Button variant="outline" size="sm" onClick={() => setPaneTab('available')}>
+              {!query && activeScopeable && agentAvailable.length > 0 && <Button variant="outline" size="sm" onClick={() => setPaneTab('available')}>
                 {t('sharedAssets.skillsGoAddAgent', { engine: activeEngLabel })}
               </Button>}
             </div>}
@@ -1248,12 +1274,14 @@ export function SkillsManager({ report, loading, onRescan, onReportChange, t }: 
               {agentAvailable.map(skill => {
                 const used = enabledOf(skill)
                 const metaTag = used.length
-                  ? t('sharedAssets.skillsUsedBy', { engines: used.map(k => ENGINE_SHORT_LABELS[k]).join(' · ') })
+                  ? t('sharedAssets.skillsUsedBy', { engines: used.map(engineLabel).join(' · ') })
                   : t('sharedAssets.skillsUnassigned')
                 return renderSkillItem(skill, {
                   metaTag,
-                  actionLabel: t('sharedAssets.skillsActionAdd'),
-                  onAction: s => handleAddToAgent(s, activeScope),
+                  ...(activeScopeable ? {
+                    actionLabel: t('sharedAssets.skillsActionAdd'),
+                    onAction: (s: Skill) => handleAddToAgent(s, activeScope),
+                  } : {}),
                 })
               })}
             </ul> : <p className="dchat-transfer-empty">{t(query ? 'sharedAssets.noMatch' : 'sharedAssets.skillsEmptyLeft')}</p>
@@ -1360,7 +1388,7 @@ export function GlobalInstructionsManager({ initialData, prefetched, onDataChang
       publish(res.instructions, draft)
       if (targetRef.current === activeTarget) setNotice({
         text: activeTarget === 'shared' ? t('sharedAssets.inst.sharedSaved')
-          : t('sharedAssets.inst.engineSaved', { engine: ENGINE_SHORT_LABELS[activeTarget] || activeTarget }),
+          : t('sharedAssets.inst.engineSaved', { engine: instLabel(activeTarget) }),
         backupDir: 'backupDir' in res ? res.backupDir : undefined,
         error: false,
       })
@@ -1379,7 +1407,13 @@ export function GlobalInstructionsManager({ initialData, prefetched, onDataChang
   }
 
   const items = data?.items || []
-  const linkedEngines = items.filter(i => i.includeShared).map(i => ENGINE_SHORT_LABELS[i.engine])
+  const instEngines = useMemo(() => {
+    if (data?.engines?.length) return data.engines
+    if (items.length) return items.map(i => ({ id: i.engine, label: ('label' in i && typeof i.label === 'string' ? i.label : ENGINE_SHORT_LABELS[i.engine] || i.engine) }))
+    return DEFAULT_ENGINES.map(({ id, label }) => ({ id, label }))
+  }, [data?.engines, items])
+  const instLabel = useCallback((id: string) => instEngines.find(e => e.id === id)?.label || ENGINE_SHORT_LABELS[id] || id, [instEngines])
+  const linkedEngines = items.filter(i => i.includeShared).map(i => instLabel(i.engine))
   const currentItem = activeTarget === 'shared' ? null : items.find(i => i.engine === activeTarget)
 
   const isDirty = activeTarget === 'shared'
@@ -1420,13 +1454,13 @@ export function GlobalInstructionsManager({ initialData, prefetched, onDataChang
           onClick={() => selectTarget('shared')}>
           {t('sharedAssets.inst.tabShared')}
         </button>
-        {ENGINE_KEYS.map(eng => {
-          const item = items.find(i => i.engine === eng)
-          return <button key={eng} type="button" role="tab" aria-selected={activeTarget === eng}
-            className="dchat-filter-pill dchat-inst-tab-pill" data-active={activeTarget === eng || undefined}
-            onClick={() => selectTarget(eng)}>
+        {instEngines.map(eng => {
+          const item = items.find(i => i.engine === eng.id)
+          return <button key={eng.id} type="button" role="tab" aria-selected={activeTarget === eng.id}
+            className="dchat-filter-pill dchat-inst-tab-pill" data-active={activeTarget === eng.id || undefined}
+            onClick={() => selectTarget(eng.id)}>
             <StateDot state={item?.shadowedByOverride ? 'warning' : statusTone(item?.status)} size={6} />
-            <span>{ENGINE_SHORT_LABELS[eng]}</span>
+            <span>{eng.label}</span>
           </button>
         })}
       </div>
@@ -1443,7 +1477,7 @@ export function GlobalInstructionsManager({ initialData, prefetched, onDataChang
         <div className="dchat-inst-header">
           <div className="dchat-detail-title-group">
             <strong className="dchat-detail-title">
-              {activeTarget === 'shared' ? t('sharedAssets.inst.sharedTitle') : ENGINE_SHORT_LABELS[activeTarget]}
+              {activeTarget === 'shared' ? t('sharedAssets.inst.sharedTitle') : instLabel(activeTarget)}
             </strong>
             {currentItem && <Tag tone={currentItem.status === 'linked' || currentItem.status === 'composed' ? 'info' : currentItem.status === 'custom' ? 'neutral' : 'warning'}>
               {t('sharedAssets.inst.' + (currentItem.status === 'composed' && !currentItem.specificContent ? 'linked' : currentItem.status))}
@@ -1537,14 +1571,14 @@ export function GlobalInstructionsManager({ initialData, prefetched, onDataChang
             <div className="dchat-field-head">
               <span className="dchat-profile-field-label">
                 {editorMode === 'effective'
-                  ? t('sharedAssets.inst.effectiveLabel', { engine: ENGINE_SHORT_LABELS[activeTarget] })
-                  : t('sharedAssets.inst.specificLabel', { engine: ENGINE_SHORT_LABELS[activeTarget] })}
+                  ? t('sharedAssets.inst.effectiveLabel', { engine: instLabel(activeTarget) })
+                  : t('sharedAssets.inst.specificLabel', { engine: instLabel(activeTarget) })}
               </span>
               <SegmentedControl
                 id={editorId}
                 value={editorMode}
                 onChange={setEditorMode}
-                label={t('sharedAssets.inst.specificLabel', { engine: ENGINE_SHORT_LABELS[activeTarget] })}
+                label={t('sharedAssets.inst.specificLabel', { engine: instLabel(activeTarget) })}
                 options={[
                   { value: 'preview', label: t('sharedAssets.modePreview') },
                   ...(engineIncludeShared ? [{ value: 'effective' as const, label: t('sharedAssets.inst.effectivePreview') }] : []),
@@ -1555,7 +1589,7 @@ export function GlobalInstructionsManager({ initialData, prefetched, onDataChang
             {editorMode === 'edit' ? (
               <AutoGrowTextarea minRows={8} className="dchat-code-textarea" value={engineSpecific}
                 onChange={e => { draftRevision.current.text++; setEngineSpecific(e.target.value) }} onKeyDown={onKeyDown}
-                placeholder={t('sharedAssets.inst.specificPlaceholder', { engine: ENGINE_SHORT_LABELS[activeTarget] })} />
+                placeholder={t('sharedAssets.inst.specificPlaceholder', { engine: instLabel(activeTarget) })} />
             ) : editorMode === 'effective' ? (
               <MarkdownPreviewBox text={effectivePreview} emptyLabel={t('sharedAssets.emptyContent')} t={t} />
             ) : (
@@ -1563,7 +1597,7 @@ export function GlobalInstructionsManager({ initialData, prefetched, onDataChang
                 t={t}
                 text={engineSpecific}
                 emptyLabel={engineIncludeShared
-                  ? t('sharedAssets.inst.specificEmptyShared', { engine: ENGINE_SHORT_LABELS[activeTarget] })
+                  ? t('sharedAssets.inst.specificEmptyShared', { engine: instLabel(activeTarget) })
                   : t('sharedAssets.emptyContent')}
               />
             )}

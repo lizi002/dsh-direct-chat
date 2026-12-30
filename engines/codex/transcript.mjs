@@ -9,6 +9,9 @@ import {
   codexCommandResult,
   codexExecution,
   codexFileActivity,
+  codexMcpError,
+  codexMcpOutput,
+  codexMcpOutputText,
   codexMcpTitle,
   codexPatchActivity,
   codexWebSearchLabel,
@@ -65,7 +68,11 @@ function nativeToolActivity(item) {
   if (isOneOf(item.type, "FileChange", "patch_apply_end", "patch_apply_begin")) {
     return { title: "File changes", ...codexFileActivity(item.changes) };
   }
-  if (item.type === "McpToolCall") return { title: codexMcpTitle(item), kind: "other" };
+  if (isOneOf(item.type, "McpToolCall", "mcpToolCall")) {
+    const error = codexMcpError(item);
+    const output = error ? void 0 : codexMcpOutput(item);
+    return { title: codexMcpTitle(item), kind: "other", ...error ? { error } : {}, ...output ? { output } : {} };
+  }
   if (item.type === "ImageView") return { title: "View image", kind: "read", locations: [{ path: item.path }] };
 }
 function isNativeWebSearch(item) {
@@ -171,6 +178,7 @@ async function parseCodexTranscript(lines, usage) {
   const wrappedCalls = /* @__PURE__ */ new Set();
   const pendingExec = /* @__PURE__ */ new Set();
   const commandCalls = /* @__PURE__ */ new Set();
+  const mcpCalls = /* @__PURE__ */ new Set();
   const messagesById = /* @__PURE__ */ new Map();
   let lastMessage;
   let lastThought;
@@ -352,10 +360,12 @@ ${text}`;
         const rawInput = item.arguments ?? item.input ?? item.action;
         const args = parseToolArgs(rawInput);
         const name = item.name || (item.type === "local_shell_call" ? "shell" : "tool");
+        const mcpTool = typeof name === "string" && (name.includes("/") || name.startsWith("mcp__"));
         const metadata = name === "apply_patch" ? codexPatchActivity(args?.patch ?? item.input) : codexShellTools.has(name) ? codexCommandActivity(args?.parsed_cmd ?? args?.parsedCmd, args?.workdir ?? args?.cwd) : { kind: "other" };
-        const title = item.type === "custom_tool_call" && !codexShellTools.has(name) ? name : codexToolTitle(name, args);
+        const title = mcpTool ? codexMcpTitle({ tool: name, arguments: args }) : item.type === "custom_tool_call" && !codexShellTools.has(name) ? name : codexToolTitle(name, args);
         const id = item.call_id ?? item.id;
         if (id && item.type === "custom_tool_call" && name === "exec") pendingExec.add(id);
+        if (id && mcpTool) mcpCalls.add(id);
         const shell = name !== "exec" && codexShellTools.has(name);
         const execution = shell ? codexExecution(name === "write_stdin" ? { interaction_input: args.chars } : args) : void 0;
         if (id && shell) commandCalls.add(id);
@@ -371,6 +381,10 @@ ${text}`;
             }
             tool.execution = completeExecution(execution, tool.execution);
           }
+        } else if (mcpCalls.delete(item.call_id)) {
+          const tool = toolsById.get(item.call_id);
+          const output = codexMcpOutputText(item.output);
+          if (tool && output) tool.output = output;
         }
       } else if (isOneOf(item.type, "message", "user_message") && item.channel !== "analysis") {
         const role = item.role || (item.type === "user_message" ? "user" : void 0);

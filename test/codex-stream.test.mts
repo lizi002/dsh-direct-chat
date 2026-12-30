@@ -122,3 +122,42 @@ test('the command tracker evicts the oldest item after 128 launches', () => {
   for (const itemId of ['0', '1']) stream.command('item/commandExecution/outputDelta', { itemId, delta: 'tail' }, 'one')
   assert.deepEqual(tools, [{ sessionUpdate: 'tool_call_update', toolCallId: '1', execution: { output: 'tail' } }])
 })
+
+test('Codex streams MCP results, cleaned errors, and file change diffs', () => {
+  const { stream, turn, tools } = fixture()
+  const detail = { id: 'mcp', type: 'mcpToolCall', server: 'gitee', tool: 'get_pull_detail',
+    arguments: { owner: 'acme', repo: 'app', number: 2 } }
+  stream.content('item/started', { item: detail }, turn)
+  stream.content('item/completed', { item: { ...detail, status: 'completed',
+    result: { content: [{ type: 'text', text: '{"state":"open"}' }] } } }, turn)
+  const review = { id: 'review', type: 'mcpToolCall', server: 'gitee', tool: 'manage_pull_review',
+    arguments: { owner: 'acme', repo: 'app', number: 2, action: 'approve' } }
+  stream.content('item/completed', { item: { ...review, status: 'completed',
+    result: { content: [{ type: 'text', text: 'Operation completed successfully' }] } } }, turn)
+  const merge = { id: 'merge', type: 'mcpToolCall', server: 'gitee', tool: 'merge_pull',
+    arguments: { owner: 'acme', repo: 'app', number: 2 } }
+  stream.content('item/completed', { item: { ...merge, status: 'failed',
+    error: { message: 'tool call error: tool call failed for `gitee/merge_pull`\n\nCaused by:\n    Mcp error: -32603: 405' } } }, turn)
+  const change = { id: 'change', type: 'fileChange',
+    changes: [{ path: 'src/a.ts', kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-old\n+new\n' }] }
+  stream.content('item/completed', { item: change }, turn)
+  const fields = (tool: typeof tools[number]) => {
+    const record = tool as Record<string, unknown>
+    return {
+      call: record.toolCallId, title: record.title, kind: record.kind, status: record.status,
+      error: record.error, output: record.output, diffs: record.diffs,
+    }
+  }
+  assert.deepEqual(tools.map(fields), [
+    { call: 'mcp', title: 'gitee/get_pull_detail: acme/app#2', kind: 'other', status: 'in_progress',
+      error: undefined, output: undefined, diffs: undefined },
+    { call: 'mcp', title: 'gitee/get_pull_detail: acme/app#2', kind: 'other', status: 'completed',
+      error: undefined, output: '{"state":"open"}', diffs: undefined },
+    { call: 'review', title: 'gitee/manage_pull_review: acme/app#2 · approve', kind: 'other', status: 'completed',
+      error: undefined, output: 'Operation completed successfully', diffs: undefined },
+    { call: 'merge', title: 'gitee/merge_pull: acme/app#2', kind: 'other', status: 'failed',
+      error: 'Mcp error: -32603: 405', output: undefined, diffs: undefined },
+    { call: 'change', title: 'File changes', kind: 'edit', status: 'completed',
+      error: undefined, output: undefined, diffs: [{ path: 'src/a.ts', oldText: 'old', newText: 'new' }] },
+  ])
+})

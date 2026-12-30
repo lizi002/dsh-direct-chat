@@ -2,5 +2,21 @@
   "meta": {
     "title": "直连 CLI 对话",
     "description": "在 DSH 中直连 Claude Code、Codex 与 Antigravity CLI (agy)，支持多账号隔离、状态监控与工作区工具。"
+  },
+  "isolatedMcp": {
+    "isolatedMcp.title": "隔离账号 MCP · {name}",
+    "isolatedMcp.counts": "本机已安装 {total} 个 MCP，此账号已启用其中 {enabled} 个",
+    "isolatedMcp.notice": "隔离账号使用独立的 MCP 配置副本，不会改动本机原文件。",
+    "isolatedMcp.enabled": "已启用",
+    "isolatedMcp.available": "未启用",
+    "isolatedMcp.outdated": "配置有差异",
+    "isolatedMcp.account-only": "仅此账号",
+    "isolatedMcp.sync": "同步更新",
+    "isolatedMcp.syncAll": "全部同步",
+    "isolatedMcp.compactSummary": "MCP：已启用 {enabled}/{total}",
+    "isolatedMcp.compactPending": "MCP：已启用 {enabled}/{total}（{pending} 项可同步）",
+    "isolatedMcp.reconnect": "更改将在重连或新开会话后生效。",
+    "isolatedMcp.error": "无法读取或更新 MCP 配置，请检查文件权限和配置内容后重试。",
+    "isolatedMcp.retry": "重试"
   }
 }

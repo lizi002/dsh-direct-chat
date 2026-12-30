@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { postChatSend } from './chat-api.mts'
-import { chatSendTarget, type ChatSendAction } from './chat-send.mts'
+import {
+  canPetSendDirectly,
+  chatSendErrorMessage,
+  chatSendRequestedLabel,
+  chatSendTarget,
+  chatSendTargetSummary,
+  readyChatSendBatch,
+  type ChatSendAction,
+} from './chat-send.mts'
 
 const idle = { id: 'idle', engine: 'codex', cwd: '/tmp/review', title: 'Review', busy: false }
 const busy = { ...idle, id: 'busy', busy: true }
@@ -23,10 +31,10 @@ test('a disappearing or newly busy selection does not fall through to another ta
 
 test('chat-send posts exact session-scoped actions without changing edited text', async t => {
   const actions = [
-    { sourceSessionId: 'source', requestId: 'request', action: 'send', targetSessionId: idle.id, text: ' Edited\ntext. ', remember: false },
-    { sourceSessionId: 'source', requestId: 'request', action: 'send', targetSessionId: idle.id, text: 'Edited text.', remember: true },
+    { sourceSessionId: 'source', requestId: 'request', action: 'send', targetSessionId: idle.id, text: ' Edited\ntext. ' },
     { sourceSessionId: 'source', requestId: 'request', action: 'cancel' },
     { sourceSessionId: 'source', action: 'revoke', grantId: 'grant' },
+    { sourceSessionId: 'source', action: 'return', peerId: 'peer' },
   ] satisfies ChatSendAction[]
   const fetchStub = t.mock.method(globalThis, 'fetch', async (..._args: Parameters<typeof fetch>) => Response.json({ ok: true }))
   for (const action of actions) await postChatSend(action)
@@ -49,4 +57,56 @@ test('chat-send requires ok:true and preserves HTTP errors for callers', async t
   await assert.rejects(postChatSend(action), /Invalid chat-send response/)
   response = Response.json({ code: 'target_busy' }, { status: 409 })
   await assert.rejects(postChatSend(action), { code: 'target_busy', status: 409 })
+})
+
+test('chat-send helpers resolve exact mention labels, format errors, and gate direct pet send', () => {
+  const engineLabel = (id: string) => ({ codex: 'Codex', claude: 'Claude Code' }[id] ?? id)
+  assert.equal(chatSendRequestedLabel({
+    pinned: true, title: 'Backend', engine: 'codex', targets: [idle],
+  }, engineLabel), 'Review · Codex')
+  assert.equal(chatSendRequestedLabel({
+    pinned: false, title: 'Rev', engine: 'codex', targets: [idle, busy],
+  }, engineLabel), 'Rev / Codex')
+  assert.equal(chatSendRequestedLabel({
+    pinned: false, title: '', engine: '', targets: [idle],
+  }, engineLabel), 'Review · Codex')
+
+  const t = (key: string) => ({
+    'manualHandoff.targetBusy': 'BUSY',
+    'manualHandoff.targetConflict': 'CONFLICT',
+    'request.failed': 'FAILED',
+    'custom_code': 'CUSTOM',
+  }[key] ?? key)
+  assert.equal(chatSendErrorMessage(Object.assign(new Error('x'), { code: 'handoff_target_busy' }), t), 'BUSY')
+  assert.equal(chatSendErrorMessage(Object.assign(new Error('x'), { code: 'handoff_target_conflict' }), t), 'CONFLICT')
+  assert.equal(chatSendErrorMessage(Object.assign(new Error('x'), { code: 'custom_code' }), t), 'CUSTOM')
+  assert.equal(chatSendErrorMessage(Object.assign(new Error('x'), { code: 'unknown_code' }), t), 'FAILED')
+  assert.equal(chatSendErrorMessage(new Error('boom'), t), 'FAILED')
+
+  assert.equal(canPetSendDirectly({ pinned: true, targets: [idle], textTruncated: false }), true)
+  assert.equal(canPetSendDirectly({ pinned: false, targets: [idle] }), false)
+  assert.equal(canPetSendDirectly({ pinned: true, targets: [idle, busy] }), false)
+  assert.equal(canPetSendDirectly({ pinned: true, targets: [busy] }), false)
+  assert.equal(canPetSendDirectly({ pinned: true, targets: [idle], textTruncated: true }), false)
+
+  assert.equal(chatSendTargetSummary(idle, engineLabel), 'Review · Codex · review')
+  assert.equal(chatSendTargetSummary({ id: 'b', title: '', engine: 'claude', cwd: 'C:\\Work\\Shop\\' }, engineLabel), 'b · Claude Code · Shop')
+})
+
+test('readyChatSendBatch keeps only idle resolved requests with edited drafts and non-empty text', () => {
+  const requests = [
+    { id: 'r1', text: 'One', title: 'A', engine: 'codex', targets: [idle] },
+    { id: 'r2', text: 'Two', title: 'B', engine: 'codex', targets: [idle, busy] },
+    { id: 'r3', text: 'Three', title: 'C', engine: 'codex', targets: [busy] },
+    { id: 'r4', text: 'Four', title: 'D', engine: 'codex', targets: [idle] },
+  ]
+  const drafts = new Map([
+    ['r1', { text: 'Edited one' }],
+    ['r2', { selectedId: 'idle', text: '  ' }],
+  ])
+  const batch = readyChatSendBatch(requests, drafts)
+  assert.deepEqual(batch.map(item => [item.request.id, item.target.id, item.text]), [
+    ['r1', 'idle', 'Edited one'],
+    ['r4', 'idle', 'Four'],
+  ])
 })

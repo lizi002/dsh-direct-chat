@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type RequestListener } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -557,4 +557,69 @@ test('GET /engines exposes accurate features for built-in engines and external A
   await json(200, '/engines/plain-acp/profiles', { action: 'setDshAccess', enabled: true })
   const enginesAfter = (await json(200, '/engines')).engines as EngineFeaturePayload[]
   assert.equal(enginesAfter.find(e => e.id === 'plain-acp')?.features?.dshGranted, true)
+})
+
+test('registry validates assets and surfaces external ACP assets in scan, instructions, and session MCP summary', async t => {
+  const reg = createEngineRegistry({ engines: [] })
+  const dummyStart = () => { throw new Error('must not start') }
+  for (const bad of [
+    { skills: { mode: 'dir', dir: 'relative/skills' } },
+    { skills: { mode: 'dir', dir: '~/../escape' } },
+    { skills: { mode: 'unknown', dir: '~/skills' } },
+    { instructions: { file: '~/AGENTS.md', overrideFile: '../evil.md' } },
+    { mcpConfig: { file: '~/mcp.yaml', format: 'yaml' } },
+  ]) {
+    assert.throws(() => reg.register({ id: 'bad-assets', label: 'Bad Assets', assets: bad as never, start: dummyStart }), /assets/)
+  }
+
+  const { root, service, json } = await mountDirectChat(t, { engines: [] })
+  const home = join(root, 'home')
+  const extDir = join(home, '.ext-acp')
+  await mkdir(extDir, { recursive: true, mode: 0o700 })
+  await writeFile(join(extDir, 'mcp.json'), JSON.stringify({
+    mcpServers: { extSrv: { command: 'ext-bin', env: { API_KEY: 'never-leak' } } },
+  }), { mode: 0o600 })
+  const stop = service.registerEngine({
+    id: 'ext-assets',
+    label: 'Ext Assets',
+    assets: {
+      skills: { mode: 'dir', dir: '~/.ext-acp/skills' },
+      instructions: { file: '~/.ext-acp/AGENTS.md' },
+      mcpConfig: { file: '~/.ext-acp/mcp.json', format: 'json' },
+    },
+    async start({ resumeId }: { resumeId?: string }) {
+      return {
+        id: resumeId ?? 'ext-assets-1',
+        options: [],
+        async prompt() { return { stopReason: 'end_turn' } },
+        async configure() { return [] },
+        async cancel() {},
+        async close() {},
+      }
+    },
+  })
+  t.after(stop)
+
+  const scan = await json(200, '/shared-assets/scan') as {
+    engines: { id: string; label: string; hasSkills: boolean; canScopeSkills: boolean; hasInstructions: boolean }[]
+    nativeMcp: Record<string, { name: string; hasAuthHints: boolean }[]>
+  }
+  assert.ok(scan.engines.some(e => e.id === 'ext-assets' && e.label === 'Ext Assets' && e.hasSkills && e.canScopeSkills && e.hasInstructions))
+  assert.deepEqual(scan.nativeMcp['ext-assets'], [{ name: 'extSrv', hasAuthHints: true }])
+  assert.doesNotMatch(JSON.stringify(scan), /never-leak/)
+
+  const inst = await json(200, '/shared-assets/instructions') as {
+    engines: { id: string; label: string }[]
+    items: { engine: string; label: string }[]
+  }
+  assert.ok(inst.engines.some(e => e.id === 'ext-assets' && e.label === 'Ext Assets'))
+  assert.ok(inst.items.some(i => i.engine === 'ext-assets' && i.label === 'Ext Assets'))
+
+  const created = await json(201, '/sessions', { engine: 'ext-assets', cwd: home }) as { id: string }
+  const mcp = await json(200, `/sessions/${created.id}/mcp`) as {
+    summary: { hostConfigPath?: string; hostServers?: { name: string; transport: string }[] }
+  }
+  assert.equal(mcp.summary.hostConfigPath, '~/.ext-acp/mcp.json')
+  assert.deepEqual(mcp.summary.hostServers, [{ name: 'extSrv', transport: 'stdio' }])
+  assert.doesNotMatch(JSON.stringify(mcp), /never-leak/)
 })

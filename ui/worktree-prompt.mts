@@ -6,15 +6,17 @@ import type { EngineOption } from '../engines/types.mjs'
 type Navigation = Pick<ReturnType<typeof createNavigation>, 'getSnapshot' | 'rememberCwd' | 'open'>
 type Option = Pick<EngineOption, 'id'> & Partial<Pick<EngineOption, 'currentValue'>>
 type Session = { id: string; options?: readonly Option[] }
+type PromptPayload = { text: string }
 type Prompt = {
   engine: string; profileId?: string; dshModel?: string; configId?: string
-  options: readonly Option[]; payload: { text: string }; navigation: Navigation; target: ReturnType<Navigation['getSnapshot']>
+  options: readonly Option[]; payload: PromptPayload | ((sessionId: string) => Promise<PromptPayload>)
+  navigation: Navigation; target: ReturnType<Navigation['getSnapshot']>
 }
 type WorktreeApi = {
   createWorktree(cwd: string, from?: string | null): Promise<{ path: string }>
   createSession(engine: string, path: string, profileId?: string, dshModel?: string, configId?: string): Promise<Session>
   configure(id: string, data: OptionChange): Promise<Session>
-  prompt(id: string, data: Prompt['payload']): Promise<unknown>
+  prompt(id: string, data: PromptPayload): Promise<unknown>
 }
 type OptionChange = { id: string; value: string }
 
@@ -41,7 +43,8 @@ export function createWorktreePrompt(cwd: string, from?: string | null, api: Wor
       if (current?.currentValue === currentValue) continue
       destination.session = await api.configure(destination.session.id, { id, value: currentValue })
     }
-    await api.prompt(destination.session.id, payload)
+    const resolvedPayload = typeof payload === 'function' ? await payload(destination.session.id) : payload
+    await api.prompt(destination.session.id, resolvedPayload)
     if (navigation.getSnapshot() === target) navigation.rememberCwd(path)
     navigation.open(destination.session.id, target)
   }

@@ -12,7 +12,7 @@ function unconfirmedSteer() {
   );
 }
 function createSessionTurns({
-  attachments: { stageAttachments, stageQueueItem, discardQueueFiles, queuedAttachments },
+  attachments: { resolveAttachments, stageAttachments, stageQueueItem, discardQueueFiles, queuedAttachments },
   open,
   release,
   releaseUnconfirmed,
@@ -255,7 +255,6 @@ function createSessionTurns({
     };
     const settle = (...result) => {
       if (s.turn !== turn) return;
-      turn.cancelChatSend?.();
       turn.settling = finish(...result).catch((error) => queueFailure(s, error));
     };
     resultPromise.then((result) => settle("done", result || {}), (err) => settle("error", { message: requestError(err).message }));
@@ -318,7 +317,9 @@ function createSessionTurns({
       if (s.starting !== starting) throw reject(409, "Session is busy");
       const a = await open(s);
       if (item) files = queuedAttachments(s, item, a.capabilities);
-      else if (s.adapterLaunch?.dshProfile && files.some((file) => file.type === "image")) files = attachmentsFor(files, a.capabilities);
+      else if (s.adapterLaunch?.dshProfile && files.some((file) => file.type === "image")) {
+        files = resolveAttachments ? resolveAttachments(s.record.id, files, a.capabilities) : attachmentsFor(files, a.capabilities);
+      }
       await resolvePrompt(s.record.engine, { text, attachmentCount: files.length, adapter: a });
       if (s.starting !== starting) throw reject(409, "Session is busy");
       const pending = !item && !confirmManualHandoff && !starting.cancelled && prepareHistory(s.record);
@@ -480,7 +481,6 @@ function createSessionTurns({
     } else if (s.turn?.settling) {
       s.steering?.stopWaiting();
     } else if (s.turn) {
-      s.turn.cancelChatSend?.();
       s.steering?.stopWaiting();
       s.cancelling = Promise.resolve().then(() => s.adapter?.cancel());
       try {

@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type Pointe
 import { Button, FishLogo, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCloseOutlineRegular, Modal, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatViewSlotProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { createEngineCatalog } from './engine-catalog.mts'
+import { engineLabel } from './engine-catalog.mts'
 import type { createDirectStatusStore } from './direct-status-store.mts'
 import type { createNavigation } from './navigation.mts'
 import type { QuestionTranslate } from './NativeQuestion.tsx'
-import { sessionAction } from './chat-api.mts'
+import { postChatSend, sessionAction } from './chat-api.mts'
+import { canPetSendDirectly, chatSendErrorMessage, chatSendTargetSummary } from './chat-send.mts'
 import { schemaContentToNativeQuestionAnswer } from './elicitation.mts'
 import { createNativeFailures, petMood, petTerminalKey } from './pet-failures.mts'
 import { buildPetTaskEntries } from './pet-task-entries.mts'
@@ -154,7 +156,7 @@ function EnabledSessionPet(props: Props) {
   const { soundEnabled, petSize, seenRevision } = useSyncExternalStore(petAlertStore.subscribe, petAlertStore.getSnapshot)
   const [open, setOpen] = useState(false)
   const [approvingKey, setApprovingKey] = useState<string | null>(null)
-  const [failedApprovalKey, setFailedApprovalKey] = useState<string | null>(null)
+  const [failedApproval, setFailedApproval] = useState<{ key: string; message?: string } | null>(null)
   const [dismissedBubbleKeys, setDismissedBubbleKeys] = useState(() => new Set<string>())
   const [expandedBubbleKey, setExpandedBubbleKey] = useState<string | null>()
   const [pos, setPos] = useState(() => readSavedPos())
@@ -194,8 +196,8 @@ function EnabledSessionPet(props: Props) {
 
   const tasks = useMemo(() => sessionPetTasks({
     direct: directSnap.list ?? [], native: nativeSnap, live: nativeLiveSessions, status: nativeStatus,
-    archived: archivedNativeIds, engines, failures,
-  }), [directSnap.list, nativeSnap, nativeLiveSessions, nativeStatus, archivedNativeIds, engines, failures])
+    archived: archivedNativeIds, engines, failures, nativeChatRequests: directSnap.nativeChatRequests,
+  }), [directSnap.list, nativeSnap, nativeLiveSessions, nativeStatus, archivedNativeIds, engines, failures, directSnap.nativeChatRequests])
   const counts = useMemo(() => sessionPetCounts(tasks, petAlertStore.seen), [tasks, seenRevision])
 
   useEffect(() => {
@@ -299,14 +301,14 @@ function EnabledSessionPet(props: Props) {
     right: 'auto',
     bottom: 'auto',
   } : undefined
-  const runAction = async (key: string, run: () => unknown) => {
+  const runAction = async (key: string, run: () => unknown, formatError?: (error: unknown) => string) => {
     if (approvingKey) return
     setApprovingKey(key)
-    setFailedApprovalKey(null)
+    setFailedApproval(null)
     try {
       await run()
-    } catch {
-      setFailedApprovalKey(key)
+    } catch (error) {
+      setFailedApproval({ key, message: formatError?.(error) })
     } finally {
       setApprovingKey(null)
     }
@@ -353,12 +355,45 @@ function EnabledSessionPet(props: Props) {
     }
     if (entry.kind === 'elicitation') {
       return <PetElicitationCard key={entry.key} elicit={entry.elicit}
-        submitting={Boolean(approvingKey)} failed={failedApprovalKey === entry.key}
+        submitting={Boolean(approvingKey)} failed={failedApproval?.key === entry.key}
         showOpen={showOpen}
         onAnswer={content => answerElicitationEntry(entry, 'accept', content)}
         onDecline={() => answerElicitationEntry(entry, 'decline')}
         onOpen={() => openEntrySession(entry.item, closeAfterOpen)}
         t={t} />
+    }
+    if (entry.kind === 'chat-send') {
+      const req = entry.request
+      const singleTarget = req.targets.length === 1 ? req.targets[0] : undefined
+      const directSend = canPetSendDirectly(req)
+      const label = singleTarget
+        ? `→ ${chatSendTargetSummary(singleTarget, id => engineLabel(engines, id))}${singleTarget.busy ? ` (${t('chatSend.busy')})` : ''}`
+        : t('pet.chatSendChooseTarget', { count: req.targets.length })
+      const cancel = () => void runAction(entry.key,
+        () => postChatSend({ sourceSessionId: req.sourceSessionId, requestId: req.id, action: 'cancel' }),
+        err => chatSendErrorMessage(err, t))
+      return <div key={entry.key} className="dchat-pet-approval-card">
+        <div className="dchat-pet-approval-title">{label}</div>
+        <div className="dchat-pet-approval-detail dchat-pet-chat-send-text">{req.text}</div>
+        {failedApproval?.key === entry.key && <div role="alert" className="dchat-pet-approval-error">
+          {failedApproval.message || t('pet.approvalFailed')}
+        </div>}
+        <div className="dchat-pet-approval-actions">
+          <Button size="sm" variant="outline" disabled={Boolean(approvingKey)} onClick={cancel}>{t('cancel')}</Button>
+          {directSend && singleTarget ? <>
+            {showOpen && <Button size="sm" variant="outline" disabled={Boolean(approvingKey)}
+              onClick={() => openEntrySession(entry.item, closeAfterOpen)}>{t('pet.chatSendEdit')}</Button>}
+            <Button size="sm" variant="primary" disabled={Boolean(approvingKey)}
+              onClick={() => void runAction(entry.key,
+                () => postChatSend({
+                  sourceSessionId: req.sourceSessionId, requestId: req.id, action: 'send',
+                  targetSessionId: singleTarget.id, text: req.text,
+                }),
+                err => chatSendErrorMessage(err, t))}>{t('manualHandoff.confirm')}</Button>
+          </> : <Button size="sm" variant="primary" disabled={Boolean(approvingKey)}
+            onClick={() => openEntrySession(entry.item, closeAfterOpen)}>{t('pet.chatSendOpen')}</Button>}
+        </div>
+      </div>
     }
     return <div key={entry.key} className="dchat-pet-approval-card">
       <div className="dchat-pet-approval-title">{entry.perm.title || t('permission.tool')}</div>
@@ -370,7 +405,7 @@ function EnabledSessionPet(props: Props) {
           {t('pet.questionGo')}
         </Button>
       </div>) : <>
-        {failedApprovalKey === entry.key && <div role="alert">{t('pet.approvalFailed')}</div>}
+        {failedApproval?.key === entry.key && <div role="alert">{failedApproval.message || t('pet.approvalFailed')}</div>}
         <div className="dchat-pet-approval-actions">
           {entry.perm.options.map(option => <Button key={option.optionId} size="sm"
             variant={option.kind?.startsWith('allow') ? 'primary' : 'outline'}

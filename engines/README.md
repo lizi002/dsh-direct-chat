@@ -192,3 +192,20 @@ const terminalResumeArgs: TerminalResumeArgs = ({ remoteId, profileId, historyPr
 ```
 
 终端沿用用户自己的凭据。不能在该工作区复现原连接或历史时返回 `undefined`。上下文只提供 ID、`modelProvider` 和 `hasLaunchOverrides(profileId)` 判断函数，不提供凭据。核心负责过滤占用、归档和依赖插件配置的会话，并将参数格式化为可复制文本；不支持安全表示的参数不会显示命令。未实现此接口不影响聊天或打开终端。
+
+## 声明用户级共享资产（`assets`，可选）
+
+无论是 ACP（`createAcpEngine`）还是自定义引擎，都可以声明 `assets` 将自己的用户级 Skills、全局提示词和本机 MCP 清单接入 Direct Chat 设置页与 MCP 弹窗，无需修改核心代码：
+
+```ts
+assets: {
+  // 原生扫描 ~/.agents/skills（可附带 legacyDir 清理重复），或指定自家目录（由 Direct Chat 自动逐项软链同步）
+  skills: { mode: 'dir', dir: '~/.config/my-agent/skills' },
+  // 与 ~/.agents/AGENTS.md 同步的全局提示词文件（可选 overrideFile 表示同目录下更高优先级覆写文件）
+  instructions: { file: '~/.config/my-agent/AGENTS.md' },
+  // 只读 MCP 清单来源（仅展示名称与传输类型，不向前端泄露凭据）
+  mcpConfig: { file: '~/.config/my-agent/mcp.json', format: 'json' },
+}
+```
+
+路径支持绝对路径、`~/` 前缀路径或 `(home: string) => string` 解析函数（静态路径不允许包含 `..`）。原生直接读取 `~/.agents/skills` 的引擎可写 `{ mode: 'native-agents' }`，不会重复复制文件。

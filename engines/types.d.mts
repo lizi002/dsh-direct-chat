@@ -48,6 +48,14 @@ interface ToolCall {
   status?: 'pending' | 'in_progress' | 'completed' | 'failed'
   rawInput?: unknown
   rawOutput?: unknown
+  locations?: readonly { path?: string; uri?: string; line?: number }[]
+  execution?: unknown
+  diffs?: { path: string; oldText: string | null; newText: string }[]
+  read?: unknown
+  search?: unknown
+  error?: string
+  output?: string
+  planText?: string
 }
 
 export type EngineUpdate =
@@ -101,6 +109,7 @@ export interface DshConnection {
 
 interface LaunchContext {
   readonly cwd: string
+  readonly additionalDirs?: readonly string[]
   readonly signal: AbortSignal
   /** Optional account-specific launch overrides. Do not log or persist values. */
   readonly env?: Readonly<Record<string, string>>
@@ -129,7 +138,7 @@ export interface EngineSession {
   readonly capabilities?: { image?: boolean; audio?: boolean; imageMimeTypes?: readonly string[]; fork?: boolean }
   prompt(text: string, attachments: readonly EngineMedia[]): Result<void | { stopReason: string }>
   /** Independent, temporary answer. Never enqueue or interrupt the parent turn. */
-  sideQuestion?(question: string, signal: AbortSignal): Promise<string>
+  sideQuestion?(question: string, signal: AbortSignal, onDelta?: (delta: string) => void): Promise<string>
   configure(id: string, value: string): Result<readonly EngineOption[]>
   cancel(): Result<void>
   close(): Result<void>
@@ -225,6 +234,26 @@ export interface EngineSessionConfigAdapter {
   }>
 }
 
+export type AssetPathSpec = string | ((home: string) => string)
+
+export interface EngineAssets {
+  /** User-level skills directory discovery: native `~/.agents/skills` (with optional `legacyDir`) or an engine-specific `dir`. */
+  readonly skills?:
+    | { readonly mode: 'native-agents'; readonly legacyDir?: AssetPathSpec }
+    | { readonly mode: 'dir'; readonly dir: AssetPathSpec }
+  /** User-level global instructions file synced with `~/.agents/AGENTS.md`. */
+  readonly instructions?: {
+    readonly file: AssetPathSpec
+    /** Optional higher-precedence override filename in the same directory (e.g. Codex `AGENTS.override.md`). */
+    readonly overrideFile?: string
+  }
+  /** Optional native MCP config file for read-only inventory display in the session MCP dialog. */
+  readonly mcpConfig?: {
+    readonly file: AssetPathSpec
+    readonly format: 'json' | 'toml'
+  }
+}
+
 /** Public CLI extension points. DSH native chat is not a CLI engine. */
 interface Definition<Entry extends EngineHistoryEntry, Names extends keyof EngineEvents, Session extends EngineSession> {
   readonly id: string
@@ -249,6 +278,8 @@ interface Definition<Entry extends EngineHistoryEntry, Names extends keyof Engin
   readonly isolation?: EngineIsolation
   /** Optional named session-configuration (user skills / MCP subset) adapter. */
   readonly sessionConfigAdapter?: EngineSessionConfigAdapter
+  /** Optional user-level skills, instructions, and read-only MCP config locations. */
+  readonly assets?: EngineAssets
   /** Optional one-shot source-model summarizer for handoff and message drafting. */
   summarize?: EngineSummarizer
   readonly transcriptVersion?: number

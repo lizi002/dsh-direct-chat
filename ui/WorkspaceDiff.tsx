@@ -8,6 +8,7 @@ import {
 import type { ComponentProps, CSSProperties, FormEvent, ReactNode } from 'react'
 import type { PaneId, TabId, TabRecord } from '@deepseek-ai/dsh-client-ui-dockkit'
 import type { ContextMenus, UseContextMenu } from '@deepseek-ai/dsh-client-ui-context-menu/client'
+import type { PropsRenderFactories } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SidebarRightGuideBox } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/tab-registry.ts'
 import type { SidebarRightTabActions } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/contract/slots.ts'
 import type { createWorkspaceSidebar } from './workspace-sidebar.ts'
@@ -52,6 +53,7 @@ export type WorkspacePaneProps = Controls & {
   forgeT: ForgeChangesTranslate
   contextMenus: ContextMenus
   useContextMenu: UseContextMenu
+  renderFactorySlot?: PropsRenderFactories['renderFactorySlot']
 }
 type TabOptions = Pick<OpenContentIntent, 'paneId' | 'replaceTab' | 'destination'> & Pick<TabDetails, 'requested'>
 type ContentOptions = TabOptions & { termId?: string; title?: string }
@@ -104,7 +106,7 @@ function workspaceTabTitle(kind: string, t: Translate, requested?: TabDetails['r
 
 export function WorkspaceDiffPane({
   controller, workspaceSidebar, layout, panelSource, panelId, width, viewportWidth = 0, canShow, terminalHost, forgeT, t,
-  contextMenus, useContextMenu,
+  contextMenus, useContextMenu, renderFactorySlot,
 }: WorkspacePaneProps) {
   const { open, view, file, target, layoutSeat } = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const { activePanelId } = useSyncExternalStore(panelSource.subscribe, panelSource.getSnapshot)
@@ -434,7 +436,7 @@ export function WorkspaceDiffPane({
             }
           }} />
       case 'file':
-        return preview && 'path' in preview && <WorkspaceFiles target={target} selected={preview}
+        return preview && 'path' in preview && <WorkspaceFiles target={target} selected={preview} renderFactorySlot={renderFactorySlot}
           onDirectory={resolvedPath => {
             const location = workspaceFileLocation(target.cwd, resolvedPath, { expandSelf: true })
             if (!location) return false

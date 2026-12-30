@@ -1,6 +1,7 @@
 import type { SessionPendingInteractionBase } from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionStatus } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { DirectStatus } from './direct-status-store.mts'
+import type { ChatSendStatusItem } from './chat-send.mts'
 import { engineLabel } from './engine-catalog.mts'
 import { petTerminalKey, type createNativeFailures } from './pet-failures.mts'
 import type { buildPetTaskEntries } from './pet-task-entries.mts'
@@ -23,6 +24,7 @@ type TaskData = {
   archived?: readonly string[]
   engines: Parameters<typeof engineLabel>[0]
   failures: ReturnType<ReturnType<typeof createNativeFailures>['getSnapshot']>
+  nativeChatRequests?: Readonly<Record<string, readonly ChatSendStatusItem[]>>
 }
 export type PetTask = {
   key: string; title: string; source: string; state: DirectStatus['state']; updatedAt: number; error?: string; revision?: number
@@ -54,7 +56,7 @@ function isAnswerable(value: Interaction): value is Exclude<NativePending, { kin
 
 const rank = { attention: 0, error: 1, running: 2, done: 3 }
 
-export function sessionPetTasks({ direct, native, live, status, archived, engines, failures }: TaskData) {
+export function sessionPetTasks({ direct, native, live, status, archived, engines, failures, nativeChatRequests }: TaskData) {
   const items: PetTask[] = []
   for (const item of direct) {
     const source = engineLabel(engines, item.engine)
@@ -63,16 +65,20 @@ export function sessionPetTasks({ direct, native, live, status, archived, engine
       title: item.title || source, source, state: item.state, error: item.error, updatedAt: item.updatedAt || 0,
       permissions: Array.isArray(item.permissions) ? item.permissions : [],
       elicitations: Array.isArray(item.elicitations) ? item.elicitations : [],
+      chatSends: Array.isArray(item.chatSends) ? item.chatSends : [],
     })
   }
   const byId = live?.byId && Object.keys(live.byId).length > 0 ? live.byId : (native?.byId ?? {})
   const archivedIds = new Set(archived)
+  const seenNativeIds = new Set<string>()
   for (const row of Object.values(byId)) {
     if (!row || row.archived || (row.blank && !failures.has(row.id)) || archivedIds.has(row.id)) continue
+    seenNativeIds.add(row.id)
     const current = status?.get(row.id)
     const pending = current?.pendingInteraction ?? null
     const failure = failures.get(row.id)
-    const state = (pending ?? row.pendingInteraction) ? 'attention'
+    const chatSends = nativeChatRequests?.[`native:${row.id}`] ?? []
+    const state = (pending ?? row.pendingInteraction) || chatSends.length > 0 ? 'attention'
       : failure ? 'error'
       : (current?.running ?? row.running) ? 'running'
       : current?.completionUnread && current.completionFailed ? 'error'
@@ -81,7 +87,16 @@ export function sessionPetTasks({ direct, native, live, status, archived, engine
     items.push({
       key: `native:${row.id}`, id: row.id, kind: 'native', title: row.displayTitle || row.title || 'DSH',
       source: 'DSH', state, updatedAt: row.updatedAt || 0, nativePending: petInteraction(pending),
-      error: failure?.message, revision: failure?.revision,
+      chatSends, error: failure?.message, revision: failure?.revision,
+    })
+  }
+  for (const [key, list] of Object.entries(nativeChatRequests ?? {})) {
+    if (!key.startsWith('native:') || !Array.isArray(list) || !list.length) continue
+    const nativeId = key.slice('native:'.length)
+    if (seenNativeIds.has(nativeId) || archivedIds.has(nativeId)) continue
+    items.push({
+      key, id: nativeId, kind: 'native', title: list[0].sourceTitle || 'DSH',
+      source: 'DSH', state: 'attention', updatedAt: 0, nativePending: null, chatSends: list,
     })
   }
   return items.sort((a, b) => (rank[a.state] - rank[b.state]) || (b.updatedAt - a.updatedAt))

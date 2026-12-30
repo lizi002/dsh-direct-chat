@@ -1,7 +1,8 @@
 import { chatSendTool, chatReadTool, readDenied } from './chat-tool.mjs'
 import type { createChatSend } from './chat-send.mjs'
 import { validDshMessage, validHostSessionId } from './dsh-message-source.mjs'
-import { requestError } from './http.mjs'
+import { mentionedSessions, selectedSession } from '../shared/session-mention.mjs'
+import { isObject, requestError } from './http.mjs'
 
 type Session = {
   id:string; header:{id:string; cwd?:string; origin?:string; delegationDepth?:number}; seq:number
@@ -24,10 +25,11 @@ export type DshChatHost = {
 
 // Host authority is separate from MCP: the model supplies neither the source
 // session nor the user event. Only the owner RPC on the current turn qualifies.
-export function registerDshChatTool(ctx:DshChatHost,signal:AbortSignal,call:ReturnType<typeof createChatSend>['callNative']) {
+export function registerDshChatTool(ctx:DshChatHost,signal:AbortSignal,call:ReturnType<typeof createChatSend>['callNative'],
+    isLinked?:(sourceId:string,targetId:string)=>boolean) {
   const {tools,agents,sessions,workspaceRegistry} = ctx
   if (!tools?.register || !agents?.currentInitiator || !agents.turnBoundaryOf || !agents.get || !sessions?.get || !workspaceRegistry) return
-  const used = new WeakMap<Session,number>()
+  const used = new WeakMap<Session,{start:number;keys:Set<string>}>()
   function active(agent:Agent) {
     const {session,id} = agent
     return !signal.aborted && validHostSessionId(id) && session.id === id && session.header.id === id &&
@@ -57,32 +59,63 @@ export function registerDshChatTool(ctx:DshChatHost,signal:AbortSignal,call:Retu
     async execute(args,{agent,signal:execution}) {
       const sending=tool.name===chatSendTool.name
       const denied=sending ? 'Not available for this turn. Nothing sent.' : readDenied
+      const quotaMsg='Send limit reached for this turn (duplicate target or max 3 destinations per turn). Nothing sent.'
       if (!agent || execution.aborted || !active(agent) || agents.currentInitiator() !== agent) return denied
       const {id,session} = agent
       const start = agents.turnBoundaryOf(session).openTurnStartSeq
       const cwd = session.header.cwd
-      if (!cwd || start === null || !Number.isSafeInteger(start) || start < 0 || (sending && used.get(session) === start) ||
+      if (!cwd || start === null || !Number.isSafeInteger(start) || start < 0 ||
           session.eventAt(start)?.type !== 'turn/start') return denied
       const locator = ownerMessage(session,start)
       if (!locator) return denied
-      if (sending) used.set(session,start)
+      const userText=session.eventAt(locator.seq)?.data.content?.filter(block=>block.type==='text').map(block=>block.text).join('') ?? ''
+      if (sending) {
+        const prev = used.get(session)
+        const entry = prev && prev.start === start ? prev : {start, keys:new Set<string>()}
+        const ids = mentionedSessions(userText)
+        const rawSessionId = isObject(args) && typeof args.sessionId === 'string' ? args.sessionId.trim() : ''
+        const explicitId = ids !== null && ids.length === 0 && Boolean(rawSessionId)
+        if ((ids && ids.length > 1) || explicitId) {
+          const recipient = ids && ids.length > 1
+            ? (rawSessionId ? selectedSession(ids, rawSessionId) : undefined)
+            : rawSessionId
+          if (!recipient) return denied
+          if (entry.keys.has(recipient) || entry.keys.size >= 3 || entry.keys.has('*')) return quotaMsg
+          entry.keys.add(recipient)
+        } else {
+          if (entry.keys.size > 0) return quotaMsg
+          entry.keys.add('*')
+        }
+        used.set(session,entry)
+      }
       let title='DSH'
       for (let i=session.seq-1;sending && i>=0;i--) {
         const event=session.eventAt(i)
         if (event?.type === 'session/title') {title=event.data.title || title;break}
       }
-      const check = () => {
+      const checkLive = () => {
         if (execution.aborted || !active(agent) || agents.currentInitiator() !== agent || session.header.cwd !== cwd ||
             agents.turnBoundaryOf(session).openTurnStartSeq !== start) throw Error(denied)
         const current=ownerMessage(session,start)
         if (current?.seq !== locator.seq || current.messageId !== locator.messageId) throw Error(denied)
       }
+      const checkOwner = () => {
+        if (signal.aborted || !validHostSessionId(id) || session.id !== id || session.header.id !== id ||
+            sessions?.get(id) !== session || session.header.origin || session.header.delegationDepth ||
+            session.header.cwd !== cwd || workspaceRegistry?.archivedSessionIds?.includes(id) !== false) throw Error(denied)
+        const event = session.eventAt(locator.seq)
+        if (event?.type !== 'user/message' || event.data.id !== locator.messageId ||
+            event.data.source?.kind !== 'user' || event.data.source.principal !== undefined ||
+            event.data.source.directChatHandoff !== undefined || !event.data.source.rpcId) throw Error(denied)
+      }
       try {
-        const userText=session.eventAt(locator.seq)?.data.content?.filter(block=>block.type==='text').map(block=>block.text).join('') ?? ''
-        return await call({kind:'native',info:{id,cwd,title,engine:'native'},locator},tool.name,args,AbortSignal.any([signal,execution]),check,userText)
+        return await call({kind:'native',info:{id,cwd,title,engine:'native'},locator},tool.name,args,
+          AbortSignal.any([signal,execution]),checkLive,userText,checkOwner,signal)
       } catch (error) {
         if (!sending) return readDenied
-        return requestError(error).code === 'handoff_target_busy' ? 'Destination busy. Nothing queued or sent.'
+        const code = requestError(error).code
+        return code === 'handoff_target_busy' ? 'Destination busy. Nothing queued or sent.'
+          : code === 'chat_send_quota_exceeded' ? quotaMsg
           : 'Delivery not confirmed. Do not retry. Ask the user to check Direct Chat.'
       }
     },

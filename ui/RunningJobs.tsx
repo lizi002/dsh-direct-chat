@@ -63,7 +63,7 @@ function OwnedJobsAction({ summary, t }: { summary: RuntimeSummary; t: Translate
   </>
 }
 
-function JobRow({ tool, t, stop, stopping, stopDisabled }: {
+export function JobRow({ tool, t, stop, stopping, stopDisabled }: {
   tool: RuntimeSummary['tools'][number]; t: Translate
   stop?: () => void; stopping: boolean; stopDisabled: boolean
 }) {

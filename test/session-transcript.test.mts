@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { writeFile } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { DatabaseSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
-import { fixture, last, type Result } from './session-account-fixture.mts'
+import { fixture, last, type Result, type Snapshot } from './session-account-fixture.mts'
 import { createTranscriptView } from '../server/session-transcript.mjs'
 import { createSessionResidency } from '../server/session-residency.mjs'
 import { createLiveSession } from '../server/live-session.mjs'
 import type { SessionMessage } from '../server/session-storage.mjs'
 import { transcriptVersion } from '../server/transcript-activity.mjs'
+import { terminalBufferBytes } from '../shared/terminal-buffer.mjs'
 
 test('overlapping requests protect their own histories without pinning unrelated sessions', async () => {
   const records = Array.from({length:6}, (_,index) => createLiveSession({id:String(index),engine:'fourth',cwd:'/',
@@ -222,3 +226,242 @@ for (const engine of ['claude', 'codex', 'agy', 'fourth']) {
     assert.deepEqual((await call('GET', path)).data.messages, original)
   })
 }
+
+test('stalled /events viewer is evicted on backpressure while healthy viewer keeps receiving events', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-sse-bp-'))
+  const oldHome = process.env.HOME, oldProfile = process.env.USERPROFILE, oldDsh = process.env.DSH_HOME
+  process.env.HOME = join(dir, 'native-home')
+  if (process.platform === 'win32') process.env.USERPROFILE = process.env.HOME
+  process.env.DSH_HOME = dir
+  let dispose: (() => void | Promise<void>) | undefined
+  t.after(async () => {
+    await dispose?.()
+    if (oldProfile === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = oldProfile
+    if (oldHome === undefined) delete process.env.HOME
+    else process.env.HOME = oldHome
+    if (oldDsh === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = oldDsh
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 })
+  })
+  const store = join(dir, 'direct-chat')
+  await mkdir(store)
+  await writeFile(join(store, 'profiles.json'), JSON.stringify({ fourth: {} }))
+  const moduleUrl = new URL('./session-account-engine.mts', import.meta.url)
+  moduleUrl.searchParams.set('engine', 'fourth')
+  moduleUrl.searchParams.set('instance', randomUUID())
+  const { apply } = await import(`../index.mjs?bp=${dir}`)
+  let handler!: (req: unknown, res: unknown) => Promise<void>
+  apply({
+    effect(fn: () => () => void | Promise<void>) { dispose = fn() },
+    connection: { admit() { return { peer: { principal: { kind: 'owner' } } } } },
+    webServer: { register(route: { handler: typeof handler }) { handler = route.handler; return () => {} } },
+  }, { engines: [], engineModules: [moduleUrl.href], sessionConfigs: [] })
+
+  const createReq = Object.assign(Readable.from([Buffer.from(JSON.stringify({ engine: 'fourth', cwd: dir }))]), {
+    method: 'POST', url: '/api/direct-chat/sessions', headers: { 'content-type': 'application/json' },
+  })
+  let created: Snapshot | undefined
+  const createRes = {
+    headersSent: false,
+    writeHead() { createRes.headersSent = true },
+    end(value: string) { created = JSON.parse(value) },
+    once() {}, off() {},
+  }
+  await handler(createReq, createRes)
+  assert.ok(created)
+  const path = `/sessions/${created.id}`
+
+  function makeStream() {
+    const events = new EventEmitter()
+    const chunks: string[] = []
+    const res = Object.assign(events, {
+      headersSent: false,
+      destroyed: false,
+      writableEnded: false,
+      writableLength: 0,
+      writeHead() { this.headersSent = true },
+      write(chunk: string) { chunks.push(chunk); return true },
+      end() { this.writableEnded = true; events.emit('close') },
+      destroy() { this.destroyed = true; events.emit('close') },
+    })
+    return { res, chunks }
+  }
+
+  const stalled = makeStream()
+  const healthy = makeStream()
+  await handler(Object.assign(Readable.from([]), { method: 'GET', url: `/api/direct-chat${path}/events`, headers: {} }), stalled.res)
+  await handler(Object.assign(Readable.from([]), { method: 'GET', url: `/api/direct-chat${path}/events`, headers: {} }), healthy.res)
+  stalled.res.writableLength = terminalBufferBytes + 1
+
+  const renameReq = Object.assign(Readable.from([Buffer.from(JSON.stringify({ title: 'Updated title' }))]), {
+    method: 'POST', url: `/api/direct-chat${path}/rename`, headers: { 'content-type': 'application/json' },
+  })
+  let renameStatus = 0
+  const renameRes = {
+    headersSent: false,
+    writeHead(code: number) { renameStatus = code; renameRes.headersSent = true },
+    end() {},
+    once() {}, off() {},
+  }
+  await handler(renameReq, renameRes)
+  assert.equal(renameStatus, 200)
+  assert.equal(stalled.res.destroyed, true)
+  assert.equal(healthy.res.destroyed, false)
+  assert.ok(healthy.chunks.some(c => c.includes('Updated title')))
+  assert.ok(!stalled.chunks.some(c => c.includes('Updated title')))
+  healthy.res.end()
+})
+
+test('dsh-profile /events?activity=deferred paints immediately while listModels is pending and updates on arrival', async t => {
+  const pending = Promise.withResolvers<{ id: string; name: string }[]>()
+  const { call, dir, store, mount } = await fixture(t, { claude: {} }, {
+    listProviders: () => [{ id: 'fixture', name: 'Fixture' }],
+    listModels: () => pending.promise,
+  })
+  const id = randomUUID()
+  await writeFile(join(store, id + '.json'), JSON.stringify({
+    id, engine: 'claude', cwd: dir, profileId: 'dsh:fixture', dshModel: 'm1',
+    options: [{ id: 'model', category: 'model', currentValue: 'm1', options: [{ value: 'm1', name: 'M1' }] }],
+    messages: [{ role: 'user', text: 'stored-dsh' }],
+  }))
+  await mount()
+  const opening = call('GET', `/sessions/${id}/events?activity=deferred`)
+  const ready = await Promise.race([opening, setImmediate().then(() => undefined)])
+  try {
+    assert.ok(ready, 'DSH-profile SSE must not block waiting for listModels')
+    assert.equal(ready.snapshots[0].messages[0].text, 'stored-dsh')
+    pending.resolve([{ id: 'm1', name: 'Model One' }, { id: 'm2', name: 'Model Two' }])
+    await setImmediate()
+    await setImmediate()
+    assert.ok(last(ready.snapshots).account.choices.some(choice => choice.id === 'dsh:fixture'))
+    assert.ok(last(ready.snapshots).options.find(opt => opt.id === 'model')?.options.some(choice => choice.value === 'm2'))
+  } finally {
+    pending.resolve([{ id: 'm1', name: 'Model One' }])
+    const stream = await opening
+    stream.close()
+  }
+})
+
+test('savedView paints cached session with older transcriptVersion before native I/O and broadcasts after upgrade', async t => {
+  const { call, dir, store, mount, engine } = await fixture(t, { claude: {} })
+  const id = randomUUID(), remoteId = randomUUID(), path = `/sessions/${id}`
+  const messages = [{ role: 'user', text: 'cached' }, { role: 'assistant', text: 'old-reply' }]
+  await writeFile(join(store, id + '.json'), JSON.stringify({
+    id, remoteId, engine: 'claude', cwd: dir,
+    hasWebTurns: true, messages, transcriptVersion: transcriptVersion('claude') - 1,
+  }))
+  engine.imports.push({ remoteId, cwd: dir, messages, createdAt: 1, updatedAt: 2 })
+  const reading = Promise.withResolvers<void>(), pending = Promise.withResolvers<object[]>()
+  engine.engine.history.messages = () => { reading.resolve(); return pending.promise }
+  await mount()
+  const opening = call('GET', `${path}/events?activity=deferred`)
+  await reading.promise
+  const ready = await Promise.race([opening, setImmediate().then(() => undefined)])
+  try {
+    assert.ok(ready, 'older transcriptVersion must still paint cached snapshot before native I/O')
+    assert.deepEqual(ready.snapshots[0].messages, messages)
+    pending.resolve(messages)
+    await setImmediate()
+    await setImmediate()
+    assert.ok(ready.snapshots.length >= 2, 'background transcriptVersion upgrade should broadcast a refreshed snapshot')
+  } finally {
+    pending.resolve(messages)
+    const viewer = await opening
+    viewer.close()
+  }
+})
+
+test('chat-send cold peer does not break /events snapshot and hydrates on one-click return', async t => {
+  const { call, dir, store, mount, engine } = await fixture(t, { fourth: {} })
+  const bId = randomUUID(), dId = randomUUID(), eId = randomUUID()
+  for (const id of [bId, dId, eId]) {
+    await writeFile(join(store, id + '.json'), JSON.stringify({
+      id, remoteId: randomUUID(), engine: 'fourth', cwd: dir,
+      messages: [{ role: 'user', text: 'idle-' + id }],
+    }))
+  }
+  const chatTools: { url: string; token: string }[] = []
+  const origStart = engine.engine.start
+  Object.assign(engine.engine, {
+    chatTool: true,
+    start(options: Parameters<typeof origStart>[0] & { chatTool?: { url: string; token: string } }) {
+      if (options.chatTool) chatTools.push(options.chatTool)
+      return origStart(options)
+    },
+  })
+  await mount()
+
+  const a = (await call('POST', '/sessions', { engine: 'fourth', cwd: dir })).data
+  assert.equal((await call('POST', `/sessions/${a.id}/prompt`, { text: 'delegate' })).status, 202)
+  assert.ok(chatTools[0])
+  const rpc = await fetch(chatTools[0].url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${chatTools[0].token}` },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'send_to_session', arguments: { sessionId: bId, text: 'Task for B' } },
+    }),
+  })
+  assert.equal(rpc.status, 200)
+  assert.match(await rpc.text(), /pending send request/i)
+  last(engine.turns).resolve({ stopReason: 'end_turn' })
+  await setImmediate()
+  await setImmediate()
+
+  type ChatSendView = { requests?: { id: string }[]; peers?: { id: string; targetId: string; state: string; canReturn: boolean }[] }
+  const aAfter = (await call<Snapshot & { chatSend?: ChatSendView }>('GET', `/sessions/${a.id}`)).data
+  const requestId = aAfter.chatSend?.requests?.[0]?.id
+  assert.ok(requestId)
+  const confirm = await call('POST', '/handoff/chat-send', {
+    sourceSessionId: a.id, requestId, action: 'send', targetSessionId: bId, text: 'Task for B',
+  })
+  assert.equal(confirm.status, 200)
+  for (let i = 0; i < 20 && engine.turns.length < 2; i++) await setImmediate()
+  assert.equal(engine.turns.length, 2)
+  last(engine.turns).resolve({ stopReason: 'end_turn' })
+  for (let i = 0; i < 20; i++) {
+    await setImmediate()
+    const bState = (await call('GET', `/sessions/${bId}`)).data
+    if (!bState.busy) break
+  }
+
+  for (const disconnect of engine.disconnects) disconnect.resolve()
+  for (let i = 0; i < 20; i++) await setImmediate()
+
+  // Evict both A and B past idleLimit (2) using real residency.trim().
+  assert.equal((await call('GET', `/sessions/${dId}`)).status, 200)
+  assert.equal((await call('GET', `/sessions/${eId}`)).status, 200)
+
+  const reads = t.mock.method(DatabaseSync.prototype, 'prepare')
+  const loaded = () => reads.mock.calls.filter(c =>
+    String(c.arguments[0]).startsWith('SELECT pos,body FROM messages')).length
+  const beforeOpen = loaded()
+  const stream = await call('GET', `/sessions/${a.id}/events?activity=deferred`)
+  try {
+    assert.ok(stream.snapshots.length >= 1, 'SSE must emit initial snapshot even when peer B is cold')
+    const afterOpen = loaded()
+    assert.equal(afterOpen, beforeOpen + 1, 'opening A must load only A while peer B stays cold')
+    const initial = stream.snapshots[0] as Snapshot & { chatSend?: ChatSendView }
+    assert.ok(initial.messages.length >= 1)
+    const peer = initial.chatSend?.peers?.find(item => item.targetId === bId)
+    assert.ok(peer, 'peer entry must be present')
+    assert.equal(peer.state, 'done')
+    assert.equal(peer.canReturn, true)
+    stream.close()
+
+    const ret = await call('POST', '/handoff/chat-send', {
+      sourceSessionId: a.id, action: 'return', peerId: peer.id,
+    })
+    assert.equal(ret.status, 200)
+    assert.equal(loaded(), afterOpen + 1, 'one-click return must hydrate cold peer B')
+    for (let i = 0; i < 20 && engine.turns.length < 3; i++) await setImmediate()
+    assert.equal(engine.turns.length, 3)
+    const aReturned = (await call('GET', `/sessions/${a.id}`)).data
+    assert.ok(aReturned.messages.some(m => m.manualHandoff && m.text.includes('Task for B')))
+    last(engine.turns).resolve({ stopReason: 'end_turn' })
+    await setImmediate()
+  } finally {
+    stream.close()
+  }
+})

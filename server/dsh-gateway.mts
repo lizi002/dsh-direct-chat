@@ -26,7 +26,7 @@ const bridgeImageMimeTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/web
 
 type RouteMode = 'auto' | 'converted' | 'direct'
 type RoutePolicy = { mode?: RouteMode; baseUrl?: string; authStyle?: AuthStyle }
-type Selection = ProbeSelection & { mode: RouteMode; forcedDirect?: boolean; blocked?: true }
+type Selection = ProbeSelection & { mode: RouteMode; forcedDirect?: boolean; blocked?: true; lazyDirect?: true }
 export const directOriginError = 'Direct URL must match the provider origin. Configure cross-origin access in nativeEndpoints.'
 type Attachments = { imageLimits?: { mediaTypes?: readonly string[] } } & Partial<ImageAdmission<TextBlock | ImageBlock | FileBlock>>
 type Services = CatalogServices & CredentialServices & {
@@ -73,7 +73,8 @@ function unavailableModel() {
 export function createDshGateway(ctx: GatewayContext, onChange?: (sessionId: string, catalogChanged: boolean) => void,
   onDispatch?: (sessionId: string, route: Dispatch) => void | ((status: number) => void), nativeEndpoints?: unknown,
   getRoutePolicy?: (engine: string, provider: string) => RoutePolicy | undefined,
-  resolveClient: (engine: string) => DshClient | undefined = builtInDshClient) {
+  resolveClient: (engine: string) => DshClient | undefined = builtInDshClient,
+  resolveAuxiliaryTitleModel?: (provider: string, primaryModel: string, models: readonly { id: string }[], signal?: AbortSignal) => Promise<string | undefined>) {
   const sessions = new Map<string, string>()
   const tokens = new Map<string, ModelBinding>()
   const pendingLaunches = new Map<string, symbol>()
@@ -156,7 +157,8 @@ export function createDshGateway(ctx: GatewayContext, onChange?: (sessionId: str
     const checked = probes.checked(id)
     const route = checked?.baseURL && checked.authFingerprint ? discoveredDshRoute(source,engine,checked.baseURL,checked.authFingerprint) : undefined
     if (!route && !checked && probes.circuitOpen(scope, source)) return {mode:'converted'}
-    return {source,id,route,mode:route ? 'direct' : checked ? 'converted' : 'auto'}
+    const lazyDirect = !route && Boolean(checked?.lazyPending) && engine === 'codex' && source.kind === 'pi' && source.protocol === 'openai-completions'
+    return {source,id,route,mode:route ? 'direct' : checked && !lazyDirect ? 'converted' : 'auto',...(lazyDirect ? {lazyDirect:true} : {})}
   }
 
   function routeIdentity({id,route}: Selection, model: string) {
@@ -373,6 +375,17 @@ export function createDshGateway(ctx: GatewayContext, onChange?: (sessionId: str
       const current = routeSelection(client,provider,model)
       if (current.blocked) return fail(res,409,directOriginError)
       route = compatibleRoute(engine,model,route,reasoningEffort,current.forcedDirect)
+      let lazyConfirmation: { id: string; source: ResolvedNativeRoute; baseURL: string; authFingerprint: string } | undefined
+      if (!route && !auxiliaryPath && current.lazyDirect && current.source && current.id) {
+        const cached = probes.checked(current.id)
+        if (cached?.authFingerprint) {
+          const candidate = discoveredDshRoute(current.source,engine,current.source.baseURL,cached.authFingerprint)
+          if (candidate) {
+            route = {...candidate,lazyFallback:true}
+            lazyConfirmation = {id:current.id,source:current.source,baseURL:candidate.baseURL,authFingerprint:cached.authFingerprint}
+          }
+        }
+      }
       if (auxiliaryPath && !route) return fail(res,404,'This endpoint requires a native protocol route')
       const identity = routeIdentity(current,model)
       const ref = provider==='deepseek-account' ? accountGrant : (current.source ?? current.route)?.ref
@@ -420,10 +433,13 @@ export function createDshGateway(ctx: GatewayContext, onChange?: (sessionId: str
         const outcome = await forwardNativeDshRequest(ctx,req,res,{route,engine,model,sessionId,auxiliaryPath,reasoningEffort,
           defaultEffort:entry?.defaultEffort,signal:requestSignal,parsedBody,dispatch,
           thinkingConfig:engine==='agy' ? nativeAgyThinkingConfig(route,model,reasoningEffort) : undefined,
-          ...(lazy ? {fallbackStatuses:route.fallbackOnForbidden ? lazyFallbackWithForbiddenStatuses : lazyFallbackStatuses,onCommit:()=>reportDispatch('direct')} : {})})
+          ...(lazy ? {fallbackStatuses:route.fallbackOnForbidden ? lazyFallbackWithForbiddenStatuses : lazyFallbackStatuses,onCommit:()=>{
+            if (lazyConfirmation) probes.confirm(lazyConfirmation.id,client,provider,lazyConfirmation.source,model,lazyConfirmation.baseURL,lazyConfirmation.authFingerprint)
+            reportDispatch('direct')
+          }} : {})})
         if (!outcome?.fallbackStatus) return
         assertSelected()
-        if (current.id) probes.reject(current.id,client,provider)
+        if (current.id) probes.reject(current.id,client,provider,lazyConfirmation?.source,lazyConfirmation ? model : undefined,lazyConfirmation?.authFingerprint)
         parsedBody = outcome.body
       }
       if (!handle) return fail(res, 404, 'This endpoint requires a native protocol route')
@@ -525,12 +541,17 @@ export function createDshGateway(ctx: GatewayContext, onChange?: (sessionId: str
     const effort = selectedEffort(details.entries.get(model.id)?.effort, reasoningEffort)
     const selected = modelRoute(client,profile.provider,model.id,effort)
     if (selected.routeBlocked) throw new NativeDshRequestError(409,directOriginError)
+    const explicitTitleModel = engine === 'agy' && profile.models.some(row => row.id === titleModel) ? titleModel : undefined
+    const resolvedTitleModel = explicitTitleModel ?? (engine === 'agy' && resolveAuxiliaryTitleModel
+      ? await resolveAuxiliaryTitleModel(profile.provider, model.id, profile.models, signal).catch(() => undefined)
+      : undefined)
+    assertLaunching()
     revoke(sessionId)
     const key = randomBytes(32).toString('hex')
     sessions.set(sessionId, key)
     const binding: ModelBinding = { client, provider: profile.provider, model: model.id, profile, details, sessionId, epoch,
       lifetime:new AbortController(),selection:new AbortController(),
-      titleModel:engine==='agy' && profile.models.some(row=>row.id===titleModel) ? titleModel : undefined,
+      titleModel:engine==='agy' && profile.models.some(row=>row.id===resolvedTitleModel) ? resolvedTitleModel : undefined,
       reasoningEffort: effort }
     tokens.set(key, binding)
     warmRoute(client,profile,model.id,AbortSignal.any([binding.lifetime.signal,binding.selection.signal]))

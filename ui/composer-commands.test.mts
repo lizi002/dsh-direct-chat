@@ -67,6 +67,25 @@ test('inline recipients are searchable by agent, title, workspace and group but 
   assert.deepEqual(recipientCandidates(rows,'native:parent','',context).map(x=>x.value),['@session「Agent X」[source]','@session「Agent X」[target]'])
 })
 
+test('inline recipients order related sessions first, then newest across workspaces', () => {
+  const rows = [
+    { id: 'old-current-workspace', engine: 'claude', cwd: '/workspace', title: 'Old', updatedAt: 10 },
+    { id: 'new-other-workspace', engine: 'codex', cwd: '/other', title: 'New', updatedAt: 500 },
+    { id: 'related-old', engine: 'codex', cwd: '/other', title: 'Related old', updatedAt: 20, related: true },
+    { id: 'related-new', engine: 'codex', cwd: '/workspace2', title: 'Related new', updatedAt: 30, related: true },
+  ]
+  const context = {
+    engines: [{ id: 'claude', label: 'Claude Code' }, { id: 'codex', label: 'Codex' }],
+    t: (k: string) => k, sourceCwd: '/workspace',
+    workspaceSource: {
+      getSnapshot: () => ({ items: [{ path: '/workspace', title: 'Work' }, { path: '/other', title: 'Other' }, { path: '/workspace2', title: 'W2' }] }),
+      subscribe: () => () => {}, mentionDetails: () => [],
+    },
+  }
+  assert.deepEqual(recipientCandidates(rows, 'source', '', context).map(item => item.name),
+    ['Related new', 'Related old', 'New', 'Old'])
+})
+
 const t = (key: 'plus.add' | 'plus.commands') => ({ 'plus.add': '添加', 'plus.commands': '指令' })[key]
 
 test('the first slash token opens the command chooser without claiming links or paths', () => {

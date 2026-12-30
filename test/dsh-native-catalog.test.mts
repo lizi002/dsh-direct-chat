@@ -11,9 +11,9 @@ const provider = 'fixture-catalog'
 const adapterPackage = '@deepseek-ai/dsh-llm-pi-ai'
 const adapterSettings = 'fixture-pi'
 
-type CatalogOptions = { providerId?: string; declaresApiKey?: boolean; adapterPresent?: boolean; packageService?: boolean; modelExport?: string }
+type CatalogOptions = { providerId?: string; declaresApiKey?: boolean; adapterPresent?: boolean; packageService?: boolean; modelExport?: string; error?: unknown }
 async function catalogContext(t: TestContext, profile: Record<string, unknown>, {
-  providerId = provider, declaresApiKey = true, adapterPresent = true, packageService = true, modelExport,
+  providerId = provider, declaresApiKey = true, adapterPresent = true, packageService = true, modelExport, error,
 }: CatalogOptions = {}) {
   const dir = await mkdtemp(join(tmpdir(),'direct-chat model-catalog-'))
   t.after(()=>rm(dir,{recursive:true,force:true}))
@@ -57,7 +57,10 @@ async function catalogContext(t: TestContext, profile: Record<string, unknown>, 
     }} : undefined,
     llm:{
       listProviders:()=>[{id:providerId}],
-      listConfigurableProviders:()=>[{provider:providerId,settingsNs:adapterSettings,settingsPath:['providers',providerId],declared:false}],
+      listConfigurableProviders:()=>[{
+        provider:providerId,settingsNs:adapterSettings,settingsPath:['providers',providerId],declared:false,
+        ...(error===undefined ? {} : {error}),
+      }],
     },
   }
 }
@@ -168,4 +171,51 @@ test('opencode and opencode-go derive cross-protocol gateway endpoints with sess
     assert.equal(codexOnMessagesModel?.fallbackOnForbidden,true)
     assert.equal(codexOnMessagesModel?.lazyFallback,true)
   }
+})
+
+test('partial catalog error still routes healthy advertised models on multi-protocol gateways', async t => {
+  const gateway = 'opencode-go'
+  const ctx = await catalogContext(t,{
+    apiKeyEnv:'FIXTURE_PI_KEY',
+    models:[{id:'chat'},{id:'muse-ember-1.1-free'}],
+  },{
+    providerId:gateway,
+    error:'llm-pi-ai: provider "opencode-go" cannot serve model "muse-ember-1.1-free"',
+  })
+  const rows = [{provider:gateway,models:[{id:'chat'}]}]
+  const routes = configuredDshNativeRoutes(ctx,undefined,rows)
+  const claude = nativeDshRoute(routes,'claude',gateway,'chat')
+  assert.equal(claude?.baseURL,'https://messages.example/native')
+  assert.equal(claude?.protocol,'anthropic-messages')
+  assert.equal(claude?.sessionHeader,'x-opencode-session')
+  assert.equal(claude?.fallbackOnForbidden,true)
+  assert.equal(claude?.lazyFallback,true)
+  assert.equal(nativeDshRoute(routes,'claude',gateway,'muse-ember-1.1-free'),undefined)
+})
+
+test('empty advertised models produce no route for catalog or declared providers', async t => {
+  const gateway = 'opencode-go'
+  const catalogCtx = await catalogContext(t,{
+    apiKeyEnv:'FIXTURE_PI_KEY',
+    models:[{id:'chat'}],
+  },{providerId:gateway})
+  assert.equal(configuredDshNativeRoutes(catalogCtx,undefined,[]).has(gateway),false)
+  assert.equal(configuredDshNativeRoutes(catalogCtx,undefined,[{provider:gateway,models:[]}]).has(gateway),false)
+
+  const declaredCtx = await catalogContext(t,{
+    apiKeyEnv:'FIXTURE_PI_KEY',
+    api:'anthropic-messages',
+    baseURL:'https://declared.example',
+    models:[{id:'custom-model'}],
+  },{providerId:'declared-provider'})
+  const declaredRoutes = configuredDshNativeRoutes({
+    ...declaredCtx,
+    llm:{
+      ...declaredCtx.llm,
+      listConfigurableProviders:()=>[{
+        provider:'declared-provider',settingsNs:adapterSettings,settingsPath:['providers','declared-provider'],declared:true,
+      }],
+    },
+  },undefined,[])
+  assert.equal(declaredRoutes.has('declared-provider'),false)
 })

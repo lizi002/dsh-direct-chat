@@ -195,6 +195,7 @@ function configuredPiRoute(ctx: CatalogContext, entry: AdapterEntry, item: Direc
   if (item.declared!==false) {
     if (!baseURL || profile.api===undefined || !piKeyProtocols.has(profile.api)) return
     const models = configuredModels.size ? new Set([...configuredModels.keys()].filter(id=>!advertised || advertised.has(id))) : advertised
+    if (models && !models.size) return
     return {...base,models}
   }
   if (!catalogs.has(entry)) catalogs.set(entry,installedPiCatalog(ctx,entry))
@@ -237,6 +238,7 @@ function configuredPiRoute(ctx: CatalogContext, entry: AdapterEntry, item: Direc
       protocolEndpoints.set(protocols.codex, openAiCompletionsBase)
     }
   }
+  if (!modelRoutes.size) return
   const gatewayMeta = piMultiProtocolGateways.has(item.provider)
     ? {sessionHeader:'x-opencode-session',fallbackOnForbidden:true} : undefined
   return {...base,modelRoutes,...(protocolEndpoints?.size ? {protocolEndpoints} : {}),...gatewayMeta}
@@ -256,7 +258,8 @@ export function configuredDshNativeRoutes(ctx: CatalogContext, onlyProvider?: st
   const routes = new Map<string, NativeRoute>()
   const catalogs = new Map<AdapterEntry, PiCatalog | undefined>()
   for (const item of directory) {
-    if ((onlyProvider && onlyProvider!==item.provider) || !active.has(item.provider) || item.error) continue
+    // LlmConfigurableProvider.error is a repair diagnostic; unaffected models remain serviceable and are filtered per-model.
+    if ((onlyProvider && onlyProvider!==item.provider) || !active.has(item.provider)) continue
     const entry = entries.get(item.settingsNs)
     if (!entry) continue
     const kind = adapterKinds.get(entry.options.name)

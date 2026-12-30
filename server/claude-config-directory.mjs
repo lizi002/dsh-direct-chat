@@ -93,7 +93,7 @@ async function prepareClaudeConfigDirectory({ parent, nativeRoot, nativeMcpFile,
       if (await statIfPresent(source)) await linkNative(source, join(directory, name), type);
     }
     const scoped = await scopedMcpConfig(nativeMcpFile, cwd, mcpServers);
-    await writeFile(join(directory, ".claude.json"), JSON.stringify(scoped), { mode: 384, flag: "wx" });
+    await writeFile(join(directory, ".claude.json"), JSON.stringify(scoped), { mode: process.platform === "win32" ? 384 : 256, flag: "wx" });
     return { directory, dispose };
   } catch (error) {
     await dispose();

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
-import { mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fixture, required, last, type Snapshot, type SessionList, type Profiles, type Usage, type Result } from './session-account-fixture.mts'
 import { hasSavedSession, savedSession } from './session-db-fixture.mts'
@@ -79,13 +79,13 @@ test('one damaged session cannot prevent other sessions from loading or be overw
 })
 
 test('workspace groups keep CLI and DSH rows separate, validate workspaces and survive remount without editing sessions',async t=>{
-  const nativeRecords:{path:string;sessionIds:string[]}[]=[]
-  const services={workspaceRegistry:{list:()=>nativeRecords},
-    sessions:{get:(key:string)=>key==='live' ? {header:{cwd:nativeRecords[0].path}} : undefined}}
+  const nativeRecords:{defaultEnvironmentId:string;sessionIds:string[]}[]=[]
+  const services={workspaceRegistry:{environments:{mainDirectory:(id:string)=>id},list:()=>nativeRecords},
+    sessions:{get:(key:string)=>key==='live' ? {header:{cwd:nativeRecords[0].defaultEnvironmentId}} : undefined}}
   const {dir,call,store,mount,engine}=await fixture(t,{codex:{}},undefined,[],services)
   const cwd=dir, other=join(dir,'other'), id=randomUUID(), remoteId=randomUUID(), alias=nativeId('codex',remoteId)
   // A native DSH and a plugin session can have the same opaque ID.
-  nativeRecords.push({path:cwd,sessionIds:[id]})
+  nativeRecords.push({defaultEnvironmentId:cwd,sessionIds:[id]})
   const record=JSON.stringify({id,remoteId,cwd,engine:'codex',profileId:'default',createdAt:1,updatedAt:2,queue:[],capabilities:[],messages:[{role:'user',text:'Original'}]})
   await writeFile(join(store,id+'.json'),record)
   await mount()
@@ -126,7 +126,7 @@ test('workspace groups keep CLI and DSH rows separate, validate workspaces and s
   assert.equal((await rows())[0].sessionGroup,undefined)
   assert.equal(savedSession(store,id),original)
   assert.deepEqual(JSON.parse(original).messages,JSON.parse(record).messages)
-  assert.deepEqual(nativeRecords,[{path:cwd,sessionIds:[id]}]); assert.deepEqual(engine.starts,[])
+  assert.deepEqual(nativeRecords,[{defaultEnvironmentId:cwd,sessionIds:[id]}]); assert.deepEqual(engine.starts,[])
 })
 
 test('CLI group draft placement is validated and saved only for the draft that becomes a conversation',async t=>{
@@ -238,7 +238,7 @@ test('owner-managed configurations persist references only and advertise compati
   assert.equal(renamed.status,200)
   await mount()
   const {profiles}=(await call('GET','/engines')).data.engines[0]
-  assert.equal(required(profiles.find(p=>p.id==='default')).sessionConfigs,undefined)
+  assert.deepEqual(required(profiles.find(p=>p.id==='default')).sessionConfigs,[{id,name:'Check'}])
   assert.ok(profiles.find(p=>p.id==='api')?.sessionConfigs?.some(c=>c.id===id && c.name==='Check'))
   const empty=await change({...form,name:'Spare',skills:[],mcpServers:[]})
   const spare=required(empty.data.configs.find(c=>c.name==='Spare')).id
@@ -1736,7 +1736,7 @@ test('only the CLI handoff picker adds attached, ordinary existing DSH destinati
   const items=['ready','archived','blank','child','detached','migration'].map(sessionId=>({...base,sessionId,
     ...(sessionId==='blank' ? {blank:true} : sessionId==='child' ? {origin:'subagent'} : sessionId==='migration' ? {formatStatus:'migration-required'} : {})}))
   const {call}=await fixture(t,{external:{}},undefined,[],{sessionController:{list:async()=>({items})},sessionPersistence:{},
-    workspaceRegistry:{list:()=>[{path:cwd,sessionIds:items.map(i=>i.sessionId).filter(id=>id!=='detached')}],archivedSessionIds:['archived']}})
+    workspaceRegistry:{environments:{mainDirectory:(id:string)=>id},list:()=>[{defaultEnvironmentId:cwd,sessionIds:items.map(i=>i.sessionId).filter(id=>id!=='detached')}],archivedSessionIds:['archived']}})
   const rows=async (query:string)=>(await call<SessionList>('GET','/sessions'+query)).data.sessions.filter(row=>row.native)
   assert.deepEqual(await rows(''),[])
   assert.deepEqual(await rows('?relatedTo=native:ready'),[])
@@ -2119,19 +2119,27 @@ test('legacy web footers recover only matching native transcript metadata, leavi
   const {store,dir,call,engines,mount}=await fixture(t,{codex:{}})
   const web=[{role:'user',text:'Q',timestamp:5},{role:'assistant',text:'A'}]
   const turnUsage={totalTokens:21,uncachedInputTokens:10,outputTokens:11}
+  const cases=[
+    {user:'Q',text:'A'},
+    {user:'Q',text:'Different answer'},
+    {user:'Different Q',text:'Different answer'},
+  ]
   const ids=[]
-  for (const text of ['A','Different answer']) {
+  for (const item of cases) {
     const id=randomUUID(),remoteId=randomUUID()
     ids.push(id)
     await writeFile(join(store,id+'.json'),JSON.stringify({id,engine:'codex',remoteId,cwd:dir,messages:web,createdAt:1,updatedAt:2}))
-    engines.codex.imports.push({remoteId,cwd:dir,createdAt:1,updatedAt:3,messages:[{...web[0],timestamp:7},
-      {role:'assistant',text,timestamp:20,completedAt:22,turnUsage}]})
+    engines.codex.imports.push({remoteId,cwd:dir,createdAt:1,updatedAt:3,messages:[{...web[0],text:item.user,timestamp:7},
+      {role:'assistant',text:item.text,timestamp:20,completedAt:22,turnUsage}]})
   }
   await mount()
   const matching=(await call('GET','/sessions/'+ids[0])).data.messages
   assert.equal(matching[0].timestamp,5)
   assert.deepEqual(matching[1],{...web[1],timestamp:20,completedAt:22,turnUsage})
-  assert.deepEqual((await call('GET','/sessions/'+ids[1])).data.messages,web)
+  const reconciled=(await call('GET','/sessions/'+ids[1])).data.messages
+  assert.equal(reconciled[0].timestamp,7)
+  assert.deepEqual(reconciled[1],{role:'assistant',text:'Different answer',timestamp:20,completedAt:22,turnUsage})
+  assert.deepEqual((await call('GET','/sessions/'+ids[2])).data.messages,web)
   assert.equal(engines.codex.starts.length,0)
 })
 
@@ -2159,19 +2167,25 @@ test('manual delivery verifies the original handoff on the first CLI prompt only
       mode==='changed reply' ? {...answer,text:'Other reply'} : answer,...(follow.length ? [wrapped,answer] : [])]})
   }
   await mount()
+  let delivered=0
   for (const [mode,targetSessionId] of targets) {
+    const startsBefore=engines.codex.starts.length
     const response=await call('POST','/handoff/message',{sourceSessionId,targetSessionId,targetEngine:'codex',targetCwd:dir,
       messageIndex:1,role:'assistant',text,requestId:randomUUID()})
-    if (mode!=='matching') {
+    if (mode!=='matching' && mode!=='changed reply') {
       assert.equal(response.data.code,'handoff_target_conflict',mode)
-      assert.equal(engines.codex.starts.length,0)
+      assert.equal(engines.codex.starts.length,startsBefore,mode)
       continue
     }
+    delivered++
     assert.equal(response.status,202,response.data.error)
-    assert.deepEqual(engines.codex.prompts.map(p=>p.text),[text])
-    engines.codex.turns[0].resolve({stopReason:'end_turn'})
+    assert.equal(engines.codex.prompts.length,delivered)
+    assert.equal(engines.codex.prompts.at(-1)?.text,text)
+    engines.codex.turns.at(-1)!.resolve({stopReason:'end_turn'})
     await setImmediate()
-    assert.equal((await call('GET','/sessions/'+targetSessionId)).data.messages[0].text,first.text)
+    const saved=(await call('GET','/sessions/'+targetSessionId)).data.messages
+    assert.equal(saved[0].text,first.text)
+    if (mode==='changed reply') assert.equal(saved[1].text,'Other reply')
   }
 })
 
@@ -2298,4 +2312,415 @@ test('manual handoff fails closed for self, busy, stale, and invalid-path reques
   })
   last(engines.claude.turns).resolve({stopReason:'end_turn'})
   await setImmediate()
+})
+
+test('Claude DSH sources advertise and apply named session configs alongside the DSH bridge and support switching',async t=>{
+  const llm={listProviders:()=>[{id:'team',name:'Team'}],listModels:()=>[{id:'team/fast',name:'Fast'}]}
+  const {dir,store,engine,call}=await fixture(t,{claude:{list:[{id:'api',kind:'env',name:'API',env:{ANTHROPIC_API_KEY:'fixture-api'}}]}},llm)
+  const home=join(dir,'native-home'), native=join(home,'.claude')
+  await mkdir(join(native,'skills','review'),{recursive:true});await mkdir(join(native,'projects'))
+  await writeFile(join(native,'skills','review','SKILL.md'),'test')
+  await writeFile(join(native,'settings.json'),'{}')
+  const server={command:'fixture-bin',env:{TOKEN:'fixture-secret'}}
+  await writeFile(join(home,'.claude.json'),JSON.stringify({mcpServers:{docs:server,unused:{command:'other'}}}))
+  const savedA=await call('POST','/session-configs',{action:'save',name:'Review',skills:['review'],mcpServers:['docs']})
+  const cfgA=required(savedA.data.configs.find(c=>c.name==='Review')).id
+  const savedB=await call('POST','/session-configs',{action:'save',name:'Empty',skills:[],mcpServers:[]})
+  const cfgB=required(savedB.data.configs.find(c=>c.name==='Empty')).id
+  const catalog=await call('GET','/engines')
+  const dshProfile=catalog.data.engines[0].profiles.find(p=>p.id==='dsh:team')
+  assert.ok(dshProfile?.sessionConfigs?.some(c=>c.id===cfgA && !('unavailable' in c && c.unavailable)))
+  const created=await call('POST','/sessions',{engine:'claude',profileId:'dsh:team',cwd:dir,configId:cfgA})
+  assert.equal(created.status,201,created.data.error)
+  const path='/sessions/'+created.data.id
+  const firstStart=last(engine.starts)
+  const startEnv=firstStart.env
+  assert.ok(firstStart.dsh?.baseUrl || startEnv.ANTHROPIC_BASE_URL)
+  assert.ok(startEnv.CLAUDE_CONFIG_DIR)
+  assert.deepEqual(JSON.parse(await readFile(join(startEnv.CLAUDE_CONFIG_DIR,'.claude.json'),'utf8')),{mcpServers:{docs:server}})
+  assert.equal(await realpath(join(startEnv.CLAUDE_CONFIG_DIR,'skills','review')),join(native,'skills','review'))
+  const mcpSummary=await call<{summary:{configId:string;configName:string;selectedServers:string[];sourceKind:string}}>('GET',path+'/mcp')
+  assert.equal(mcpSummary.status,200)
+  assert.equal(mcpSummary.data.summary.configId,cfgA)
+  assert.equal(mcpSummary.data.summary.configName,'Review')
+  assert.deepEqual(mcpSummary.data.summary.selectedServers,['docs'])
+  assert.equal(mcpSummary.data.summary.sourceKind,'dsh')
+  await call('POST',path+'/prompt',{text:'first'})
+  last(engine.turns).resolve({stopReason:'end_turn'})
+  await setImmediate()
+  const remoteId=JSON.parse(savedSession(store,created.data.id)).remoteId
+  engine.imports.push({remoteId,cwd:dir,createdAt:1,updatedAt:2,messages:(await call('GET',path)).data.messages})
+  const switchedCfg=await call('POST',path+'/config',{configId:cfgB})
+  assert.equal(switchedCfg.status,200,switchedCfg.data.error)
+  assert.equal(switchedCfg.data.configId,cfgB)
+  assert.deepEqual(JSON.parse(await readFile(join(last(engine.starts).env.CLAUDE_CONFIG_DIR,'.claude.json'),'utf8')),{mcpServers:{}})
+  const switchedSrc=await call('POST',path+'/account',{profileId:'api'})
+  assert.equal(switchedSrc.status,200,switchedSrc.data.error)
+  assert.equal(switchedSrc.data.configId,cfgB)
+  assert.equal(switchedSrc.data.account.id,'api')
+  assert.equal(last(engine.starts).env.ANTHROPIC_API_KEY,'fixture-api')
+  assert.ok(last(engine.starts).env.CLAUDE_CONFIG_DIR)
+})
+
+test('Codex sources advertise and apply named session configs via -c mcp_servers overrides without smuggling host secrets',async t=>{
+  const oldCodexHome=process.env.CODEX_HOME
+  delete process.env.CODEX_HOME
+  t.after(()=>{
+    if (oldCodexHome===undefined) delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME=oldCodexHome
+  })
+  const llm={listProviders:()=>[{id:'team',name:'Team'}],listModels:()=>[{id:'team/fast',name:'Fast'}]}
+  const {dir,store,engine,call}=await fixture(t,{codex:{list:[{id:'iso',kind:'isolated',name:'Isolated'}]}},llm)
+  const home=join(dir,'native-home'), codexHome=join(home,'.codex')
+  const isoHome=join(store,'profiles','codex','iso')
+  await Promise.all([codexHome,isoHome].map(path=>mkdir(path,{recursive:true,mode:0o700})))
+  await writeFile(join(codexHome,'config.toml'),[
+    '[mcp_servers.docs]',
+    'command = "docs-bin"',
+    '[mcp_servers.unused]',
+    'command = "unused-bin"',
+    '[mcp_servers."beta.dot"]',
+    'command = "dot-bin"',
+    '[mcp_servers.host_only]',
+    'command = "host-bin"',
+    '[mcp_servers.dsh_direct_chat]',
+    'url = "http://127.0.0.1:9999/mcp"',
+  ].join('\n'))
+  await writeFile(join(isoHome,'config.toml'),[
+    '[mcp_servers.docs]',
+    'command = "docs-bin"',
+    '[mcp_servers.iso_only]',
+    'command = "iso-bin"',
+  ].join('\n'))
+  const saveDocs=await call('POST','/session-configs',{action:'save',name:'Docs',skills:[],mcpServers:['docs'],mcpBindings:{docs:'codex'}})
+  const cfgDocs=required(saveDocs.data.configs.find(c=>c.name==='Docs')).id
+  const saveEmpty=await call('POST','/session-configs',{action:'save',name:'Empty',skills:[],mcpServers:[]})
+  const cfgEmpty=required(saveEmpty.data.configs.find(c=>c.name==='Empty')).id
+  const saveHost=await call('POST','/session-configs',{action:'save',name:'Host',skills:[],mcpServers:['host_only'],mcpBindings:{host_only:'codex'}})
+  const cfgHost=required(saveHost.data.configs.find(c=>c.name==='Host')).id
+
+  const profiles=(await call('GET','/engines')).data.engines[0].profiles
+  for (const pid of ['default','dsh:team','iso']) {
+    const profile=required(profiles.find(p=>p.id===pid))
+    assert.ok(profile.sessionConfigs?.some(c=>c.id===cfgDocs && !('unavailable' in c && c.unavailable)),pid)
+  }
+  const isoProfile=required(profiles.find(p=>p.id==='iso'))
+  assert.ok(isoProfile.sessionConfigs?.some(c=>c.id===cfgHost && 'unavailable' in c && c.unavailable))
+
+  const created=await call('POST','/sessions',{engine:'codex',profileId:'dsh:team',cwd:dir,configId:cfgDocs})
+  assert.equal(created.status,201,created.data.error)
+  const path='/sessions/'+created.data.id
+  assert.deepEqual(last(engine.starts).extraArgs,['-c','mcp_servers={"beta.dot"={enabled=false},"host_only"={enabled=false},"unused"={enabled=false}}'])
+  const mcpSummary=await call<{summary:{engineId:string;configId:string;configName:string;selectedServers:string[];sourceKind:string}}>('GET',path+'/mcp')
+  assert.equal(mcpSummary.status,200)
+  assert.equal(mcpSummary.data.summary.engineId,'codex')
+  assert.equal(mcpSummary.data.summary.configId,cfgDocs)
+  assert.equal(mcpSummary.data.summary.configName,'Docs')
+  assert.deepEqual(mcpSummary.data.summary.selectedServers,['docs'])
+  assert.equal(mcpSummary.data.summary.sourceKind,'dsh')
+
+  await call('POST',path+'/prompt',{text:'first'})
+  last(engine.turns).resolve({stopReason:'end_turn'})
+  await setImmediate()
+  const remoteId=JSON.parse(savedSession(store,created.data.id)).remoteId
+  engine.imports.push({remoteId,cwd:dir,createdAt:1,updatedAt:2,messages:(await call('GET',path)).data.messages})
+  const switchedCfg=await call('POST',path+'/config',{configId:cfgEmpty})
+  assert.equal(switchedCfg.status,200,switchedCfg.data.error)
+  assert.equal(switchedCfg.data.configId,cfgEmpty)
+  assert.deepEqual(last(engine.starts).extraArgs,['-c','mcp_servers={"beta.dot"={enabled=false},"docs"={enabled=false},"host_only"={enabled=false},"unused"={enabled=false}}'])
+
+  const switchedSrc=await call('POST',path+'/account',{profileId:'default'})
+  assert.equal(switchedSrc.status,200,switchedSrc.data.error)
+  assert.equal(switchedSrc.data.configId,cfgEmpty)
+  assert.equal(switchedSrc.data.account.id,'default')
+  assert.deepEqual(last(engine.starts).extraArgs,['-c','mcp_servers={"beta.dot"={enabled=false},"docs"={enabled=false},"host_only"={enabled=false},"unused"={enabled=false}}'])
+
+  const isoCreated=await call('POST','/sessions',{engine:'codex',profileId:'iso',cwd:dir,configId:cfgDocs})
+  assert.equal(isoCreated.status,201,isoCreated.data.error)
+  assert.deepEqual(last(engine.starts).extraArgs,['-c','mcp_servers={"iso_only"={enabled=false}}'])
+  const isoBlocked=await call('POST','/sessions',{engine:'codex',profileId:'iso',cwd:dir,configId:cfgHost})
+  assert.equal(isoBlocked.status,409)
+})
+
+test('Claude default and isolated accounts use strictMcpServers, exclude presets, and never smuggle host secrets',async t=>{
+  const {dir,store,engine,call}=await fixture(t,{claude:{list:[{id:'iso',kind:'isolated',name:'Isolated'}]}},undefined,[{id:'preset',skills:[],mcpServers:{}}])
+  const home=join(dir,'native-home'), isoHome=join(store,'profiles','claude','iso')
+  await Promise.all([home,isoHome].map(path=>mkdir(path,{recursive:true,mode:0o700})))
+  const shared={command:'shared-bin',env:{TOKEN:'shared-secret'}}
+  const hostOnly={command:'host-bin'}
+  await writeFile(join(home,'.claude.json'),JSON.stringify({mcpServers:{shared,host_only:hostOnly}}))
+  await writeFile(join(isoHome,'.claude.json'),JSON.stringify({mcpServers:{shared,iso_only:{command:'iso-bin'}}}))
+
+  const cfgShared=required((await call('POST','/session-configs',{action:'save',name:'Shared',skills:[],mcpServers:['shared'],mcpBindings:{shared:'claude'}})).data.configs.find(c=>c.name==='Shared')).id
+  const cfgHost=required((await call('POST','/session-configs',{action:'save',name:'HostOnly',skills:[],mcpServers:['host_only'],mcpBindings:{host_only:'claude'}})).data.configs.find(c=>c.name==='HostOnly')).id
+
+  const profiles=(await call('GET','/engines')).data.engines[0].profiles
+  const defaultProfile=required(profiles.find(p=>p.id==='default'))
+  const isoProfile=required(profiles.find(p=>p.id==='iso'))
+  assert.ok(defaultProfile.sessionConfigs?.every(c=>c.id!=='preset'))
+  assert.ok(isoProfile.sessionConfigs?.every(c=>c.id!=='preset'))
+  assert.ok(defaultProfile.sessionConfigs?.some(c=>c.id===cfgShared && !('unavailable' in c && c.unavailable)))
+  assert.ok(isoProfile.sessionConfigs?.some(c=>c.id===cfgShared && !('unavailable' in c && c.unavailable)))
+  assert.ok(isoProfile.sessionConfigs?.some(c=>c.id===cfgHost && 'unavailable' in c && c.unavailable))
+
+  assert.equal((await call('POST','/sessions',{engine:'claude',profileId:'default',cwd:dir,configId:'preset'})).status,409)
+  assert.equal((await call('POST','/sessions',{engine:'claude',profileId:'iso',cwd:dir,configId:'preset'})).status,409)
+  assert.equal((await call('POST','/sessions',{engine:'claude',profileId:'iso',cwd:dir,configId:cfgHost})).status,409)
+
+  const defCreated=await call('POST','/sessions',{engine:'claude',profileId:'default',cwd:dir,configId:cfgShared})
+  assert.equal(defCreated.status,201,defCreated.data.error)
+  assert.deepEqual(last(engine.starts).strictMcpServers,{shared})
+  assert.equal(last(engine.starts).env.CLAUDE_CONFIG_DIR,undefined)
+
+  const isoCreated=await call('POST','/sessions',{engine:'claude',profileId:'iso',cwd:dir,configId:cfgShared})
+  assert.equal(isoCreated.status,201,isoCreated.data.error)
+  assert.deepEqual(last(engine.starts).strictMcpServers,{shared})
+  assert.equal(last(engine.starts).env.HOME,undefined)
+  assert.equal(last(engine.starts).env.CLAUDE_CONFIG_DIR,isoHome)
+})
+
+test('Codex custom CODEX_HOME advertises configs and disables unselected user skills while skipping .system',async t=>{
+  const oldCodexHome=process.env.CODEX_HOME
+  delete process.env.CODEX_HOME
+  t.after(()=>{
+    if (oldCodexHome===undefined) delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME=oldCodexHome
+  })
+  const customHome=await mkdtemp(join(tmpdir(),'dchat-custom-codex-'))
+  t.after(()=>rm(customHome,{recursive:true,force:true}))
+  const {dir,engine,call}=await fixture(t,{codex:{list:[{id:'custom',kind:'env',name:'Custom',env:{CODEX_HOME:customHome}}]}})
+  const home=join(dir,'native-home'), codexHome=join(home,'.codex')
+  await Promise.all([codexHome,join(customHome,'skills','custom-drop'),join(customHome,'skills','.system'),join(home,'.agents','skills','keep'),join(home,'.agents','skills','drop')].map(path=>mkdir(path,{recursive:true})))
+  await writeFile(join(customHome,'skills','custom-drop','SKILL.md'),'drop')
+  await writeFile(join(customHome,'skills','.system','SKILL.md'),'sys')
+  await writeFile(join(home,'.agents','skills','keep','SKILL.md'),'keep')
+  await writeFile(join(home,'.agents','skills','drop','SKILL.md'),'drop')
+  const toml='[mcp_servers.docs]\ncommand = "docs-bin"\n[mcp_servers.off]\ncommand = "off-bin"\n'
+  await writeFile(join(codexHome,'config.toml'),toml)
+  await writeFile(join(customHome,'config.toml'),toml)
+
+  const cfg=required((await call('POST','/session-configs',{action:'save',name:'Keep',skills:['keep'],mcpServers:['docs'],mcpBindings:{docs:'codex'}})).data.configs.find(c=>c.name==='Keep')).id
+  const customProfile=required((await call('GET','/engines')).data.engines[0].profiles.find(p=>p.id==='custom'))
+  assert.ok(customProfile.sessionConfigs?.some(c=>c.id===cfg && !('unavailable' in c && c.unavailable)))
+  const created=await call('POST','/sessions',{engine:'codex',profileId:'custom',cwd:dir,configId:cfg})
+  assert.equal(created.status,201,created.data.error)
+  const expectedSkills=[join(customHome,'skills','custom-drop','SKILL.md'),join(home,'.agents','skills','drop','SKILL.md')].sort()
+    .map(path=>`{path=${JSON.stringify(path)},enabled=false}`).join(',')
+  assert.deepEqual(last(engine.starts).extraArgs,[
+    '-c','mcp_servers={"off"={enabled=false}}',
+    '-c',`skills.config=[${expectedSkills}]`,
+  ])
+})
+
+test('Linux AGY default and DSH sources advertise configs and launch with native/dsh fixedConfig', { skip: process.platform !== 'linux' }, async t=>{
+  const llm={listProviders:()=>[{id:'team',name:'Team'}],listModels:()=>[{id:'team/fast',name:'Fast'}]}
+  const {dir,engine,call}=await fixture(t,{agy:{}},llm)
+  const home=join(dir,'native-home'), gemini=join(home,'.gemini'), config=join(gemini,'config'), projects=join(config,'projects')
+  await Promise.all([projects,join(gemini,'antigravity-cli'),join(gemini,'tmp')].map(path=>mkdir(path,{recursive:true,mode:0o700})))
+  for (const [name,text] of [['config.json','{}'],['GEMINI.md','native'],['mcp_config.json',JSON.stringify({mcpServers:{docs:{command:'agy-docs'}}})]]) {
+    await writeFile(join(config,name),text)
+  }
+  await writeFile(join(projects,'one.json'),'{}')
+  await writeFile(join(gemini,'settings.json'),'{}')
+
+  const cfg=required((await call('POST','/session-configs',{action:'save',name:'Docs',skills:[],mcpServers:['docs'],mcpBindings:{docs:'agy'}})).data.configs.find(c=>c.name==='Docs')).id
+  const profiles=(await call('GET','/engines')).data.engines[0].profiles
+  for (const pid of ['default','dsh:team']) {
+    const profile=required(profiles.find(p=>p.id===pid))
+    assert.ok(profile.sessionConfigs?.some(c=>c.id===cfg && !('unavailable' in c && c.unavailable)),pid)
+  }
+  const nativeCreated=await call('POST','/sessions',{engine:'agy',profileId:'default',cwd:dir,configId:cfg})
+  assert.equal(nativeCreated.status,201,nativeCreated.data.error)
+  assert.equal(last(engine.starts).fixedConfig?.mode,'native')
+  assert.equal(last(engine.starts).fixedConfig?.nativeGemini,gemini)
+  assert.equal(last(engine.starts).fixedConfig?.mcpServers.docs.command,'agy-docs')
+
+  const dshCreated=await call('POST','/sessions',{engine:'agy',profileId:'dsh:team',cwd:dir,configId:cfg})
+  assert.equal(dshCreated.status,201,dshCreated.data.error)
+  assert.equal(last(engine.starts).fixedConfig?.mode,'dsh')
+  assert.equal(last(engine.starts).fixedConfig?.nativeGemini,gemini)
+  assert.ok(last(engine.starts).dsh?.baseUrl || last(engine.starts).env.GEMINI_API_KEY)
+})
+
+test('Scheme B missingMcpServers surfaces in /engines and /mcp, and POST /session-configs copy-mcp installs across CLIs',async t=>{
+  const oldCodexHome=process.env.CODEX_HOME
+  const oldClaudeDir=process.env.CLAUDE_CONFIG_DIR
+  delete process.env.CODEX_HOME
+  delete process.env.CLAUDE_CONFIG_DIR
+  t.after(()=>{
+    if (oldCodexHome===undefined) delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME=oldCodexHome
+    if (oldClaudeDir===undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR=oldClaudeDir
+  })
+  const {dir,engine,call}=await fixture(t,{codex:{},claude:{}})
+  const home=join(dir,'native-home')
+  await Promise.all([
+    mkdir(join(home,'.gemini','config'),{recursive:true,mode:0o700}),
+    mkdir(join(home,'.codex'),{recursive:true,mode:0o700}),
+    mkdir(join(home,'.agents','skills','review'),{recursive:true,mode:0o700}),
+  ])
+  await writeFile(join(home,'.agents','skills','review','SKILL.md'),'review')
+  await writeFile(join(home,'.gemini','config','mcp_config.json'),JSON.stringify({
+    mcpServers:{
+      gitea:{serverUrl:'https://gitea.test/mcp',headers:{Authorization:'Bearer top-secret-token'}},
+      gitee:{command:'npx',args:['-y','@gitee/mcp-gitee']},
+    },
+  }),{mode:0o600})
+  await writeFile(join(home,'.codex','config.toml'),'[mcp_servers.gitee]\ncommand = "npx"\nargs = ["-y", "@gitee/mcp-gitee"]\n[mcp_servers.other]\ncommand = "other-bin"\n',{mode:0o600})
+  await writeFile(join(home,'.claude.json'),JSON.stringify({mcpServers:{}}),{mode:0o600})
+
+  type ConfigSnap = {
+    configs: { id: string; name: string }[]
+    mcpOrigins?: Record<string, string[]>
+    mcpCopySources?: Record<string, Record<string, string>>
+    error?: string
+  }
+  type EngineList = {
+    engines: {
+      id: string
+      profiles: {
+        id: string
+        sessionConfigs?: { id: string; name: string; unavailable?: boolean; missingMcpServers?: string[] }[]
+      }[]
+    }[]
+  }
+  const saved=await call<ConfigSnap>('POST','/session-configs',{
+    action:'save',name:'DefaultTeam',skills:['review'],mcpServers:['gitea','gitee'],
+    mcpBindings:{gitea:'engine',gitee:'engine'},
+  })
+  assert.equal(saved.status,200,saved.data.error)
+  assert.deepEqual(saved.data.mcpCopySources,{
+    gitea:{claude:'agy',codex:'agy'},
+    gitee:{claude:'agy'},
+    other:{claude:'codex',agy:'codex'},
+  })
+  assert.doesNotMatch(JSON.stringify(saved.data),/top-secret-token/)
+  const cfgId=required(saved.data.configs.find(c=>c.name==='DefaultTeam')).id
+
+  // Codex has gitee + skill -> available with missingMcpServers: ['gitea'].
+  // Claude default OAuth (strict-MCP-only) has 0 MCPs -> unavailable with missingMcpServers: ['gitea', 'gitee'].
+  const enginesBefore=(await call<EngineList>('GET','/engines')).data.engines
+  const codexDefault=required(enginesBefore.find(e=>e.id==='codex')?.profiles.find(p=>p.id==='default'))
+  const codexChoice=required(codexDefault.sessionConfigs?.find(c=>c.id===cfgId))
+  assert.equal(codexChoice.unavailable,undefined)
+  assert.deepEqual(codexChoice.missingMcpServers,['gitea'])
+
+  const claudeDefault=required(enginesBefore.find(e=>e.id==='claude')?.profiles.find(p=>p.id==='default'))
+  const claudeChoice=required(claudeDefault.sessionConfigs?.find(c=>c.id===cfgId))
+  assert.equal(claudeChoice.unavailable,true)
+  assert.deepEqual(claudeChoice.missingMcpServers,['gitea','gitee'])
+
+  // Launching Codex session works and /mcp reports missingServers: ['gitea'].
+  const created=await call('POST','/sessions',{engine:'codex',profileId:'default',cwd:dir,configId:cfgId})
+  assert.equal(created.status,201,created.data.error)
+  assert.deepEqual(last(engine.starts).extraArgs,['-c','mcp_servers={"other"={enabled=false}}'])
+  const mcpBefore=await call<{summary:{missingServers?:string[];selectedServers?:string[]}}>('GET','/sessions/'+created.data.id+'/mcp')
+  assert.equal(mcpBefore.status,200)
+  assert.deepEqual(mcpBefore.data.summary.selectedServers,['gitea','gitee'])
+  assert.deepEqual(mcpBefore.data.summary.missingServers,['gitea'])
+
+  // Explicit one-click copy AGY -> Codex installs gitea without leaking secrets.
+  const copied=await call<ConfigSnap>('POST','/session-configs',{action:'copy-mcp',name:'gitea',from:'agy',to:'codex'})
+  assert.equal(copied.status,200,copied.data.error)
+  assert.doesNotMatch(JSON.stringify(copied.data),/top-secret-token/)
+  assert.deepEqual(copied.data.mcpOrigins?.gitea,['agy','codex'])
+  assert.deepEqual(copied.data.mcpCopySources?.gitea,{claude:'agy'})
+
+  // After copy, Codex default profile no longer reports missingMcpServers!
+  const enginesAfter=(await call<EngineList>('GET','/engines')).data.engines
+  const codexChoiceAfter=required(enginesAfter.find(e=>e.id==='codex')?.profiles.find(p=>p.id==='default')?.sessionConfigs?.find(c=>c.id===cfgId))
+  assert.equal(codexChoiceAfter.missingMcpServers,undefined)
+})
+
+test('session /mcp exposes copySources/canAddToConfig/canReconnect, supports add-mcp + reconnect, and makes Claude lease .claude.json read-only',async t=>{
+  const oldCodexHome=process.env.CODEX_HOME
+  const oldClaudeDir=process.env.CLAUDE_CONFIG_DIR
+  delete process.env.CODEX_HOME
+  delete process.env.CLAUDE_CONFIG_DIR
+  t.after(()=>{
+    if (oldCodexHome===undefined) delete process.env.CODEX_HOME
+    else process.env.CODEX_HOME=oldCodexHome
+    if (oldClaudeDir===undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR=oldClaudeDir
+  })
+  const {dir,engine,call}=await fixture(t,{codex:{},claude:{list:[{id:'api',kind:'env',name:'API',env:{ANTHROPIC_API_KEY:'k'}}]}})
+  const home=join(dir,'native-home')
+  await Promise.all([
+    mkdir(join(home,'.gemini','config'),{recursive:true,mode:0o700}),
+    mkdir(join(home,'.codex'),{recursive:true,mode:0o700}),
+    mkdir(join(home,'.claude'),{recursive:true,mode:0o700}),
+    mkdir(join(home,'.agents','skills','review'),{recursive:true,mode:0o700}),
+  ])
+  await writeFile(join(home,'.claude','settings.json'),'{}')
+  await writeFile(join(home,'.agents','skills','review','SKILL.md'),'review')
+  await writeFile(join(home,'.gemini','config','mcp_config.json'),JSON.stringify({
+    mcpServers:{ gitea:{serverUrl:'https://gitea.test/mcp'} },
+  }),{mode:0o600})
+  await writeFile(join(home,'.codex','config.toml'),'[mcp_servers.gitee]\ncommand = "npx"\n[mcp_servers.extra]\ncommand = "extra-bin"\n',{mode:0o600})
+  await writeFile(join(home,'.claude.json'),JSON.stringify({mcpServers:{gitee:{command:'npx'}}}),{mode:0o600})
+
+  const saved=await call<{configs:{id:string;name:string}[];error?:string}>('POST','/session-configs',{
+    action:'save',name:'Scoped',skills:['review'],mcpServers:['gitea','gitee'],
+    mcpBindings:{gitea:'engine',gitee:'engine'},
+  })
+  assert.equal(saved.status,200,saved.data.error)
+  const cfgId=required(saved.data.configs.find(c=>c.name==='Scoped')).id
+
+  const created=await call('POST','/sessions',{engine:'codex',profileId:'default',cwd:dir,configId:cfgId})
+  assert.equal(created.status,201,created.data.error)
+  const path='/sessions/'+created.data.id
+
+  type McpInfo = { summary: { canAddToConfig?: boolean; canReconnect?: boolean; hasActiveAdapter?: boolean; copySources?: Record<string,string>; selectedServers?: string[]; missingServers?: string[] } }
+  const info1=await call<McpInfo>('GET',path+'/mcp')
+  assert.equal(info1.status,200)
+  assert.equal(info1.data.summary.canAddToConfig,true)
+  assert.equal(info1.data.summary.canReconnect,true)
+  assert.equal(info1.data.summary.hasActiveAdapter,true)
+  assert.deepEqual(info1.data.summary.copySources,{gitea:'agy'})
+  assert.deepEqual(info1.data.summary.missingServers,['gitea'])
+
+  // Add host MCP 'extra' to current named config directly from session /mcp-config.
+  const startsBeforeAdd=engine.starts.length
+  const added=await call('POST',path+'/mcp-config',{action:'add-mcp',name:'extra'})
+  assert.equal(added.status,200,added.data.error)
+  assert.ok(engine.starts.length>startsBeforeAdd)
+  assert.equal(last(engine.starts).extraArgs,undefined)
+  const info2=await call<McpInfo>('GET',path+'/mcp')
+  assert.deepEqual(info2.data.summary.selectedServers,['gitea','gitee','extra'])
+
+  // Idle reconnect reloads adapter cleanly.
+  const startsBeforeReconnect=engine.starts.length
+  const reconnected=await call('POST',path+'/reconnect',{})
+  assert.equal(reconnected.status,200,reconnected.data.error)
+  assert.equal(engine.starts.length,startsBeforeReconnect+1)
+
+  // Busy session refuses reconnect and mcp-config edit.
+  await call('POST',path+'/prompt',{text:'busy'})
+  assert.equal((await call('POST',path+'/reconnect',{})).status,409)
+  assert.equal((await call('POST',path+'/mcp-config',{action:'add-mcp',name:'extra'})).status,409)
+  last(engine.turns).resolve({stopReason:'end_turn'})
+  await setImmediate()
+})
+
+test('Claude temporary lease .claude.json is read-only on POSIX and cleans up on dispose',async t=>{
+  const { prepareClaudeConfigDirectory } = await import('../server/claude-config-directory.mjs')
+  const { stat } = await import('node:fs/promises')
+  const root = await mkdtemp(join(tmpdir(), 'dchat-claude-lease-ro-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const nativeRoot = join(root, '.claude')
+  await mkdir(nativeRoot, { recursive: true, mode: 0o700 })
+  await writeFile(join(nativeRoot, 'settings.json'), '{}')
+  const lease = await prepareClaudeConfigDirectory({
+    parent: root,
+    nativeRoot,
+    skills: [],
+    mcpServers: { docs: { command: 'docs-bin' } },
+  })
+  const mcpPath = join(lease.directory, '.claude.json')
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(mcpPath)).mode & 0o777, 0o400)
+  }
+  await lease.dispose()
+  await assert.rejects(() => stat(mcpPath), { code: 'ENOENT' })
 })

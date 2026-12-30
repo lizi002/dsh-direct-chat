@@ -146,3 +146,22 @@ console.log(JSON.stringify(process.argv.slice(2)))
   assert.ok(args.includes('--ephemeral') && args.includes('read-only'))
   assert.ok(args.includes('selected'))
 })
+
+test('DSH handoff summary forwards auxiliary reasoningEffort to llm.stream', async () => {
+  let receivedEffort: string | undefined
+  let receivedModel: string | undefined
+  const result = await generateSourceModelSummary({
+    ...input,
+    dshBinding: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' },
+    llm: {
+      async *stream(options) {
+        receivedModel = `${options.provider}/${options.model}`
+        receivedEffort = options.reasoningEffort
+        yield { type: 'text-delta', index: 0, text: '## Goal & Scope\nDone' } as const
+      },
+    },
+  })
+  assert.equal(receivedModel, 'deepseek-official/deepseek-flash')
+  assert.equal(receivedEffort, 'low')
+  assert.equal(result.model, 'deepseek-official/deepseek-flash')
+})

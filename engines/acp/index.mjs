@@ -71,11 +71,11 @@ function safeSubdir(subdir) {
   }
   return cleaned;
 }
-function createSkillsDirAdapter(skillsDir, pendingMcp) {
+function createSkillsDirAdapter(skillsDir, pendingMcp, allowDsh = false) {
   const subdir = typeof skillsDir === "function" ? "" : safeSubdir(skillsDir.subdir);
   const symlinkType = process.platform === "win32" ? "junction" : "dir";
   return {
-    supportsSource: ({ kind }) => kind !== "dsh",
+    supportsSource: ({ kind }) => kind !== "dsh" || allowDsh,
     prepareLaunch({ skills, mcpServers }) {
       const root = mkdtempSync(join(tmpdir(), "dsh-acp-skills-"));
       const token = randomUUID();
@@ -151,7 +151,7 @@ function createAcpEngine(options) {
     throw new Error("createAcpEngine requires a non-empty command");
   }
   const pendingMcp = /* @__PURE__ */ new Map();
-  const resolvedConfigAdapter = sessionConfigAdapter ?? (skillsDir ? createSkillsDirAdapter(skillsDir, pendingMcp) : void 0);
+  const resolvedConfigAdapter = sessionConfigAdapter ?? (skillsDir ? createSkillsDirAdapter(skillsDir, pendingMcp, Boolean(options.dshProtocol)) : void 0);
   const resolvedHistory = history ?? (acpHistory ? createAcpHistory({
     label,
     command,

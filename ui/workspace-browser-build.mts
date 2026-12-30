@@ -10,8 +10,8 @@ export function replaceExact(source: string, before: string, after: string, labe
 
 export function patchWorkspaceBrowser(source: string) {
   source = replaceExact(source,
-    "import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'",
-    "import { ProjectRowItem, SearchResultItem, SessionNodeItem, timeLabel } from './Rows.tsx'\nimport RowsCss from './Rows.module.css'\nconst directChatClock = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' })\nfunction directChatFormatTime(at: number) { return Number.isFinite(at) && at > 0 && at <= 8.64e15 ? directChatClock.format(at) : undefined }",
+    "import { ProjectRowItem, SessionNodeItem } from './Rows.tsx'",
+    "import { ProjectRowItem, SessionNodeItem, timeLabel } from './Rows.tsx'\nimport RowsCss from './Rows.module.css'\nconst directChatClock = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' })\nfunction directChatFormatTime(at: number) { return Number.isFinite(at) && at > 0 && at <= 8.64e15 ? directChatClock.format(at) : undefined }",
     'WorkspaceBrowser imports')
   source = replaceExact(source,
     'function SessionTree({\n  list,',
@@ -70,12 +70,12 @@ export function patchWorkspaceBrowser(source: string) {
     '        {wide && !searchExpanded && extension?.renderToolbar?.()}\n        <div className={clsx(css.headerActions, wide && searchExpanded && css.headerActionsHidden)}>',
     'WorkspaceBrowser toolbar')
   source = replaceExact(source,
-    '              <FlatList\n                useSessionAccess={useSessionAccess}',
-    '              <FlatList\n                extension={extension}\n                useSessionAccess={useSessionAccess}',
+    '            <FlatList\n              useSessionAccess={useSessionAccess}',
+    '            <FlatList\n              extension={{ ...extension, query: normalizedQuery }}\n              useSessionAccess={useSessionAccess}',
     'WorkspaceBrowser FlatList')
   source = replaceExact(source,
-    '              <SessionTree\n                useSessionAccess={useSessionAccess}',
-    '              <SessionTree\n                extension={{ ...extension, orderBy }}\n                useSessionAccess={useSessionAccess}',
+    '            <SessionTree\n              useSessionAccess={useSessionAccess}',
+    '            <SessionTree\n              extension={{ ...extension, orderBy }}\n              useSessionAccess={useSessionAccess}',
     'WorkspaceBrowser SessionTree')
   source = replaceExact(source, 'function ViewOptionsMenu({ groupBy,', 'function ViewOptionsMenu({ extension, groupBy,', 'Agent menu props')
   source = replaceExact(source, '      <ViewOptionsMenu', '      <ViewOptionsMenu extension={extension}', 'Agent menu')
@@ -85,9 +85,8 @@ export function patchWorkspaceBrowser(source: string) {
     "icon: <IconArchiveCheckOutlineRegular /> },\n        ...extension.agentItems,", 'Agent choices')
   source = replaceExact(source, "    if (id === 'workspace' ||", "    if (id.startsWith('agent:')) extension.setAgent(id.slice(6))\n    else if (id === 'workspace' ||", 'Agent selection')
   source = replaceExact(source, '[onArchivedFilterPick, onGroupPick, onOrderPick]', '[extension.setAgent, onArchivedFilterPick, onGroupPick, onOrderPick]', 'Agent selection dependencies')
-  source = replaceExact(source, "{wide && (normalizedQuery !== ''", "{wide && (normalizedQuery !== '' && !extension.directOnly", 'Agent search results')
-  source = replaceExact(source, ": groupBy === 'flat'", ": groupBy === 'flat' || (normalizedQuery && extension.directOnly)", 'Filtered search list')
-  source = replaceExact(source, '<FlatList\n                extension={extension}', '<FlatList\n                extension={{ ...extension, query: normalizedQuery }}', 'Filtered search query')
+  source = replaceExact(source, "{wide && normalizedQuery !== '' && (", "{wide && normalizedQuery !== '' && !extension.directOnly && (", 'Agent search results')
+  source = replaceExact(source, "{wide && normalizedQuery === '' && (groupBy === 'flat'", "{wide && (normalizedQuery === '' || extension.directOnly) && ((groupBy === 'flat' || (normalizedQuery !== '' && extension.directOnly))", 'Filtered search list')
   source = replaceExact(source, 'extension?.flat(nativeRows, rowState.archivedFilter)', 'extension?.flat(nativeRows, rowState.archivedFilter, extension.query)', 'Filter direct matches')
   return patchSessionGroupBrowser(source, replaceExact)
 }

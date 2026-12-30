@@ -151,7 +151,8 @@ test('a rejected handoff target leaves no export and cannot remove an earlier ha
 for (const failAt of ['context','session','attach']) test(`handoff export ownership on ${failAt} failure`, async t => {
   let seeded = false
   const { call, dir, store, unload, mount } = await fixture(t, { claude:{}, codex:{} }, undefined, [], {
-    agents:{ create() { seeded = true } },
+    sessionData:{ async create(id: string, meta: object, opts: object) { return { id, meta, opts } } },
+    agents:{ createFromData() { seeded = true } },
     workspaceRegistry:{ create() { return { attachSession() { throw new Error('fixture attach failure') } } } },
   })
   const id = randomUUID(), root = join(store, 'handoffs')

@@ -7,6 +7,7 @@ const maxReadLineChars = 500;
 const maxSearchPaths = 100;
 const maxSearchMatches = 100;
 const maxToolErrorChars = 2048;
+const maxToolOutputChars = 16 * 1024;
 function isSafeInteger(value) {
   return Number.isSafeInteger(value);
 }
@@ -117,6 +118,12 @@ function toolErrorText(error) {
   const cleaned = error.replace(/<\/?tool_use_error>/gi, "").trim();
   return cleaned ? linePrefix(cleaned, maxToolErrorChars, cleaned.length !== error.length) : void 0;
 }
+function toolOutputText(output) {
+  if (typeof output !== "string") return void 0;
+  const trimmed = output.trim();
+  if (!trimmed) return void 0;
+  return trimmed.length <= maxToolOutputChars ? copyExcerpt(trimmed) : textPrefix(trimmed, maxToolOutputChars);
+}
 function activity(kind, locations = [], extra) {
   const paths = toolLocations(locations);
   return { kind, ...paths.length ? { locations: paths } : {}, ...extra };
@@ -129,6 +136,7 @@ export {
   toolDiffs,
   toolErrorText,
   toolLocations,
+  toolOutputText,
   toolRead,
   toolSearch
 };

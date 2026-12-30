@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url'
 import { nativeId } from '../server/native-history.mjs'
 
 type Message = {role:string; text:string}
-type Snapshot = {messages:Message[]; observedAgentStatus?:string; busy?:boolean; nativeConflict?:boolean; capabilities?:{readOnly:boolean}}
+type Snapshot = {messages:Message[]; observedAgentStatus?:string; busy?:boolean; nativeConflict?:boolean; nativeConflictInfo?:{kind:string; webTurns:number; cliTurns:number; divergedAtTurn?:number; divergedNativeIndex?:number}; conflict?:{kind:string; webTurns:number; cliTurns:number; divergedAtTurn?:number; divergedNativeIndex?:number}; capabilities?:{readOnly:boolean}}
 type NativeRecord = Snapshot & {id:string; remoteId:string; engine:string; cwd:string; updatedAt:number;
   nativeParent?:string; parentId?:string; nativeTitle?:string; status?:string; resumable?:boolean; agentId?:string}
 type Resume = {resumeId:string; context:string[]}
@@ -225,6 +225,23 @@ test('web and imported sessions synchronize terminal history and resume the same
     await writeFile(terminalEntry.file, 'branch')
     assert.equal((await call('POST', `${path}/sync-native`)).data.status, 'conflict')
     assert.deepEqual((await call('GET', path)).data.messages, saved)
+    const preview = await call('POST', `${path}/native-preview`)
+    assert.equal(preview.data.conflict?.kind, 'user_diverged')
+    assert.equal(preview.data.conflict?.divergedAtTurn, 2)
+    assert.equal(preview.data.conflict?.divergedNativeIndex, 1)
+    // Assistant-only drift (all user prompts match) auto-reconciles without conflict while keeping web attachments.
+    terminalEntry.messages = [
+      { role: 'user', text: 'from web' },
+      { role: 'assistant', text: 'cli formatted answer' },
+      { role: 'user', text: 'terminal follow-up' },
+      { role: 'assistant', text: 'done' },
+    ]
+    await writeFile(terminalEntry.file, 'assistant-drift')
+    assert.equal((await call('POST', `${path}/sync-native`)).data.status, 'synced')
+    const reconciled = await call('GET', path)
+    assert.equal(reconciled.data.nativeConflict, false)
+    assert.equal(reconciled.data.messages[1].text, 'cli formatted answer')
+    assert.deepEqual((reconciled.data.messages[0] as { attachments?: unknown }).attachments, webMessage.attachments)
   })
 
   for (const key of ['codex', 'agy', 'isolated']) {

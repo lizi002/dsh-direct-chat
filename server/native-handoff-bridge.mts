@@ -18,7 +18,7 @@ type HandoffMessageSource = {
   sourceTitle: string | undefined
 }
 
-declare module '@deepseek-ai/dsh-llm/message' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'direct-chat:handoff': HandoffMessageSource
   }

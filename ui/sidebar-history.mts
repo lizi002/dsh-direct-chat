@@ -23,7 +23,7 @@ export type DirectNode<Row extends DirectRow = DirectRow> = {
 type SidebarRow = (HostRow & { directChat?: undefined }) | DirectNode
 type LiveState = 'done' | 'running' | 'error' | 'attention'
 type Painted = { liveState?: LiveState; failureLabel?: string }
-export type Workspace = { workspaceId: string; path: string; title?: string; createdAt?: Timestamp }
+export type Workspace = { workspaceId: string; path: string; paths?: readonly string[]; title?: string; createdAt?: Timestamp }
 export type ArchiveFilter = 'default' | 'show' | 'only' | 'hide'
 export type OrderBy = 'manual' | 'updated'
 type GroupRows<Row> = { expanded: boolean; sessions: readonly Row[]; foldedMembers?: readonly Row[] }
@@ -77,7 +77,7 @@ export function sessionGroupsByCwd<Group extends Pick<SessionGroup, 'cwd'>>(grou
   return byCwd
 }
 
-export function sidebarNativeGroupTarget(session: HostRow | null | undefined, workspace: Pick<Workspace, 'path'> | null | undefined,
+export function sidebarNativeGroupTarget(session: HostRow | null | undefined, workspace: Pick<Workspace, 'path' | 'paths'> | null | undefined,
   byCwd: ReadonlyMap<string, readonly SessionGroup[]>) {
   if (!session || session.blank) return null
   const cwd = workspace?.path || session.cwd
@@ -89,14 +89,19 @@ export function sidebarNativeGroupTarget(session: HostRow | null | undefined, wo
 
 export function sessionGroupCandidates(group: Pick<SessionGroup, 'id' | 'cwd'>, definitions: readonly SessionGroup[],
   directRows: readonly DirectRow[], nativeSessions: Readonly<Record<string, HostRow>>,
-  nativeWorkspaces: ReadonlyMap<string, Pick<Workspace, 'path'>>, archivedNativeIds: ReadonlySet<string>) {
+  nativeWorkspaces: ReadonlyMap<string, Pick<Workspace, 'path' | 'paths'>>, archivedNativeIds: ReadonlySet<string>,
+  matchCwds?: ReadonlySet<string>) {
   const cwd = normalizeCwdKey(group.cwd)
+  const matches = (path: unknown) => {
+    const key = normalizeCwdKey(path)
+    return key === cwd || Boolean(matchCwds?.has(key))
+  }
   const names = new Map(definitions.map(item => [item.id, item.name]))
   const nativeGroups = new Map(definitions.flatMap(item => item.nativeIds.map<[string, string]>(id => [id, item.id])))
   const rows: { kind: 'direct' | 'native'; id: string; title?: string; engine?: string; updatedAt: number; groupId?: string; groupName?: string }[] = []
   function add(source: { kind: 'direct'; row: DirectRow } | { kind: 'native'; row: HostRow }, path: unknown, groupId: string | undefined, archived?: boolean) {
     const { kind, row } = source
-    if (row.blank || (kind === 'direct' && (row.isChild || row.parentId)) || row.origin === 'subagent' || normalizeCwdKey(path) !== cwd) return
+    if (row.blank || (kind === 'direct' && (row.isChild || row.parentId)) || row.origin === 'subagent' || !matches(path)) return
     if (archived && groupId !== group.id) return
     rows.push({ kind, id: row.id, title: row.title, engine: kind === 'native' ? 'native' : row.engine, updatedAt: time(row), groupId, groupName: groupId === undefined ? undefined : names.get(groupId) })
   }
@@ -183,19 +188,20 @@ function higherState(current: LiveState | undefined, candidate: LiveState | unde
   return (candidate === undefined ? 0 : priority[candidate]) > (current === undefined ? 0 : priority[current]) ? candidate : current
 }
 
-function nativeState(row: HostRow, failures: Pick<ReadonlySet<string>, 'has'>): LiveState | undefined {
+function nativeState(row: HostRow, failures: Pick<ReadonlySet<string>, 'has'>,
+  nativeAttention?: Pick<ReadonlySet<string>, 'has'>): LiveState | undefined {
   if (row.archived || row.blank) return undefined
-  if (row.pendingInteraction) return 'attention'
+  if (row.pendingInteraction || nativeAttention?.has(row.id)) return 'attention'
   if (failures.has(row.id)) return 'error'
   if (row.running || (row.runningSubagentCount ?? 0) > 0) return 'running'
   if (row.completed) return row.failed ? 'error' : 'done'
 }
 
 export function paintNativeRows<Row extends SidebarRow>(rows: readonly Row[], failures: Pick<ReadonlySet<string>, 'has'>,
-  failureLabel?: string): (Row & Painted)[] {
+  failureLabel?: string, nativeAttention?: Pick<ReadonlySet<string>, 'has'>): (Row & Painted)[] {
   return rows.map(row => {
     if (row.directChat) return row
-    const liveState = nativeState(row, failures)
+    const liveState = nativeState(row, failures, nativeAttention)
     if (!liveState) return row
     return liveState === 'error' ? { ...row, liveState, failureLabel } : { ...row, liveState }
   })
@@ -221,24 +227,25 @@ export function directWorkspaceStates(items: readonly (Pick<DirectRow, 'id' | 'c
 export function paintSidebarGroup<Row extends SidebarRow>(group: WorkspaceRows<Row>, failures: Pick<ReadonlySet<string>, 'has'>,
   directStates: ReadonlyMap<string, LiveState | undefined>, failureLabel?: string,
   directSessionStates?: ReadonlyMap<string, { state?: LiveState }>, activeDirectId?: string | null,
+  nativeAttention?: Pick<ReadonlySet<string>, 'has'>,
 ): WorkspaceRows<Row & Painted> {
   if (group.expanded) {
     const sessionGroups = group.sessionGroups?.map(section => {
-      if (section.expanded) return { ...section, sessions: paintNativeRows(section.sessions, failures, failureLabel) }
+      if (section.expanded) return { ...section, sessions: paintNativeRows(section.sessions, failures, failureLabel, nativeAttention) }
       let liveState: LiveState | undefined
       for (const row of section.foldedMembers) {
         const directId = row.directChat?.id
-        const state = directId ? directSessionStates?.get(directId)?.state : nativeState(row, failures)
+        const state = directId ? directSessionStates?.get(directId)?.state : nativeState(row, failures, nativeAttention)
         if (row.archived || (directId && directId === activeDirectId && (state === 'done' || state === 'error'))) continue
         liveState = higherState(liveState, state)
       }
       return liveState ? { ...section, liveState } : section
     })
-    return { ...group, sessions: paintNativeRows(group.sessions, failures, failureLabel), ...(sessionGroups ? { sessionGroups } : {}) }
+    return { ...group, sessions: paintNativeRows(group.sessions, failures, failureLabel, nativeAttention), ...(sessionGroups ? { sessionGroups } : {}) }
   }
   const cwd = group.cwd
   let liveState = cwd === undefined ? undefined : directStates.get(normalizeCwdKey(cwd))
-  for (const row of group.foldedMembers ?? []) liveState = higherState(liveState, nativeState(row, failures))
+  for (const row of group.foldedMembers ?? []) liveState = higherState(liveState, nativeState(row, failures, nativeAttention))
   for (const path of group.foldedCwds ?? []) liveState = higherState(liveState, directStates.get(path))
   return liveState ? { ...group, liveState } : group
 }
@@ -283,25 +290,53 @@ function partitionWorkspaceSessions(group: ProjectedWorkspace, definitions: read
   return { ...group, sessions, sessionGroups }
 }
 
+function workspacePathOwners(workspaces: readonly Pick<Workspace, 'workspaceId' | 'path' | 'paths'>[]) {
+  const ownerByCwd = new Map<string, string>()
+  const canonicalByWorkspace = new Map<string, string>()
+  const ownedCwdsByWorkspace = new Map<string, string[]>()
+  for (const workspace of workspaces) {
+    const primary = normalizeCwdKey(workspace.path)
+    if (!primary) continue
+    canonicalByWorkspace.set(workspace.workspaceId, primary)
+    if (!ownerByCwd.has(primary)) ownerByCwd.set(primary, workspace.workspaceId)
+  }
+  for (const workspace of workspaces) {
+    for (const raw of workspace.paths ?? []) {
+      const key = normalizeCwdKey(raw)
+      if (key && !ownerByCwd.has(key)) ownerByCwd.set(key, workspace.workspaceId)
+    }
+  }
+  for (const [key, workspaceId] of ownerByCwd) {
+    const list = ownedCwdsByWorkspace.get(workspaceId)
+    if (list) list.push(key)
+    else ownedCwdsByWorkspace.set(workspaceId, [key])
+  }
+  return { ownerByCwd, canonicalByWorkspace, ownedCwdsByWorkspace }
+}
+
 function redistributeLooseSessions(nativeGroups: readonly HostWorkspace[], definitionsByCwd: ReadonlyMap<string, readonly SessionGroup[]>,
-  registered: ReadonlySet<string>, currentId?: string | null) {
+  ownerByCwd: ReadonlyMap<string, string>, canonicalByWorkspace: ReadonlyMap<string, string>, currentId?: string | null) {
   const transfers = new Map<string, HostRow[]>()
   if (!definitionsByCwd.size) return { nativeGroups, transfers }
-  const nativePaths = new Map<string, string>()
+  const nativeWorkspaces = new Map<string, string>()
   for (const [cwd, definitions] of definitionsByCwd) {
-    if (!registered.has(cwd)) continue
-    for (const definition of definitions) for (const id of definition.nativeIds) nativePaths.set(id, cwd)
+    const owner = ownerByCwd.get(cwd)
+    if (!owner) continue
+    for (const definition of definitions) for (const id of definition.nativeIds) nativeWorkspaces.set(id, owner)
   }
   nativeGroups = nativeGroups.flatMap(group => {
     if (group.workspaceId !== undefined) return [group]
     const members = group.expanded ? group.sessions : group.foldedMembers ?? []
     const remaining = members.filter(row => {
-      const cwd = nativePaths.get(row.id)
-      if (row.blank || !cwd || normalizeCwdKey(row.cwd) !== cwd) return true
+      const owner = nativeWorkspaces.get(row.id)
+      const rowOwner = ownerByCwd.get(normalizeCwdKey(row.cwd))
+      if (row.blank || !owner || rowOwner !== owner) return true
+      const canonical = canonicalByWorkspace.get(owner)
+      if (!canonical) return true
       const transferred = { ...row, sidebarNativeAccountKey: group.key }
-      const rows = transfers.get(cwd)
+      const rows = transfers.get(canonical)
       if (rows) rows.push(transferred)
-      else transfers.set(cwd, [transferred])
+      else transfers.set(canonical, [transferred])
       return false
     })
     const removed = members.length - remaining.length
@@ -343,18 +378,29 @@ export function projectSidebarGroups(nativeGroups: readonly HostWorkspace[], wor
   // Moving the last loose member into a session group can remove the host bucket.
   const loose = nativeGroups.find(group => group.workspaceId === undefined)
   const ungroupedKey = loose?.key ?? options.ungroupedKey ?? ''
-  const registered = new Set(workspaces.map(workspace => normalizeCwdKey(workspace.path)))
-  const redistributed = redistributeLooseSessions(nativeGroups, definitionsByCwd, registered, options.currentId)
+  const { ownerByCwd, canonicalByWorkspace, ownedCwdsByWorkspace } = workspacePathOwners(workspaces)
+  const registered = new Set(ownerByCwd.keys())
+  const redistributed = redistributeLooseSessions(nativeGroups, definitionsByCwd, ownerByCwd, canonicalByWorkspace, options.currentId)
   nativeGroups = redistributed.nativeGroups
   const nativeById = new Map(nativeGroups.map(group => [group.workspaceId, group]))
   const expanded = new Set(expandedGroups)
   const groups: ProjectedWorkspace[] = []
   for (const workspace of workspaces) {
     const wsCwdKey = normalizeCwdKey(workspace.path)
-    const definitions = definitionsByCwd.get(wsCwdKey) ?? []
+    const ownedCwds = ownedCwdsByWorkspace.get(workspace.workspaceId) ?? (wsCwdKey ? [wsCwdKey] : [])
+    const secondaryCwds = ownedCwds.filter(key => key !== wsCwdKey)
+    const seenGroupIds = new Set<string>()
+    const definitions: SessionGroup[] = []
+    for (const key of ownedCwds) {
+      for (const def of definitionsByCwd.get(key) ?? []) {
+        if (seenGroupIds.has(def.id)) continue
+        seenGroupIds.add(def.id)
+        definitions.push(def)
+      }
+    }
     const incoming = redistributed.transfers.get(wsCwdKey) ?? []
-    const rows = sidebarRowsForCwd(byCwd, workspace.path).filter(row => sidebarRowVisible(row, filter))
-    const hasDraft = activeDraft !== null && draftCwdKey === wsCwdKey
+    const rows = ownedCwds.flatMap(key => (byCwd.get(key) ?? []).filter(row => sidebarRowVisible(row, filter)))
+    const hasDraft = activeDraft !== null && ownerByCwd.get(draftCwdKey) === workspace.workspaceId
     const effectiveRows = hasDraft ? [activeDraft, ...rows] : rows
     const native = nativeById.get(workspace.workspaceId)
     if (!native && !effectiveRows.length && !incoming.length && !(showEmpty && definitions.length)) continue
@@ -379,6 +425,7 @@ export function projectSidebarGroups(nativeGroups: readonly HostWorkspace[], wor
     groups.push(partitionWorkspaceSessions({
       ...group,
       expanded: isExpanded,
+      ...(secondaryCwds.length ? { foldedCwds: [...new Set([...(group.foldedCwds ?? []), ...secondaryCwds])] } : {}),
       ...(hasDraft || containsIncoming ? { containsCurrent: true } : {}),
       ...(incoming.length && !isExpanded ? { foldedMembers: nativeRows } : {}),
       latestSessionUpdate: Math.max(latestSessionTime(rows), latestSessionTime(incoming), nativeLatest),
@@ -429,7 +476,9 @@ function applyGroupChange(byCwd: ReadonlyMap<string, readonly SessionSummary[]>,
     const groupId = input.action === 'move' && input.kind === 'direct' && row.id === input.sessionId
       ? input.groupId : row.sessionGroup?.id
     const group = groupId == null ? undefined : byId.get(groupId)
-    if (group && normalizeCwdKey(group.cwd) === cwd) {
+    if (group && (normalizeCwdKey(group.cwd) === cwd ||
+      (input.action === 'move' && input.kind === 'direct' && row.id === input.sessionId && input.groupId === group.id) ||
+      (input.action !== 'remove' && row.sessionGroup?.id === group.id))) {
       if (row.sessionGroup?.id === group.id && row.sessionGroup.name === group.name) return row
       return { ...row, sessionGroup: { id: group.id, name: group.name } }
     }

@@ -201,6 +201,7 @@ async function checkWorkspaceSelection(page: Page, home: string, messages: Retur
   }
   await page.locator('article.dchat-message').getByText(first, {exact:true}).click({timeout:5000})
   await browse.waitFor({timeout:5000})
+  await panel.locator('.dchat-preview-code-viewer .cm-editor:visible').waitFor({timeout:10000})
   await panel.locator('[data-dockkit-add-tab]').click({timeout:5000})
   await panel.getByText('浏览当前工作区目录与文件',{exact:true}).click({timeout:5000})
   await selected(first)
@@ -219,7 +220,8 @@ async function checkWorkspaceSelection(page: Page, home: string, messages: Retur
   }
   await page.setViewportSize({width:1280, height:800})
   await panel.locator('.dchat-files-row[title="preview.pdf"]:visible').click({timeout:5000})
-  await panel.locator('canvas[aria-label="PDF 第 1 页"]:visible').waitFor({timeout:10000})
+  await panel.locator('[data-pdf-preview] [aria-label="PDF 第 1 页"] canvas:visible').waitFor({timeout:10000})
+  await panel.locator('[data-document-zoom-controls]').waitFor({timeout:5000})
   await browse.click({timeout:5000})
   await panel.locator('.dchat-files-row[title="preview.csv"]:visible').click({timeout:5000})
   await panel.locator('[data-excel-preview] canvas:visible').first().waitFor({timeout:10000})

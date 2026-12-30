@@ -4,7 +4,9 @@
     "target": "ES2022",
     "strict": true,
     "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
     "noEmit": true,
+    "skipLibCheck": true,
     "types": ["node"],
     "lib": ["ES2022", "ES2023.Array", "ES2024.Collection", "ES2024.Promise", "ES2024.String"]
   },

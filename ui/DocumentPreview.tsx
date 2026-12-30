@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ComponentType, CSSProperties, ReactNode } from 'react'
-import { Button, CodeBlock, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { ComponentType, CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
+import { CodeBlock, DOCUMENT_ZOOM, StateDot, ZoomControls, type ZoomControlsHandle } from '@deepseek-ai/dsh-client-ui-primitives'
+import { createHtmlDocument, packHtml, type ReadHtmlAsset } from './html-preview.mts'
 
 type Translate = (key: string, params?: Record<string, unknown>) => string
 type DocumentProps = { url: string; t: Translate }
@@ -9,24 +10,29 @@ type DocumentResult = { url: string } & (
 )
 type GetModules = () => { importChunk(plugin: string, chunk: string): Promise<unknown> } | null | undefined
 type Zoom = { kind: 'fit-width' } | { kind: 'fixed'; scale: number }
-type PdfView = { page: number; zoom?: Zoom }
+type PdfPosition = { readonly page: number; readonly top?: number; readonly left?: number }
+type PdfView = { readonly position: PdfPosition; readonly zoom?: Zoom; readonly failedPages?: readonly number[] }
+type ZoomApplyOptions = { readonly origin?: { readonly clientX: number; readonly clientY: number }; readonly autoFit?: boolean }
 type ViewportProps = {
-  preference: Zoom; intrinsicWidth?: number; horizontalInset: number
-  labels: { controls: string; out: string; into: string; fitWidth: string; value(percent: number): string }
+  preference: Zoom; intrinsicWidth?: number; horizontalInset?: number
+  labels: { controls: string; menu?: string; out: string; into: string; fitWidth: string; value(percent: number): string }
+  signal?: AbortSignal
   onPreference(zoom: Zoom): void
-  onRenderZoom(zoom: number): void
-  scrollportRef(node: HTMLDivElement | null): void
+  applyZoom?(zoom: number, options?: ZoomApplyOptions): void
   children: ReactNode
 }
 type PdfBodyProps = {
   content: { kind: 'bytes'; data: Uint8Array<ArrayBuffer> }
   useTabInfo(): { tab: { id: string; signal: AbortSignal } }
   useStore<T>(selector: (state: { byTab: Record<string, PdfView> }) => T): T
-  actions: { page(id: string, page: number): void; zoom(id: string, zoom: Zoom): void }
-  retainTab(id: string): void
+  actions: {
+    position(id: string, position: PdfPosition): void
+    zoom(id: string, zoom: Zoom): void
+    failPage(id: string, page: number): void
+    clearFailedPages(id: string): void
+  }
+  retainTab(id: string, signal: AbortSignal): void
   ZoomViewport: ComponentType<ViewportProps>
-  zoomSurfaceClass: string
-  scrollportRef: ViewportProps['scrollportRef']
   loading: ReactNode; t: Translate
 }
 type PdfRenderer = { Body: ComponentType<PdfBodyProps>; error?: never } | { error: string; Body?: never }
@@ -34,7 +40,7 @@ type PdfRenderer = { Body: ComponentType<PdfBodyProps>; error?: never } | { erro
 export const DocumentModulesContext = createContext<GetModules | null>(null)
 const previewModule = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview'
 const noRetain = () => {}
-const defaultView: PdfView = { page: 1 }
+const defaultView: PdfView = { position: { page: 1 } }
 const documentByteLimit = 64 * 1024 * 1024
 const documentErrors: Readonly<Record<number, string | undefined>> = { 403: 'file.denied', 404: 'file.missing', 409: 'document.changed', 413: 'document.tooLarge', 415: 'file.unsupported', 503: 'document.converterUnavailable' }
 
@@ -75,36 +81,100 @@ function htmlText(data: Uint8Array<ArrayBuffer>) {
   return new TextDecoder(encoding).decode(data)
 }
 
-const staticPolicy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'"
+type HtmlFrame = { data: Uint8Array<ArrayBuffer>; readAsset?: ReadHtmlAsset; url?: string; failed?: boolean }
 
-function staticHtml(text: string) {
-  const template = document.createElement('template')
-  template.innerHTML = text
-  const fragment = template.content
-  for (const element of fragment.querySelectorAll('script,iframe,frame,frameset,object,embed,base,meta,link,form,template')) element.remove()
-  for (const element of fragment.querySelectorAll('[href],[xlink\\:href],[ping]')) {
-    element.removeAttribute('href')
-    element.removeAttribute('xlink:href')
-    element.removeAttribute('ping')
-  }
-  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${staticPolicy}">${template.innerHTML}`
+function InteractiveHtmlPreview({ data, path, readAsset, t }: {
+  data: Uint8Array<ArrayBuffer>; path: string; readAsset?: ReadHtmlAsset; t: Translate
+}) {
+  const [frame, setFrame] = useState<HtmlFrame | null>(null)
+  useEffect(() => {
+    const request = new AbortController()
+    let url: string | undefined
+    void packHtml(htmlText(data), readAsset, request.signal).then(bundle => {
+      request.signal.throwIfAborted()
+      url = URL.createObjectURL(new Blob([createHtmlDocument(bundle)], { type: 'text/html' }))
+      if (!request.signal.aborted) setFrame({ data, readAsset, url })
+    }).catch(() => {
+      if (!request.signal.aborted) setFrame({ data, readAsset, failed: true })
+    })
+    return () => {
+      request.abort()
+      if (url !== undefined) URL.revokeObjectURL(url)
+    }
+  }, [data, readAsset])
+  if (frame?.data !== data || frame.readAsset !== readAsset) return <PreviewStatus t={t} />
+  if (frame.failed || !frame.url) return <PreviewStatus error="file.htmlFailed" t={t} />
+  return <iframe key={frame.url} className="dchat-document-html" title={path} src={frame.url}
+    sandbox="allow-scripts" referrerPolicy="no-referrer" data-html-preview />
 }
 
-export function TextDocumentPreview({ url, path, mode, t }: DocumentProps & { path: string; mode: 'preview' | 'code' }) {
+export function TextDocumentPreview({ url, path, mode, t, readAsset, renderCode }: DocumentProps & {
+  path: string; mode: 'preview' | 'code'; readAsset?: ReadHtmlAsset; renderCode?(code: string): ReactNode
+}) {
   const result = useDocumentBytes(url)
-  const text = useMemo(() => result?.data && htmlText(result.data), [result])
-  const document = useMemo(() => mode === 'preview' && text !== undefined ? staticHtml(text) : undefined, [mode, text])
-  if (text === undefined) return <PreviewStatus error={result?.error} t={t} />
-  if (mode === 'code') return <div className="dchat-preview-scroll">
+  const data = result?.data
+  const text = useMemo(() => data && htmlText(data), [data])
+  if (text === undefined || !data) return <PreviewStatus error={result?.error} t={t} />
+  if (mode === 'code') return renderCode ? <>{renderCode(text)}</> : <div className="dchat-preview-scroll">
     <CodeBlock lang={/\.html?$/i.test(path) ? 'html' : 'text'} code={text} lineNumbers copyLabel={t('copy')} copiedLabel={t('copied')} />
   </div>
-  return <iframe className="dchat-document-html" title={path} sandbox="" referrerPolicy="no-referrer" srcDoc={document} />
+  return <InteractiveHtmlPreview data={data} path={path} readAsset={readAsset} t={t} />
 }
 
-function PdfZoomViewport({ preference, intrinsicWidth, horizontalInset, labels, onPreference, onRenderZoom, scrollportRef, children }: ViewportProps) {
+const ZOOM_REVEAL_HEIGHT_PX = 96
+const ZOOM_HIDE_DELAY_MS = 1600
+const PINCH_SETTLE_DELAY_MS = 120
+
+function wheelDeltaUnit(mode: number, viewportHeight: number) {
+  return mode === 1 ? 16 : mode === 2 ? Math.max(1, viewportHeight) : 1
+}
+
+function PdfZoomViewport({ preference, intrinsicWidth, horizontalInset = 0, labels, signal, onPreference, applyZoom, children }: ViewportProps) {
   const scroll = useRef<HTMLDivElement>(null)
+  const controls = useRef<ZoomControlsHandle>(null)
   const [width, setWidth] = useState(0)
-  const bind = useCallback((node: HTMLDivElement | null) => { scroll.current = node; scrollportRef(node) }, [scrollportRef])
+  const [coarse] = useState(() => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches))
+  const [controlsVisible, setControlsVisible] = useState(coarse)
+  const [pinching, setPinching] = useState(false)
+  const pinchZoomRef = useRef<number | undefined>(undefined)
+  const pinchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const pointerInRevealZone = useRef(false)
+  const controlsActive = useRef(false)
+
+  const clearHide = useCallback(() => {
+    clearTimeout(hideTimer.current)
+    hideTimer.current = undefined
+  }, [])
+  const showControls = useCallback(() => {
+    clearHide()
+    setControlsVisible(true)
+  }, [clearHide])
+  const scheduleHide = useCallback(() => {
+    clearHide()
+    if (coarse || pointerInRevealZone.current || controlsActive.current || pinchTimer.current !== undefined) return
+    hideTimer.current = setTimeout(() => {
+      hideTimer.current = undefined
+      setControlsVisible(false)
+    }, ZOOM_HIDE_DELAY_MS)
+  }, [clearHide, coarse])
+  const handleActiveChange = useCallback((active: boolean) => {
+    controlsActive.current = active
+    if (active) showControls()
+    else scheduleHide()
+  }, [scheduleHide, showControls])
+  const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== 'mouse') { showControls(); return }
+    const inZone = event.clientY >= event.currentTarget.getBoundingClientRect().bottom - ZOOM_REVEAL_HEIGHT_PX
+    pointerInRevealZone.current = inZone
+    if (inZone) showControls()
+    else scheduleHide()
+  }, [scheduleHide, showControls])
+  const handlePointerLeave = useCallback(() => {
+    pointerInRevealZone.current = false
+    scheduleHide()
+  }, [scheduleHide])
+
   useLayoutEffect(() => {
     const node = scroll.current
     if (!node) return
@@ -115,20 +185,71 @@ function PdfZoomViewport({ preference, intrinsicWidth, horizontalInset, labels, 
     return () => observer.disconnect()
   }, [])
   const zoom = preference.kind === 'fit-width'
-    ? (intrinsicWidth && width ? Math.max(0.1, (width - horizontalInset) / intrinsicWidth) : 1)
+    ? (intrinsicWidth && width ? Math.min(1, Math.max(1, width - horizontalInset) / intrinsicWidth) : 1)
     : preference.scale
-  useEffect(() => onRenderZoom(zoom), [zoom, onRenderZoom])
-  const setZoom = (value: number) => onPreference({ kind: 'fixed', scale: Math.min(4, Math.max(0.2, value)) })
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
+  useEffect(() => {
+    if (!applyZoom || width <= 0 || pinchTimer.current !== undefined) return
+    applyZoom(zoom, { autoFit: preference.kind === 'fit-width' })
+  }, [applyZoom, preference.kind, width, zoom])
+
+  const setZoom = useCallback((value: number) => {
+    const clamped = Math.min(DOCUMENT_ZOOM.maximum, Math.max(DOCUMENT_ZOOM.minimum, value))
+    onPreference({ kind: 'fixed', scale: clamped })
+  }, [onPreference])
+  const fitWidth = useCallback(() => {
+    if (pinchTimer.current !== undefined) {
+      clearTimeout(pinchTimer.current)
+      pinchTimer.current = undefined
+      pinchZoomRef.current = undefined
+      setPinching(false)
+    }
+    onPreference({ kind: 'fit-width' })
+  }, [onPreference])
+
+  useEffect(() => {
+    const node = scroll.current
+    if (!node) return
+    const wheel = (event: WheelEvent) => {
+      if (!event.ctrlKey || signal?.aborted) return
+      event.preventDefault()
+      showControls()
+      const delta = Math.max(-40, Math.min(40, event.deltaY * wheelDeltaUnit(event.deltaMode, node.clientHeight)))
+      const base = pinchZoomRef.current ?? zoomRef.current
+      const minScale = Math.min(zoomRef.current, DOCUMENT_ZOOM.minimum)
+      const target = Math.min(DOCUMENT_ZOOM.maximum, Math.max(minScale, base * Math.exp(-delta * 0.01)))
+      pinchZoomRef.current = target
+      zoomRef.current = target
+      controls.current?.showZoom(target)
+      applyZoom?.(target, { origin: { clientX: event.clientX, clientY: event.clientY } })
+      setPinching(true)
+      clearTimeout(pinchTimer.current)
+      pinchTimer.current = setTimeout(() => {
+        pinchTimer.current = undefined
+        pinchZoomRef.current = undefined
+        setPinching(false)
+        onPreference({ kind: 'fixed', scale: zoomRef.current })
+        scheduleHide()
+      }, PINCH_SETTLE_DELAY_MS)
+    }
+    node.addEventListener('wheel', wheel, { passive: false })
+    return () => {
+      node.removeEventListener('wheel', wheel)
+      clearTimeout(pinchTimer.current)
+      clearHide()
+    }
+  }, [applyZoom, clearHide, onPreference, scheduleHide, showControls, signal])
+
   const style: CSSProperties & { '--dchat-document-zoom': number } = { '--dchat-document-zoom': zoom }
-  return <div className="dchat-document-pdf">
-    <div className="dchat-document-zoom" role="group" aria-label={labels.controls}>
-      <Button size="sm" aria-label={labels.out} onClick={() => setZoom(zoom / 1.25)}>−</Button>
-      <Button size="sm" onClick={() => onPreference({ kind: 'fit-width' })} title={labels.fitWidth}>
-        {preference.kind === 'fit-width' ? labels.fitWidth : labels.value(Math.round(zoom * 100))}
-      </Button>
-      <Button size="sm" aria-label={labels.into} onClick={() => setZoom(zoom * 1.25)}>+</Button>
+  return <div className="dchat-document-pdf" onPointerMove={handlePointerMove} onPointerLeave={handlePointerLeave}>
+    <div className="dchat-document-pdf-stage">
+      <div className="dchat-document-pdf-scroll" ref={scroll} data-document-zoom-mode={preference.kind} style={style}>{children}</div>
+      <ZoomControls ref={controls} zoom={zoom}
+        fit={{ label: labels.fitWidth, selected: !pinching && preference.kind === 'fit-width', onSelect: fitWidth }}
+        labels={{ ...labels, menu: labels.menu ?? labels.controls }}
+        visible={controlsVisible} onZoom={setZoom} onActiveChange={handleActiveChange} />
     </div>
-    <div className="dchat-document-pdf-scroll" ref={bind} data-document-zoom-mode={preference.kind} style={style}>{children}</div>
   </div>
 }
 
@@ -141,14 +262,29 @@ export function PdfPreview({ url, t }: DocumentProps) {
   const result = useDocumentBytes(url)
   const [renderer, setRenderer] = useState<PdfRenderer | null>(null)
   const [view, setView] = useState(defaultView)
-  const tab = useMemo(() => ({ id: url, signal: new AbortController().signal }), [url])
+  const { controller, tab } = useMemo(() => {
+    const c = new AbortController()
+    return { controller: c, tab: { id: url, signal: c.signal } }
+  }, [url])
+  useEffect(() => () => controller.abort(), [controller])
   const actions = useMemo<PdfBodyProps['actions']>(() => ({
-    page: (_id, page) => setView(previous => previous.page === page ? previous : { ...previous, page }),
+    position: (_id, position) => setView(previous =>
+      previous.position.page === position.page && previous.position.top === position.top && previous.position.left === position.left
+        ? previous : { ...previous, position }),
     zoom: (_id, zoom) => setView(previous => ({ ...previous, zoom })),
+    failPage: (_id, page) => setView(previous => {
+      const pages = previous.failedPages ?? []
+      if (pages.includes(page)) return previous
+      return { ...previous, failedPages: [...pages, page].sort((a, b) => a - b) }
+    }),
+    clearFailedPages: () => setView(previous => {
+      if (previous.failedPages === undefined) return previous
+      const { failedPages: _, ...rest } = previous
+      return rest
+    }),
   }), [])
   const useTabInfo = useCallback(() => ({ tab }), [tab])
   const useStore: PdfBodyProps['useStore'] = selector => selector({ byTab: { [tab.id]: view } })
-  const scrollportRef = useCallback(() => {}, [])
   useEffect(() => {
     let active = true
     Promise.resolve().then(() => getModules?.()?.importChunk(previewModule, 'client.pdf.js'))
@@ -161,8 +297,8 @@ export function PdfPreview({ url, t }: DocumentProps) {
   }, [getModules])
   if (!result?.data || !renderer?.Body) return <PreviewStatus error={result?.error ?? renderer?.error} t={t} />
   return <renderer.Body content={{ kind: 'bytes', data: result.data }} useTabInfo={useTabInfo} useStore={useStore}
-    actions={actions} retainTab={noRetain} ZoomViewport={PdfZoomViewport} zoomSurfaceClass="dchat-document-pdf-surface"
-    scrollportRef={scrollportRef} loading={<PreviewStatus t={t} />} t={(key, values) => t(`document.pdf.${key}`, values)} />
+    actions={actions} retainTab={noRetain} ZoomViewport={PdfZoomViewport}
+    loading={<PreviewStatus t={t} />} t={(key, values) => t(`document.pdf.${key}`, values)} />
 }
 
 export const documentCopy = {
@@ -171,9 +307,11 @@ export const documentCopy = {
     'document.rendererUnavailable': 'The document renderer could not be loaded.',
     'document.tooLarge': 'This document exceeds the preview limit.',
     'document.changed': 'The document changed. Refresh to see the latest version.',
-    'document.pdf.zoomControls': 'PDF zoom', 'document.pdf.zoomOut': 'Zoom out', 'document.pdf.zoomIn': 'Zoom in',
+    'document.pdf.zoomControls': 'PDF zoom', 'document.pdf.zoomMenu': 'Choose zoom',
+    'document.pdf.zoomOut': 'Zoom out', 'document.pdf.zoomIn': 'Zoom in',
     'document.pdf.zoomFitWidth': 'Fit width', 'document.pdf.zoomValue': '{percent}%',
-    'document.pdf.pageImage': 'PDF page {page}', 'document.pdf.rendering': 'Rendering page…',
+    'document.pdf.pageImage': 'PDF page {page}', 'document.pdf.pageFailed': 'PDF page {page} could not be displayed',
+    'document.pdf.rendering': 'Rendering page…',
     'document.pdf.failed': 'Could not render the PDF.', 'document.pdf.password': 'This PDF requires a password.',
     'document.pdf.workerFailed': 'The PDF renderer stopped.', 'document.pdf.unsupported': 'PDF contents are unavailable.',
     'document.pdf.retry': 'Retry',
@@ -183,9 +321,11 @@ export const documentCopy = {
     'document.rendererUnavailable': '无法加载文档渲染器。',
     'document.tooLarge': '此文档超过预览大小限制。',
     'document.changed': '文档已更改，请刷新查看最新内容。',
-    'document.pdf.zoomControls': 'PDF 缩放', 'document.pdf.zoomOut': '缩小', 'document.pdf.zoomIn': '放大',
+    'document.pdf.zoomControls': 'PDF 缩放', 'document.pdf.zoomMenu': '选择缩放比例',
+    'document.pdf.zoomOut': '缩小', 'document.pdf.zoomIn': '放大',
     'document.pdf.zoomFitWidth': '适应宽度', 'document.pdf.zoomValue': '{percent}%',
-    'document.pdf.pageImage': 'PDF 第 {page} 页', 'document.pdf.rendering': '正在渲染页面…',
+    'document.pdf.pageImage': 'PDF 第 {page} 页', 'document.pdf.pageFailed': 'PDF 第 {page} 页无法显示',
+    'document.pdf.rendering': '正在渲染页面…',
     'document.pdf.failed': '无法渲染 PDF。', 'document.pdf.password': '此 PDF 需要密码。',
     'document.pdf.workerFailed': 'PDF 渲染进程已停止。', 'document.pdf.unsupported': '无法读取 PDF 内容。',
     'document.pdf.retry': '重试',

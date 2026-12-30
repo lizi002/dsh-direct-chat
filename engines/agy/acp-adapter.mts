@@ -97,12 +97,12 @@ export async function startAgy(
   }
   const directory = resolve(cwd);
   const args = ['acp'];
-  if (geminiDirectory && !agyDsh) {
+  if (geminiDirectory) {
     args.push('--gemini-dir', geminiDirectory);
   }
   if (appDataDirectory) {
     // AGY interprets --app-data-dir relative to the selected .gemini directory.
-    const gemini = (geminiDirectory && !agyDsh) ? geminiDirectory : join(env?.HOME || homedir(), '.gemini');
+    const gemini = geminiDirectory || join(env?.HOME || homedir(), '.gemini');
     args.push('--app-data-dir', relative(gemini, appDataDirectory));
   }
   let spawnEnv = env ? { ...process.env, ...env } : undefined;

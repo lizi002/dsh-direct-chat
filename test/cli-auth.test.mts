@@ -260,3 +260,39 @@ test('resolveCliCommand resolves Windows .cmd and .exe binaries from PATH', asyn
   assert.equal(resolveCliCommand('agy', minimalEnv, 'win32').resolvedPath, join(agyFallbackDir, 'agy.exe'))
   assert.equal(resolveCliCommand('codex', minimalEnv, 'win32').resolvedPath, join(codexNewExtDir, 'codex.exe'))
 })
+
+test('Codex updateCli treats an interrupted update as succeeded when the CLI version already advanced', async t => {
+  const { directory, env } = await fixture(t)
+  const stateFile = join(directory, 'codex-version.txt')
+  await writeFile(stateFile, '0.179.0')
+  await writeCli(directory, 'codex', `
+const { readFileSync, writeFileSync } = require('node:fs')
+const args = process.argv.slice(2)
+if (args[0] === '--version') {
+  console.log('codex-cli ' + readFileSync(${JSON.stringify(stateFile)}, 'utf8'))
+} else if (args[0] === 'update') {
+  writeFileSync(${JSON.stringify(stateFile)}, '0.180.0')
+  console.log('Codex CLI 0.180.0 installed successfully.')
+  console.error('Updating the background server... operation interrupted')
+  process.exit(1)
+} else process.exit(2)
+`)
+  const result = await codexCliAdmin.updateCli({ env })
+  assert.equal(result.version, '0.180.0')
+  assert.equal(result.restartSuggested, true)
+  assert.match(result.output, /0\.180\.0/)
+  assert.match(result.output, /background server|interrupted/i)
+})
+
+test('Codex updateCli throws a clear message when the CLI version does not advance', async t => {
+  const { directory, env } = await fixture(t)
+  await writeCli(directory, 'codex', `
+const args = process.argv.slice(2)
+if (args[0] === '--version') console.log('codex-cli 0.179.0')
+else if (args[0] === 'update') {
+  console.error('network unreachable while fetching release')
+  process.exit(1)
+} else process.exit(2)
+`)
+  await assert.rejects(codexCliAdmin.updateCli({ env }), /network unreachable/)
+})

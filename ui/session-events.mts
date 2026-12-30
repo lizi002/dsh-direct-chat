@@ -2,7 +2,7 @@ import type { EngineEvents, EngineOption, EngineUpdate } from '../engines/types.
 import type { commandExecution } from '../server/command-execution.mjs'
 import type { HandoffSource, buildHandoffDisplayContext } from '../server/handoff.mjs'
 import type { Account } from './engine-catalog.mts'
-import type { ChatSendGrant, ChatSendRequest } from './chat-send.mts'
+import type { ChatSendState } from './chat-send.mts'
 import { streamText } from '../shared/stream-text.mjs'
 
 type PermissionOption = EngineEvents['permission']['options'][number]
@@ -62,7 +62,15 @@ export type SessionState = {
   permissions?: readonly Permission[]; elicitations?: readonly EngineEvents['elicitation'][]
   options?: readonly Option[]; capabilities?: Capabilities; metrics?: Metrics; agents?: readonly Agent[]
   queue?: readonly { id: string }[]
-  chatSend?: { request?: ChatSendRequest; grant?: ChatSendGrant }
+  chatSend?: ChatSendState
+}
+
+export type NativeConflictInfo = {
+  kind: 'cli_shorter' | 'user_diverged' | 'unanchored'
+  webTurns: number
+  cliTurns: number
+  divergedAtTurn?: number
+  divergedNativeIndex?: number
 }
 
 export type ReviewArtifact = { name: string; path: string; updatedAt: number; pending?: boolean; title?: string; summary?: string; artifactType?: string }
@@ -75,7 +83,7 @@ export type Session = SessionState & { id: string; engine: string; cwd: string; 
   messages: readonly Message[]
   queue: readonly { id: string; text: string; clientRequestId?: string; attachments?: readonly { name: string; type: 'file' | 'audio' | 'image' }[] }[]
   handoffContext?: ReturnType<typeof buildHandoffDisplayContext>;
-  options: readonly EngineOption[]; configId: string; nativeConflict: boolean; canFork: boolean; archived: boolean }
+  options: readonly EngineOption[]; configId: string; nativeConflict: boolean; nativeConflictInfo?: NativeConflictInfo; canFork: boolean; archived: boolean }
 
 type Snapshot<T extends SessionState = SessionState> = { type: 'snapshot'; data: T }
 type EventData = Pick<EngineEvents, 'elicitation' | 'elicitation_resolved'> & {

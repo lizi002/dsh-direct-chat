@@ -34,7 +34,7 @@ flowchart LR
 ## 快速开始
 
 **前置条件**
-- Direct Chat `0.2.0-rc.1` 仅适配 **DSH `0.3.0-rc.4`**，安装前请用 `dsh --version` 对照[逐版兼容表](docs/compatibility.zh-CN.md)。
+- Direct Chat `0.2.0-rc.2` 适配 **DSH `0.4.0-rc.1` – `0.4.0-rc.2`**（`>=0.4.0-rc.1 <=0.4.0-rc.2`），安装前请用 `dsh --version` 对照[逐版兼容表](docs/compatibility.zh-CN.md)。
 - 本机至少已安装一个支持的 CLI（`claude`、`codex` 或 `agy`），或任意外部 ACP 引擎插件。
 
 仓库已包含预编译的 `ui/client.js`，克隆即可使用：
@@ -47,7 +47,7 @@ git clone https://github.com/lizi002/dsh-direct-chat.git direct-chat
 
 | 平台 | 验证状态 |
 | --- | --- |
-| Linux（`dsh 0.3.0-rc.4`） | 全量自动化测试、干净发布升级演练与隔离浏览器冒烟通过 |
+| Linux（`dsh 0.3.0-rc.5`） | 服务端/UI 构建、严格 TS 检查、相关单测与隔离浏览器冒烟通过 |
 | Windows | 已通过隔离试装与本机模拟服务验证（[Windows 试装指南](docs/windows-preview.zh-CN.md)），桌面窗口待验 |
 | macOS | 待实机验证 |
 

@@ -58,10 +58,11 @@ function toolResultBlock(value: unknown): value is Row {
 }
 
 const claudeInternalTag = /^<(?:command-name|command-message|command-args|local-command-stdout|local-command-caveat|task-notification|bash-stdout|bash-stderr)\b/i
+const claudeInterruptMarker = /^\[Request interrupted by user(?: for tool use)?\]$/
 
 function formatClaudeUserText(raw: string) {
   const trimmed = raw.trim()
-  if (!trimmed || claudeInternalTag.test(trimmed)) return ''
+  if (!trimmed || claudeInternalTag.test(trimmed) || claudeInterruptMarker.test(trimmed)) return ''
   const bash = /^<bash-input>([\s\S]*?)<\/bash-input>$/i.exec(trimmed)
   if (bash) return `\`! ${bash[1].trim()}\``
   return raw
@@ -82,10 +83,10 @@ export async function readClaudeContinuation({ file, agentId, remoteId }: Transc
     if (!source.uuid || !('parentUuid' in source) || (sessionId && source.sessionId && source.sessionId !== sessionId)) continue
     if (agentId ? !source.isSidechain || source.agentId !== agentId : source.isSidechain) continue
     // Keep links for branch selection, not the CLI's unrelated diagnostic payloads.
-    const { uuid, parentUuid, type, subtype, timestamp, entrypoint, isMeta, isSynthetic, isCompactSummary,
+    const { uuid, parentUuid, logicalParentUuid, type, subtype, timestamp, entrypoint, isMeta, isSynthetic, isCompactSummary,
       isApiErrorMessage, sourceToolAssistantUUID, toolUseResult, tool_use_result } = source
     const message = record(source.message)
-    const row: Row = { uuid, parentUuid, type, subtype, timestamp, entrypoint, isMeta, isSynthetic, isCompactSummary,
+    const row: Row = { uuid, parentUuid, logicalParentUuid, type, subtype, timestamp, entrypoint, isMeta, isSynthetic, isCompactSummary,
       isApiErrorMessage, sourceToolAssistantUUID, toolUseResult, tool_use_result,
       message: message && { content: message.content, model: message.model, id: message.id, usage: message.usage, stop_reason: message.stop_reason } }
     chain.set(row.uuid, row)
@@ -103,7 +104,7 @@ export async function readClaudeContinuation({ file, agentId, remoteId }: Transc
     } else if (tail.subtype === 'compact_boundary' || tail.isCompactSummary) {
       rawRows.push(tail)
     }
-    const parent = tail.parentUuid
+    const parent = tail.parentUuid ?? (tail.subtype === 'compact_boundary' ? tail.logicalParentUuid : null)
     tail = chain.get(parent)
     if (parent != null && !tail) disconnected = true
   }
@@ -150,7 +151,7 @@ export async function readClaudeContinuation({ file, agentId, remoteId }: Transc
     }
   }
   for (const row of rawRows) {
-    if (row.subtype === 'compact_boundary' || row.isCompactSummary) { footer = undefined; continue }
+    if (row.subtype === 'compact_boundary' || row.isCompactSummary) { finishFooter(); footer = undefined; continue }
     const message = record(row.message)
     const content = message?.content
     if (row.type === 'user') {
@@ -179,6 +180,7 @@ export async function readClaudeContinuation({ file, agentId, remoteId }: Transc
         ordered.push({ role: 'user', text, ...messageClock(row.timestamp) })
       }
     } else if (row.type === 'assistant') {
+      if (isSyntheticNoResponse(row, message)) continue
       const requestId = message?.id
       if (footer) {
         footer.completed = assistantRow(row) && stopReason(message?.stop_reason)
@@ -238,14 +240,24 @@ export async function readClaudeContinuation({ file, agentId, remoteId }: Transc
   return { rows, start: 0, blockedUsers, disconnected, fileBacked: true }
 }
 
+function isSyntheticNoResponse(row: Row, message?: Row) {
+  return message?.model === '<synthetic>' && !row.isApiErrorMessage &&
+    messageText(message?.content).trim() === 'No response requested.'
+}
+
 function promptRow(row: Row) {
   if (row.type !== 'user' || row.isMeta || row.isSynthetic || row.isCompactSummary || row.sourceToolAssistantUUID) return false
   const content = record(row.message)?.content
-  return typeof content === 'string' ? Boolean(content.trim()) && !localCommand.test(content.trim())
-    : isList(content) && !content.some(toolResultBlock) && content.some(value => {
+  if (typeof content === 'string') {
+    const trimmed = content.trim()
+    return Boolean(trimmed) && !localCommand.test(trimmed) && !claudeInterruptMarker.test(trimmed)
+  }
+  return isList(content) && !content.some(toolResultBlock) && (
+    content.some(value => {
       const type = record(value)?.type
-      return type === 'text' || type === 'image' || type === 'document'
-    })
+      return type === 'image' || type === 'document'
+    }) || Boolean(formatClaudeUserText(messageText(content)).trim())
+  )
 }
 
 function assistantRow(row: Row) {

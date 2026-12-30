@@ -3,7 +3,7 @@ import { blockSessionWrites, savedSession } from './session-db-fixture.mts'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { setImmediate } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
@@ -214,6 +214,12 @@ test('document routes return scoped preview bytes and use the host Office conver
   await writeFile(join(shared,'sample.xlsx'),Buffer.from([0x50,0x4b,0x03,0x04]))
   await writeFile(join(dir,'secret.pptx'),office)
   await symlink(join(dir,'secret.pptx'),join(workspace,'escape.pptx'))
+  await mkdir(join(workspace,'site','styles'),{recursive:true})
+  await writeFile(join(workspace,'site','index.html'),'<script src="./app.js"></script><link rel="stylesheet" href="styles/main.css">')
+  await writeFile(join(workspace,'site','app.js'),'globalThis.app = true')
+  await writeFile(join(workspace,'site','styles','main.css'),'body { color: red }')
+  await writeFile(join(workspace,'site','large.js'),Buffer.alloc(4 * 1024 * 1024 + 1,0x61))
+  await symlink(join(dir,'secret.pptx'),join(workspace,'site','escape.js'))
 
   const converted: string[] = []
   let replaceSource = false
@@ -236,6 +242,11 @@ test('document routes return scoped preview bytes and use the host Office conver
   const source = await create()
   const sibling = await create()
   const document = (path: string,headers?: {range: string}) => call('GET',`/${source}/document?${new URLSearchParams({path})}`,undefined,headers)
+  const asset = (path: string,ref: string | null,id = source) => {
+    const query = new URLSearchParams({ path })
+    if (ref !== null) query.set('ref',ref)
+    return call('GET',`/${id}/document-asset?${query}`)
+  }
   const metadata = (path: string) => call<Preview>('GET',`/${source}/file?${new URLSearchParams({path})}`)
   assert.deepEqual((await metadata('example.pdf')).data,{path:join(workspace,'example.pdf'),
     documentKind:'pdf',mimeType:'application/pdf',size:pdf.length,truncated:false})
@@ -257,6 +268,24 @@ test('document routes return scoped preview bytes and use the host Office conver
   assert.equal((await document('example.txt')).status,415)
   assert.equal((await document('escape.pptx')).status,403)
   assert.deepEqual((await document('example.docx')).bytes,pdf)
+
+  const script = await asset('site/index.html','./app.js')
+  assert.equal(script.status,200)
+  assert.equal(script.headers['Content-Type'],'application/octet-stream')
+  assert.equal(script.headers['X-Content-Type-Options'],'nosniff')
+  assert.equal(script.headers['Cache-Control'],'no-store')
+  assert.equal(script.bytes.toString(),'globalThis.app = true')
+  assert.equal((await asset('site/index.html','styles/main.css?v=1#top')).bytes.toString(),'body { color: red }')
+  assert.equal((await asset('site/index.html',null)).status,400)
+  assert.equal((await asset('site/index.html','https://example.invalid/app.js')).status,400)
+  assert.equal((await asset('site/index.html','/etc/passwd')).status,400)
+  assert.equal((await asset('site/index.html','../../secret.pptx')).status,403)
+  assert.equal((await asset('site/index.html','escape.js')).status,403)
+  assert.equal((await asset('site/index.html','../missing.js')).status,404)
+  assert.equal((await asset('site/index.html','./large.js')).status,413)
+  assert.equal((await asset('missing.html','./app.js')).status,404)
+  assert.equal((await asset('escape.pptx','./app.js')).status,403)
+  assert.equal((await asset('site/index.html','./app.js','00000000-0000-4000-8000-000000000000')).status,404)
 
   await call('POST',`/${source}/prompt`,{text:'',attachments:[{
     name:'slides.pptx',type:'file',mimeType:'application/octet-stream',data:office.toString('base64'),
@@ -333,6 +362,117 @@ test('document routes return scoped preview bytes and use the host Office conver
   assert.equal((await unavailable.call('GET',`/${noConverter}/document?path=example.docx`)).status,503)
 })
 
+test('streamed generic file uploads bypass the 8 MiB inline cap, support queuing, and enforce session isolation', async t => {
+  const { dir, mount } = await attachmentFixture(t,'dchat-stream-attachments-')
+  const fixture = `
+    import { randomUUID } from 'node:crypto'
+    export const calls = []
+    export let pendingTurn
+    function start({resumeId} = {}) {
+      return {
+        id: resumeId ?? randomUUID(), options: [], capabilities: { image: true, audio: true },
+        prompt(text, media) {
+          calls.push({ text, media })
+          if (text === 'hold') {
+            pendingTurn = Promise.withResolvers()
+            return pendingTurn.promise
+          }
+          return { stopReason: 'end_turn' }
+        },
+        close() {},
+      }
+    }
+    export const engine = { id: 'mock', label: 'Mock', start, fork: () => start(), deleteSession() {} }
+  `
+  const modulePath = join(dir,'stream-mock.mjs')
+  await writeFile(modulePath,fixture)
+  const moduleUrl = pathToFileURL(modulePath).href
+  const mock = await import(moduleUrl) as { calls: { text: string; media: EngineMedia[] }[]; pendingTurn?: PromiseWithResolvers<{ stopReason: string }> }
+  const { apply } = await fixturePlugin<Dispatch>()
+  const { call } = mount(apply,moduleUrl)
+
+  const sessionA = (await call<Created>('POST','',{engine:'mock',cwd:dir})).data.id
+  const sessionB = (await call<Created>('POST','',{engine:'mock',cwd:dir})).data.id
+
+  // Stream a 10 MiB binary file (> 8 MiB inline cap).
+  const big = Buffer.alloc(10 * 1024 * 1024, 0x61)
+  big[0] = 0x5a
+  big[big.length - 1] = 0x42
+  const uploaded = await call<{ uploadId: string; name: string; mimeType: string; bytes: number }>(
+    'POST', `/${sessionA}/attachments?name=archive.bin&mimeType=application/octet-stream`, big,
+  )
+  assert.equal(uploaded.status, 201)
+  assert.equal(uploaded.data.name, 'archive.bin')
+  assert.equal(uploaded.data.bytes, big.length)
+
+  // Cross-session uploadId must be rejected.
+  const wrongSession = await call('POST', `/${sessionB}/prompt`, {
+    text: 'steal',
+    attachments: [{ type: 'file', uploadId: uploaded.data.uploadId, name: 'archive.bin', mimeType: 'application/octet-stream' }],
+  })
+  assert.equal(wrongSession.status, 404)
+
+  // Duplicate uploadId in one prompt must be rejected.
+  const dup = await call('POST', `/${sessionA}/prompt`, {
+    text: 'dup',
+    attachments: [
+      { type: 'file', uploadId: uploaded.data.uploadId, name: 'archive.bin', mimeType: 'application/octet-stream' },
+      { type: 'file', uploadId: uploaded.data.uploadId, name: 'archive.bin', mimeType: 'application/octet-stream' },
+    ],
+  })
+  assert.equal(dup.status, 400)
+
+  // Valid prompt consumes the staged file via zero-copy move and passes its path to the CLI.
+  const sent = await call('POST', `/${sessionA}/prompt`, {
+    text: 'inspect big file',
+    attachments: [{ type: 'file', uploadId: uploaded.data.uploadId, name: 'archive.bin', mimeType: 'application/octet-stream' }],
+  })
+  assert.equal(sent.status, 202)
+  await setImmediate()
+  const promptText = mock.calls.at(-1)?.text ?? ''
+  const pathMatch = promptText.match(/"path":"([^"]+)"/)
+  assert.ok(pathMatch, promptText)
+  const storedBytes = await readFile(pathMatch[1])
+  assert.equal(storedBytes.length, big.length)
+  assert.equal(storedBytes[0], 0x5a)
+  assert.equal(storedBytes[storedBytes.length - 1], 0x42)
+
+  // Queued large streamed file keeps queue JSON tiny and cleans up staged file when removed.
+  const busyPrompt = await call('POST', `/${sessionA}/prompt`, { text: 'hold' })
+  assert.equal(busyPrompt.status, 202)
+  const uploadedQ = await call<{ uploadId: string; name: string; mimeType: string; bytes: number }>(
+    'POST', `/${sessionA}/attachments?name=queued.bin&mimeType=application/octet-stream`, big,
+  )
+  assert.equal(uploadedQ.status, 201)
+  const queued = await call<{ queue: { id: string; attachments?: { bytes?: number }[] }[] }>('POST', `/${sessionA}/prompt`, {
+    text: 'queued big',
+    delivery: 'queue',
+    attachments: [{ type: 'file', uploadId: uploadedQ.data.uploadId, name: 'queued.bin', mimeType: 'application/octet-stream' }],
+  })
+  assert.equal(queued.status, 202)
+  assert.equal(queued.data.queue[0].attachments?.[0].bytes, big.length)
+  const mediaDir = dirname(pathMatch[1])
+  const queueJson = await stat(join(mediaDir, `queued-${queued.data.queue[0].id}.json`))
+  assert.ok(queueJson.size < 1024, `expected tiny queue metadata, got ${queueJson.size}`)
+
+  // Removing the queued item cleans up its staged file too.
+  const removed = await call('POST', `/${sessionA}/queue`, { action: 'remove', id: queued.data.queue[0].id })
+  assert.equal(removed.status, 200)
+  const remaining = await readdir(mediaDir)
+  assert.ok(!remaining.some(name => name.includes(uploadedQ.data.uploadId)), remaining.join(', '))
+
+  mock.pendingTurn?.resolve({ stopReason: 'end_turn' })
+  await setImmediate()
+
+  // Inline image > 8 MiB is still rejected with 413.
+  const hugeImg = Buffer.alloc(8 * 1024 * 1024 + 16, 0x00).toString('base64')
+  const rejectedImg = await call('POST', `/${sessionA}/prompt`, {
+    text: 'huge img',
+    attachments: [{ type: 'image', name: 'big.png', mimeType: 'image/png', data: hugeImg }],
+  })
+  assert.equal(rejectedImg.status, 413)
+})
+
 function mountPlugin(apply: Apply,moduleUrl: string,officeKit?: OfficeKit) {
   const hooks: {handler?: Dispatch; dispose?: Dispose} = {}
   apply({
@@ -343,9 +483,11 @@ function mountPlugin(apply: Apply,moduleUrl: string,officeKit?: OfficeKit) {
   },{engines:[],engineModules:[moduleUrl]})
   const {handler,dispose} = hooks
   assert(handler && dispose)
-  return {dispose,async call<T = unknown>(method: string,suffix: string,body?: object,headers: Record<string,string>={}) {
-    const req = Object.assign(Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []),{
-      url:'/api/direct-chat/sessions'+suffix, method, headers:{'content-type':'application/json',...headers},
+  return {dispose,async call<T = unknown>(method: string,suffix: string,body?: object | Buffer | Readable,headers: Record<string,string>={}) {
+    const isRaw = Buffer.isBuffer(body) || body instanceof Readable
+    const stream = body instanceof Readable ? body : Readable.from(body ? [Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body))] : [])
+    const req = Object.assign(stream,{
+      url:'/api/direct-chat/sessions'+suffix, method, headers:{'content-type': isRaw ? 'application/octet-stream' : 'application/json',...headers},
     })
     const chunks: Buffer[] = []
     const res: Response = Object.assign(new Writable({write(chunk: Buffer,encoding,done){chunks.push(chunk);done()}}),{

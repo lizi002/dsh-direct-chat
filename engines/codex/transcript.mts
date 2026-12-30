@@ -4,8 +4,9 @@ import type { EngineEvents } from '../types.mjs'
 import { codexPaths } from './environment.mjs'
 import { codexUsageSnapshot, recordCodexTurnUsage, zeroCodexUsage, turnUsage, type CodexTurnCounter } from '../common/turn-usage.mjs'
 import { messageClock, messageText, nativeUuid, openNativeDatabase, transcriptFiles, transcriptLines } from '../../server/native-history.mjs'
-import { codexCommandActivity, codexCommandResult, codexExecution, codexFileActivity, codexMcpTitle, codexPatchActivity,
-  codexWebSearchLabel, codexWebSearchTitle } from '../../server/codex-tool-activity.mjs'
+import { codexCommandActivity, codexCommandResult, codexExecution, codexFileActivity, codexMcpError, codexMcpOutput,
+  codexMcpOutputText, codexMcpTitle, codexPatchActivity, codexWebSearchLabel, codexWebSearchTitle } from '../../server/codex-tool-activity.mjs'
+import type { toolDiffs } from '../../server/tool-preview.mjs'
 import { appendExecutionText, completeExecution } from '../../server/command-execution.mjs'
 import { titlePrefix } from '../../server/preview-text.mjs'
 
@@ -19,6 +20,9 @@ interface ToolMetadata {
   kind: string
   locations?: { path: unknown; line?: number }[]
   execution?: ReturnType<typeof codexExecution>
+  diffs?: ReturnType<typeof toolDiffs>
+  output?: string
+  error?: string
 }
 interface ToolDetails extends ToolMetadata { status: 'in_progress' | 'failed' | 'completed' }
 interface Tool extends ToolDetails { toolCallId: unknown }
@@ -98,7 +102,11 @@ function nativeToolActivity(item: Row): ToolMetadata | undefined {
   if (isOneOf(item.type, 'FileChange', 'patch_apply_end', 'patch_apply_begin')) {
     return { title: 'File changes', ...codexFileActivity(item.changes) }
   }
-  if (item.type === 'McpToolCall') return { title: codexMcpTitle(item), kind: 'other' }
+  if (isOneOf(item.type, 'McpToolCall', 'mcpToolCall')) {
+    const error = codexMcpError(item)
+    const output = error ? undefined : codexMcpOutput(item)
+    return { title: codexMcpTitle(item), kind: 'other', ...(error ? { error } : {}), ...(output ? { output } : {}) }
+  }
   if (item.type === 'ImageView') return { title: 'View image', kind: 'read', locations: [{ path: item.path }] }
 }
 
@@ -221,6 +229,7 @@ export async function parseCodexTranscript(lines: AsyncIterable<Row>, usage?: { 
   const wrappedCalls = new Set<unknown>()
   const pendingExec = new Set<unknown>()
   const commandCalls = new Set<unknown>()
+  const mcpCalls = new Set<unknown>()
   const messagesById = new Map<unknown, SourcedMessage>()
   let lastMessage: SourcedMessage | undefined
   let lastThought: { text: string; source: Source } | undefined
@@ -417,12 +426,15 @@ export async function parseCodexTranscript(lines: AsyncIterable<Row>, usage?: { 
         const rawInput = item.arguments ?? item.input ?? item.action
         const args = parseToolArgs(rawInput)
         const name = item.name || (item.type === 'local_shell_call' ? 'shell' : 'tool')
+        const mcpTool = typeof name === 'string' && (name.includes('/') || name.startsWith('mcp__'))
         const metadata = name === 'apply_patch' ? codexPatchActivity(args?.patch ?? item.input)
           : codexShellTools.has(name) ? codexCommandActivity(args?.parsed_cmd ?? args?.parsedCmd, args?.workdir ?? args?.cwd)
             : { kind: 'other' }
-        const title = item.type === 'custom_tool_call' && !codexShellTools.has(name) ? name : codexToolTitle(name, args)
+        const title = mcpTool ? codexMcpTitle({ tool: name, arguments: args })
+          : item.type === 'custom_tool_call' && !codexShellTools.has(name) ? name : codexToolTitle(name, args)
         const id = item.call_id ?? item.id
         if (id && item.type === 'custom_tool_call' && name === 'exec') pendingExec.add(id)
+        if (id && mcpTool) mcpCalls.add(id)
         const shell = name !== 'exec' && codexShellTools.has(name)
         // Unlike other argument reads, legacy write_stdin dereferences an explicit JSON null.
         const execution = shell ? codexExecution(name === 'write_stdin' ? { interaction_input: args!.chars } : args) : undefined
@@ -439,6 +451,10 @@ export async function parseCodexTranscript(lines: AsyncIterable<Row>, usage?: { 
             }
             tool.execution = completeExecution(execution, tool.execution)
           }
+        } else if (mcpCalls.delete(item.call_id)) {
+          const tool = toolsById.get(item.call_id)
+          const output = codexMcpOutputText(item.output)
+          if (tool && output) tool.output = output
         }
       } else if (isOneOf(item.type, 'message', 'user_message') && item.channel !== 'analysis') {
         const role = item.role || (item.type === 'user_message' ? 'user' : undefined)

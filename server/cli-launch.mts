@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { normalizeCwdKey } from '../shared/workspace-path.mjs'
 import { codexEnvironment } from '../engines/codex/environment.mjs'
 
 export const codexArgs = ['app-server', '--stdio'] as const
@@ -38,8 +39,9 @@ function codexDshArgs(env?: NodeJS.ProcessEnv) {
 
 type Recipe = { sourceId: string; sessionId: string; messageId: string }
 export interface ClaudeLaunchOptions {
+  cwd?: string; additionalDirs?: readonly string[]
   customEnv?: NodeJS.ProcessEnv; claudeModel?: string; resumeId?: string; claudeFork?: Recipe; signal?: AbortSignal
-  chatTool?: ChatTool
+  chatTool?: ChatTool; strictMcpConfigFile?: string
 }
 
 export interface CodexLaunchOptions {
@@ -62,15 +64,27 @@ export function prepareCodexLaunch({ customEnv, extraArgs, codexDsh, resumeId, f
   return { args, env }
 }
 
-export function prepareClaudeLaunch({ customEnv, claudeModel, resumeId, claudeFork, signal, chatTool }: ClaudeLaunchOptions) {
+export function prepareClaudeLaunch({ cwd, additionalDirs, customEnv, claudeModel, resumeId, claudeFork, signal, chatTool, strictMcpConfigFile }: ClaudeLaunchOptions) {
   if (claudeFork && resumeId) throw new Error('Invalid Claude fork request')
   signal?.throwIfAborted()
   const claudeId = claudeFork?.sessionId ?? resumeId ?? randomUUID()
-  const mcpArgs = chatTool ? ['--mcp-config', JSON.stringify({ mcpServers: { [chatToolServerName]: {
-    type: 'http', url: chatToolUrl(chatTool), headers: { Authorization: `Bearer \${${chatToolTokenKey}}` },
-  } } })] : []
+  const seenDirs = new Set(cwd ? [normalizeCwdKey(cwd)] : [])
+  const addDirArgs: string[] = []
+  for (const dir of additionalDirs ?? []) {
+    if (typeof dir !== 'string' || !dir) continue
+    const key = normalizeCwdKey(dir)
+    if (!key || seenDirs.has(key)) continue
+    seenDirs.add(key)
+    addDirArgs.push('--add-dir', dir)
+  }
+  const mcpArgs = strictMcpConfigFile
+    ? ['--strict-mcp-config', '--mcp-config', strictMcpConfigFile]
+    : chatTool ? ['--mcp-config', JSON.stringify({ mcpServers: { [chatToolServerName]: {
+      type: 'http', url: chatToolUrl(chatTool), headers: { Authorization: `Bearer \${${chatToolTokenKey}}` },
+    } } })] : []
   const args = ['--print', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--include-partial-messages', '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio',
+    ...addDirArgs,
     ...mcpArgs,
     ...(claudeModel ? [`--model=${claudeModel}`] : []),
     ...(claudeFork ? [`--resume=${claudeFork.sourceId}`, '--fork-session', `--session-id=${claudeId}`, `--resume-session-at=${claudeFork.messageId}`]

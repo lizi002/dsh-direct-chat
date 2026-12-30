@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { spawnCli } from "../engines/common/cli-process.mjs";
 import { body, json, reject, textField } from "./http.mjs";
+import { seedIsolatedMcp } from "./isolated-mcp.mjs";
 import { nativeProfileEntry } from "./session-profiles.mjs";
 import { createLoginTerminal } from "./login-terminal.mjs";
 function profileLoginCommand(provider, env) {
@@ -223,9 +224,11 @@ function createEngineLogins({
           while (list.some((item) => item.name === `${provider.label} #${number}`)) number++;
           const fallbackName = `${provider.label} #${number}`;
           const name = !isAgy && job.account && job.account !== "Google OAuth" ? job.account : fallbackName;
-          cur.list = [...list, { ...job.pendingProfile, name, ...isAgy ? { autoNamed: true } : {} }];
+          const createdProfile = { ...job.pendingProfile, name, ...isAgy ? { autoNamed: true } : {} };
+          cur.list = [...list, createdProfile];
           all[provider.id] = cur;
           writeProfiles(all);
+          seedIsolatedMcp(store, provider.id, createdProfile);
           job.pendingProfile = void 0;
         } else if (!isAgy && job.account && job.account !== "Google OAuth") {
           const item = cur.list?.find((profile) => profile.id === targetProfileId);

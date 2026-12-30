@@ -2,14 +2,15 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, Menu, Modal, SegmentedControl, StateDot, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { accountChoiceLabel, draftSessionConfig, engineLabel, type CatalogEngine } from './engine-catalog.mts'
 import { EngineLogo } from './EngineHero.tsx'
-import { listSessions } from './chat-api.mts'
+import { listSessionGroups, listSessions, type SessionGroup } from './chat-api.mts'
+import { normalizeCwdKey } from '../shared/workspace-path.mjs'
 import { ManualTargetPicker, type ManualWorkspaceSource } from './ManualTargetPicker.tsx'
 import {
   ManualHandoffActionButton, ManualHandoffSourceBadge, type ManualHandoffSource, type ManualHandoffTranslate,
 } from './ManualHandoffMessageControls.tsx'
 import type { NativeMessageHandoffRequest } from './native-message-handoff.ts'
 import {
-  draftManualMessage, loadManualHandoffOptions, manualHandoffOptionsRequest, manualHandoffOverrides, manualHandoffPayload,
+  defaultNewSessionGroupId, draftManualMessage, loadManualHandoffOptions, manualHandoffOptionsRequest, manualHandoffOverrides, manualHandoffPayload,
   manualHandoffSourceForMessage, manualHandoffTargets, manualMessageIssue, manualMessageText,
   retainManualTargetId, sendManualHandoff,
 } from './manual-handoff.mts'
@@ -137,12 +138,18 @@ export function ManualHandoffMessageMeta({ marker, entries, t }: {
 
 function useTargetDirectory(sourceKey: string, engines: ModalProps['engines'], t: ManualHandoffTranslate) {
   const [rows, setRows] = useState<Awaited<ReturnType<typeof listSessions>> | null>(null)
+  const [sessionGroups, setSessionGroups] = useState<readonly SessionGroup[]>([])
   const [loadError, setLoadError] = useState('')
   const [selectedTargetId, setSelectedTargetId] = useState('')
   useEffect(() => {
     const controller = new AbortController()
     setLoadError('')
     setRows(null)
+    void listSessionGroups(controller.signal).then(groups => {
+      if (!controller.signal.aborted) setSessionGroups(groups)
+    }, () => {
+      if (!controller.signal.aborted) setSessionGroups([])
+    })
     listSessions(controller.signal, sourceKey).then(list => {
       if (controller.signal.aborted) return
       setRows(list)
@@ -160,7 +167,7 @@ function useTargetDirectory(sourceKey: string, engines: ModalProps['engines'], t
   const status = rows === null ? <div className="dchat-handoff-loading" role="status">
     <StateDot state="ongoing" /><span>{t('manualHandoff.loading')}</span>
   </div> : loadError ? <p className="dchat-handoff-error" role="alert">{loadError}</p> : null
-  return { rows, status, targets, targetEngines, selectedTargetId, setSelectedTargetId }
+  return { rows, sessionGroups, status, targets, targetEngines, selectedTargetId, setSelectedTargetId }
 }
 
 export function ManualHandoffModal({ request, engines, sourceEngine, sourceCwd, workspaceSource, openDirect, openNative, onSent, close, sourceConflict, t }: ModalProps) {
@@ -182,11 +189,12 @@ export function ManualHandoffModal({ request, engines, sourceEngine, sourceCwd, 
   const sendText = composedText ?? sourceText
   const issue = manualMessageIssue({role:request.role, text:sendText})
   const sourceKey = request.nativeMessage ? `native:${request.sourceSessionId}` : request.sourceSessionId
-  const {rows, status, targets, targetEngines, selectedTargetId, setSelectedTargetId} = useTargetDirectory(sourceKey, engines, t)
+  const {rows, sessionGroups, status, targets, targetEngines, selectedTargetId, setSelectedTargetId} = useTargetDirectory(sourceKey, engines, t)
   const [newCwd, setNewCwd] = useState(sourceCwd)
   const [engineId, setEngineId] = useState(sourceEngine)
   const [profileId, setProfileId] = useState('')
   const [configId, setConfigId] = useState('default')
+  const [groupSelection, setGroupSelection] = useState<{ cwd: string; id: string } | null>(null)
   const [optionLoad, setOptionLoad] = useState<OptionLoad | null>(null)
   const [optionCache, setOptionCache] = useState<ReadonlyMap<string, OptionSnapshot>>(() => new Map())
   const [optionField, setOptionField] = useState<OptionField | null>(null)
@@ -235,8 +243,15 @@ export function ManualHandoffModal({ request, engines, sourceEngine, sourceCwd, 
   const profile = profiles.find(item => item.id === (profileId || engine?.defaultProfileId || 'default')) ?? profiles[0]
   const config = draftSessionConfig(engine, profile?.id, configId)
   const paths = [...new Set([sourceCwd, ...workspaces.map(w => w.path), ...(rows ?? []).map(row => row.cwd)].filter(Boolean))]
+  const targetWorkspaceGroups = useMemo(() => sessionGroups.filter(group => normalizeCwdKey(group.cwd) === normalizeCwdKey(newCwd)), [sessionGroups, newCwd])
+  const defaultGroupId = useMemo(() => defaultNewSessionGroupId({
+    sourceEngine, sourceSessionId: request.sourceSessionId, sourceCwd, targetCwd: newCwd, rows, groups: sessionGroups,
+  }), [sourceEngine, request.sourceSessionId, sourceCwd, newCwd, rows, sessionGroups])
+  const selectedGroupId = groupSelection && normalizeCwdKey(groupSelection.cwd) === normalizeCwdKey(newCwd)
+    ? (targetWorkspaceGroups.some(group => group.id === groupSelection.id) ? groupSelection.id : '')
+    : defaultGroupId
   const newTarget = engine && newCwd && !config.blocked && (profile || !engine.profiles)
-    ? { engine: engine.id, cwd: newCwd, newSession: { ...(profile && {profileId:profile.id}), configId } } : undefined
+    ? { engine: engine.id, cwd: newCwd, newSession: { ...(profile && {profileId:profile.id}), configId, ...(selectedGroupId ? {groupId:selectedGroupId} : {}) } } : undefined
   const optionPayload = newTarget && manualHandoffOptionsRequest(request.requestId, newTarget)
   const optionKey = optionPayload ? JSON.stringify(optionPayload) : null
   const currentLoad = optionLoad?.key === optionKey ? optionLoad : null
@@ -501,6 +516,11 @@ export function ManualHandoffModal({ request, engines, sourceEngine, sourceCwd, 
               disabled={c.unavailable || c.available === false}>{c.unavailable || c.available === false
                 ? t('composer.sessionConfigUnavailable', {name:c.name || c.id}) : c.name || c.id}</option>)}
           </LabeledSelect>
+          {targetWorkspaceGroups.length > 0 && <LabeledSelect label={t('handoff.sessionGroup')} value={selectedGroupId}
+            onChange={e => { setGroupSelection({ cwd: newCwd, id: e.target.value }); setSubmitError('') }}>
+            <option value="">{t('handoff.sessionGroupNone')}</option>
+            {targetWorkspaceGroups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+          </LabeledSelect>}
           <div className="dchat-manual-options">
             <div className="dchat-manual-options-fields">
               {(['model', 'permission'] as const).map(field => <NativeOptionMenu key={field}

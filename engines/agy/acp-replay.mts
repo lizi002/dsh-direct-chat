@@ -2,7 +2,7 @@ import { createReplayAccumulator } from '../acp/client.mjs'
 import { agyCommandExecution, agyCommandResult, agySearchPreview, agyToolActivity, agyToolError, agyToolTitle, extractAgyPlanEntries, extractAgyPlanMarkdown, type AgyPlanEntry } from '../../server/agy-tool-activity.mjs'
 import { appendExecutionText, completeExecution } from '../../server/command-execution.mjs'
 import { unwrapAgyUserText } from './user-text.mjs'
-import type { toolLocations } from '../../server/tool-preview.mjs'
+import type { toolDiffs, toolLocations } from '../../server/tool-preview.mjs'
 
 type Row = Record<string, unknown>
 type Execution = NonNullable<ReturnType<typeof completeExecution>>
@@ -21,6 +21,7 @@ export interface AgyUpdate extends Row, ToolFields {
   configOptions?: unknown
   kind?: string
   locations?: ReturnType<typeof toolLocations>
+  diffs?: ReturnType<typeof toolDiffs>
   execution?: Execution
   error?: string
   read?: NonNullable<ReturnType<typeof agySearchPreview>>['read']
@@ -194,6 +195,7 @@ export function newAgyToolUpdates(onAgentChange: () => void) {
       ...(sessionUpdate === 'tool_call' || typeof kind === 'string' || metadata.kind !== 'other'
         ? { kind: isCommand ? 'execute' : metadata.kind } : {}),
       ...(metadata.locations ? { locations: metadata.locations } : {}),
+      ...(metadata.diffs ? { diffs: metadata.diffs } : {}),
       ...(execution ? { execution } : {}),
       ...(toolError ? { error: toolError } : {}),
       ...(searchPreview?.read ? { read: searchPreview.read } : {}),

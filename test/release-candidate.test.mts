@@ -12,15 +12,18 @@ test('release declares the exact DSH build used by the plugin and its compatibil
   const manifest = JSON.parse(read('package.json'))
   const lock = JSON.parse(read('package-lock.json'))
   const host = manifest.engines.dsh
-  assert.match(host, /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/)
+  const exact = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/
+  const bounded = /^>=(\d+\.\d+\.\d+(?:-[\w.-]+)?) <=(\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(host)
+  const buildHost = exact.test(host) ? host : bounded?.[2]
+  assert.ok(buildHost, `Invalid engines.dsh: ${host}`)
   assert.equal(manifest.version, pluginVersion)
   assert.equal(lock.version, pluginVersion)
   assert.equal(lock.packages[''].version, pluginVersion)
   assert.equal(lock.packages[''].engines.dsh, host)
   for (const [name, version] of Object.entries(manifest.devDependencies)) {
     if (!name.startsWith('@deepseek-ai/dsh-')) continue
-    assert.equal(version, host, name)
-    assert.equal(lock.packages[`node_modules/${name}`].version, host, name)
+    assert.equal(version, buildHost, name)
+    assert.equal(lock.packages[`node_modules/${name}`].version, buildHost, name)
   }
   const matrix = read('docs/compatibility.zh-CN.md')
   assert.ok(matrix.includes(`| \`${pluginVersion}\` | \`${host}\` |`))

@@ -1,9 +1,9 @@
 import {
-  useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject,
+  Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  focusWithoutRing, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular,
+  focusWithoutRing, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronLeftOutlineRegular, IconChevronRightOutlineRegular,
   IconCloseFillRegular, IconDataOutlineRegular, Input, isMobileDevice, MenuGroup, MenuSurface, observeStickyMenuGroups,
   IconEllipsisOutlineRegular, IconRefreshOutlineRegular, StateDot, Tag, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -20,17 +20,20 @@ type Choice = ReturnType<typeof configGroups>[number]['choices'][number]
 type Pane = 'root' | 'model' | 'title' | 'effort' | 'speed'
 type Props = {
   titleModel?: Option; engine?: string; dshProvider?: boolean; controls: ComposerControls; model?: Option; effort?: Option; speed?: Option
+  dshRoutePolicy?: 'direct' | 'converted'; dshRouteBlocked?: boolean
+  changeDshRoute?(policy: 'auto' | 'direct' | 'converted'): Promise<boolean>
   commands: readonly Pick<ReturnType<typeof commandEntries>[number], 'name' | 'description'>[]
   chooseCommand(name: string): void; change(id: string, value: string): Promise<boolean>
   refreshModels?(force: boolean): Promise<unknown>
   triggerRef?: RefObject<HTMLButtonElement | null>; disabled: boolean; t: Translate
 }
 
-export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, model, effort, speed, commands, chooseCommand, change, refreshModels, triggerRef, disabled, t }: Props) {
+export function ModelConfigMenu({ titleModel, engine, dshProvider, dshRoutePolicy, dshRouteBlocked, changeDshRoute, controls, model, effort, speed, commands, chooseCommand, change, refreshModels, triggerRef, disabled, t }: Props) {
   const [pane, setPane] = useState<Pane | null>(null)
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState<number | null>(null)
   const [selection, setSelection] = useState<{ id: string; value: string } | null>(null)
+  const [changingRoute, setChangingRoute] = useState(false)
   const selecting = selection !== null
   const saving = useRef(false)
   const loading = useRef(false)
@@ -130,6 +133,22 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
       setPane('root')
     }
   }
+  const applyRoute = async (policy: 'auto' | 'direct' | 'converted') => {
+    if (disabled || selecting || changingRoute || !changeDshRoute) return
+    setChangingRoute(true)
+    try {
+      await changeDshRoute(policy)
+    } finally {
+      setChangingRoute(false)
+    }
+  }
+  const dshEngine = Boolean(dshProvider && ['claude', 'codex', 'agy'].includes(engine ?? ''))
+  const showRouteNote = dshEngine && (currentChoice?.routeMode === 'converted' || dshRoutePolicy !== undefined || Boolean(dshRouteBlocked))
+  const routeNoteText = dshRouteBlocked
+    ? t('model.route.note.blocked')
+    : currentChoice?.routeMode === 'converted'
+      ? t('model.route.note.' + engine)
+      : t('model.route.note.pinnedDirect')
   const openPane = hasRoot ? 'root' : model ? 'model' : effort ? 'effort' : 'speed'
 
   useEffect(() => {
@@ -280,7 +299,9 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
         {selecting && !dshProvider ? <StateDot state="ongoing" /> : <IconChevronDownOutlineRegular className="dchat-model-chevron" size={12} />}
       </>}
     </button>
-    {open && createPortal(<MenuSurface ref={menu} className="dchat-model-menu" style={anchor}
+    {open && createPortal(<Fragment>
+      <div className="dchat-sheet-backdrop" aria-hidden="true" onClick={() => close(true)} />
+      <MenuSurface ref={menu} className="dchat-model-menu" style={anchor}
       id={`dchat-model-menu-${id}`} role={showSearch ? 'group' : 'menu'} aria-label={menuLabel}
       aria-busy={selecting}>
       {pane === 'root' ? <>
@@ -296,7 +317,35 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
         {titleModel && <button className="dchat-model-cell" type="button" role="menuitem" data-pane="title" onClick={() => show('title')}>
           <span>{t('model.titleModel')}</span><span>{titleChoice?.name}</span><IconChevronRightOutlineRegular size={12} />
         </button>}
-        {currentChoice?.routeMode === 'converted' && ['claude','codex','agy'].includes(engine ?? '') && <p className="dchat-route-note">{t('model.route.note.' + engine)}</p>}
+        {showRouteNote && <div className="dchat-route-note">
+          <span>{routeNoteText}</span>
+          {changeDshRoute && <div className="dchat-route-actions">
+            {(dshRouteBlocked || dshRoutePolicy === 'converted' || (currentChoice?.routeMode === 'converted' && dshRoutePolicy === 'direct')) ? (
+              <button type="button" role="menuitem" className="dchat-route-action-btn"
+                disabled={disabled || selecting || changingRoute}
+                onClick={() => void applyRoute('auto')}>
+                {t('model.route.action.resetAuto')}
+              </button>
+            ) : currentChoice?.routeMode === 'converted' ? (
+              <button type="button" role="menuitem" className="dchat-route-action-btn"
+                disabled={disabled || selecting || changingRoute}
+                onClick={() => void applyRoute('direct')}>
+                {t('model.route.action.tryDirect')}
+              </button>
+            ) : dshRoutePolicy === 'direct' ? <>
+              <button type="button" role="menuitem" className="dchat-route-action-btn"
+                disabled={disabled || selecting || changingRoute}
+                onClick={() => void applyRoute('auto')}>
+                {t('model.route.action.resetAuto')}
+              </button>
+              <button type="button" role="menuitem" className="dchat-route-action-btn"
+                disabled={disabled || selecting || changingRoute}
+                onClick={() => void applyRoute('converted')}>
+                {t('model.route.action.useConverted')}
+              </button>
+            </> : null}
+          </div>}
+        </div>}
         {commands.map(command => <button className="dchat-model-cell dchat-model-command" key={command.name}
           type="button" role="menuitem" title={command.description} onClick={() => {
             close()
@@ -309,6 +358,10 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
           </span>
         </button>)}
       </> : <>
+        {hasRoot && <button type="button" className="dchat-model-back" onClick={back}>
+          <IconChevronLeftOutlineRegular size={14} />
+          <span>{pane === 'model' ? t('model') : pane === 'effort' ? t('model.effort') : pane === 'speed' ? t('model.speed') : t('model.titleModel')}</span>
+        </button>}
         {showSearch && <div className="dchat-model-search" data-query={Boolean(query) || undefined} data-refresh={canRefresh || undefined}>
           <Input ref={search} type="text" role="searchbox" className="dchat-model-search-input" value={query}
             aria-label={t('model.search')} placeholder={t('model.search')} readOnly={disabled}
@@ -349,7 +402,7 @@ export function ModelConfigMenu({ titleModel, engine, dshProvider, controls, mod
         </div>
         {showSearch && choices.length === 0 && <span className="dchat-model-empty" role="status">{t('model.noMatches')}</span>}
       </>}
-    </MenuSurface>, document.body)}
+    </MenuSurface></Fragment>, document.body)}
   </div>
   </>
 }

@@ -2,7 +2,7 @@ import { createHash, getHashes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { composeHandoffPrompt } from './handoff.mjs'
-import { nativeUserPrompt, planNativeMerge } from './native-merge.mjs'
+import { diagnoseNativeConflict, nativeUserPrompt, planNativeMerge, type NativeConflictInfo } from './native-merge.mjs'
 import { compactMessages } from './transcript-activity.mjs'
 import type { SessionMessage, SessionRecord } from './session-storage.mjs'
 
@@ -26,6 +26,24 @@ export type ContinuationReader = (entry: { file: string; remoteId: string }, web
 
 type MergeOptions = Omit<Parameters<typeof planNativeMerge<SessionMessage>>[2], 'verified' | 'blockedUsers'> & {
   handoffPrompt?: string
+  autoReconcileAssistantDrift?: boolean
+}
+
+export function unwrapOpeningHandoff(
+  handoffPrompt: string | undefined,
+  web: readonly SessionMessage[],
+  rows: SessionMessage[],
+  attachmentPath?: MergeOptions['attachmentPath'],
+  verifyPrompt?: (row: number, expected: string) => boolean,
+): boolean {
+  if (!handoffPrompt || web[0]?.role !== 'user' || rows[0]?.role !== 'user') return false
+  const text = nativeUserPrompt(web[0], attachmentPath)
+  const expected = text && composeHandoffPrompt(handoffPrompt, text)
+  if (text && expected && (expected === rows[0].text || verifyPrompt?.(0, expected))) {
+    rows[0] = { ...rows[0], text }
+    return true
+  }
+  return false
 }
 
 export function openingHandoffPrompt({ engine, handoffFrom: source, handoffContext: context, pendingHandoff }:
@@ -36,21 +54,36 @@ export function openingHandoffPrompt({ engine, handoffFrom: source, handoffConte
   return context.prompt
 }
 
-export async function inspectContinuation(web: readonly SessionMessage[], { handoffPrompt, ...options }: MergeOptions,
+export async function inspectContinuation(web: readonly SessionMessage[], { handoffPrompt, autoReconcileAssistantDrift, ...options }: MergeOptions,
   read: (cursor?: NativeCursor) => Promise<NativeWindow>, cursor?: NativeCursor) {
   async function inspect(position?: NativeCursor) {
     const window = await read(position).catch(() => undefined)
     if (!window?.rows.length) return
-    if (window.disconnected) return { window, result: { status: 'conflict' as const } }
+    if (window.disconnected) {
+      const info: NativeConflictInfo = { kind: 'unanchored', webTurns: 0, cliTurns: 0 }
+      return { window, result: { status: 'conflict' as const, info } }
+    }
     const rows = compactMessages(window.rows)
     // The CLI received the envelope once. Only project an exact match in the comparison copy.
-    if (handoffPrompt && window.start === 0 && options.nativeTailStart !== 0 && web[0]?.role === 'user' && rows[0].role === 'user') {
-      const text = nativeUserPrompt(web[0], options.attachmentPath)
-      const expected = text && composeHandoffPrompt(handoffPrompt, text)
-      if (text && expected && (expected === rows[0].text || window.verifyPrompt?.(0, expected))) rows[0] = { ...rows[0], text }
-    }
+    const keepOpeningText = window.start === 0 && options.nativeTailStart !== 0 &&
+      unwrapOpeningHandoff(handoffPrompt, web, rows, options.attachmentPath, window.verifyPrompt)
     const result = planNativeMerge<SessionMessage>(web, rows, { ...options, verified: window.start,
       blockedUsers: window.blockedUsers, verifyPrompt: window.verifyPrompt })
+    if (result.status === 'conflict' && window.start === 0) {
+      const diagnosis = diagnoseNativeConflict(web, rows, {
+        attachmentPath: options.attachmentPath,
+        verifyPrompt: window.verifyPrompt,
+        blockedUsers: window.blockedUsers,
+        disconnected: window.disconnected,
+        keepOpeningText,
+      })
+      if (autoReconcileAssistantDrift && diagnosis.autoReconcile) {
+        return { window, result: { status: 'synced' as const, messages: diagnosis.messages, nativeTailStart: undefined } }
+      }
+      if (!diagnosis.autoReconcile) {
+        return { window, result: { status: 'conflict' as const, info: diagnosis.info } }
+      }
+    }
     return { window, result }
   }
   const check = await inspect(cursor)

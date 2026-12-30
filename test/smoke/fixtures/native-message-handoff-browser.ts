@@ -314,7 +314,10 @@ export async function checkNativeMessageHandoff({ context, address, home, dsh, r
     await approval.locator('[data-chat-send-action="send"]').click()
     await approval.waitFor({state:'hidden'})
     await nativeTurn(toolReply)
-    const after = await cliState()
+    const after = await waitFor('delivered native send_to_session message', async () => {
+      const state = await cliState()
+      if (state.messages.some(m=>m.role==='user' && m.text===reviewed)) return state
+    })
     assert.equal(after.messages.filter(m=>m.role==='user' && m.text===reviewed).length,1)
     assert.ok(!after.messages.some(m=>m.text==='Plan draft'))
     const sent=after.manualHandoffs?.at(-1)

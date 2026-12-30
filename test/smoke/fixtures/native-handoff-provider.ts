@@ -46,7 +46,7 @@ export async function startNativeHandoffProvider() {
         : prompt===sendPrompt && results.length===1 && JSON.stringify(results).includes('CLI_HANDOFF_SEED_PRIVATE') ? 'send_to_session' : undefined
       const call = name && tools?.some(tool=>tool.name===name)
       const args = name==='read_session' ? {mode:'context'} : {text:'Plan draft'}
-      const text = results.length===2 && JSON.stringify(results).includes('Sent. Delivery receipt:') ? toolReply
+      const text = results.length===2 && JSON.stringify(results).includes('pending send request') ? toolReply
         : prompt === nativeSeed ? nativeReply : prompt === holdPrompt ? holdReply
         : prompt === cliReply ? nativeDeliveryReply : 'Native fixture response.'
       const usage = { input_tokens: 12, output_tokens: 4 }

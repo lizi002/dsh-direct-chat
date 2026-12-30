@@ -13,7 +13,7 @@ import { isFinalReply, turnMessageText } from './turn-reply.mjs'
 
 type OptionsAdapter = Pick<EngineSession, 'options'>
 type Selection = { model?: string; permission?: string }
-type NewSession = Selection & { profileId?: string; configId?: string }
+type NewSession = Selection & { profileId?: string; configId?: string; groupId?: string }
 export type MessageDestinationDraft = NewSession & { engine: string; cwd: string; draft: true }
 
 export function handoffOptions(adapter: OptionsAdapter | null | undefined) {
@@ -58,8 +58,8 @@ const targetBusy = () => Object.assign(reject(409, 'The destination is busy. Mes
 
 function isNewSession(value: unknown): value is NewSession {
   return value !== null && typeof value === 'object' && !Array.isArray(value) &&
-    Object.entries(value).every(([key, field]) => ['profileId', 'configId', 'model', 'permission'].includes(key) &&
-      typeof field === 'string' && Boolean(field.trim()))
+    Object.entries(value).every(([key, field]) => ['profileId', 'configId', 'model', 'permission', 'groupId'].includes(key) &&
+      typeof field === 'string' && Boolean(field.trim()) && (key !== 'groupId' || nativeUuid.test(field)))
 }
 
 function ordinaryText(text: unknown): asserts text is string {
@@ -134,6 +134,7 @@ function deliveryDigest({ source, destination, role, text, sourceText }: Deliver
   if (destination.kind === 'native') fingerprint.push(['native', destination.id, destination.cwd])
   if (source.kind === 'direct' && source.scope === 'turnText') fingerprint.push(source.scope)
   if (sourceText !== undefined) fingerprint.push(['source', sourceText])
+  if (destination.kind === 'new' && destination.selection.groupId) fingerprint.push(['group', destination.selection.groupId])
   return createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex')
 }
 
@@ -169,7 +170,7 @@ export type MessageDeliveryDependencies<Session extends MessageDeliverySession> 
   queueFailure(session: Session, error: unknown): void
   resolveNativeSource(id: string, locator: NativeLocator, role: Role, text: string): Promise<NativeSourceResult>
   deliverNative(input: NativeDeliveryInput): Promise<NonNullable<NativeSend['result']>>
-  listNativeWorkspaces(): readonly { path: string; sessionIds: readonly string[] }[] | undefined
+  listNativeWorkspaces(): readonly { path: string; paths?: readonly string[]; sessionIds: readonly string[] }[] | undefined
   hasPendingNativeHandoff(id: string): boolean
 }
 
@@ -266,7 +267,7 @@ async function deliver<Session extends MessageDeliverySession>(
       targetSessionId, targetCwd, requestId, digest, text, source: sourceInfo, reconcileOnly: Boolean(reservation),
       checkSource() {
         checkSource()
-        if (!deps.listNativeWorkspaces()?.some(ws => normalizeCwdKey(ws.path) === normalizeCwdKey(targetCwd) && ws.sessionIds.includes(targetSessionId))) {
+        if (!deps.listNativeWorkspaces()?.some(ws => (ws.paths ?? [ws.path]).some(p => normalizeCwdKey(p) === normalizeCwdKey(targetCwd)) && ws.sessionIds.includes(targetSessionId))) {
           throw reject(409, 'The destination is no longer in this workspace')
         }
         if (deps.hasPendingNativeHandoff(targetSessionId)) throw reject(409, 'Resolve the pending handoff before sending')

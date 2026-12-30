@@ -1,6 +1,6 @@
 import { commandExecution, completeExecution } from './command-execution.mjs'
 import { textPrefix, titlePrefix } from './preview-text.mjs'
-import { activity, toolLocations, toolRead, toolSearch } from './tool-preview.mjs'
+import { activity, toolDiffs, toolLocations, toolRead, toolSearch } from './tool-preview.mjs'
 import { resultText } from './tool-result-text.mjs'
 
 export const maxPlanMarkdownLength = 128 * 1024
@@ -125,12 +125,52 @@ const agyKinds = new Map(Object.entries({
 }))
 
 const agySearchTools = new Set(['search_web', 'grep_search', 'find_by_name', 'list_dir', 'list_directory', 'read_url_content'])
+const agyWriteTools = new Set(['write_file', 'write_to_file'])
+const agyEditTools = new Set(['edit_file', 'replace_file_content', 'multi_replace_file_content'])
 
 function firstText(...values: unknown[]) {
   for (const value of values) {
     if (typeof value === 'string' && value.trim()) return value.trim()
   }
   return undefined
+}
+
+function firstRawString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string') return value
+  }
+  return undefined
+}
+
+function agyEditPair(input: Row | undefined, fallbackPath: string) {
+  if (!input) return undefined
+  const path = firstText(input.Path, input.AbsolutePath, input.TargetFile, input.path) ?? fallbackPath
+  const oldText = firstRawString(input.Target, input.TargetContent, input.oldText, input.old_string, input.oldString, input.old_str)
+  const newText = firstRawString(input.Replacement, input.ReplacementContent, input.newText, input.new_string, input.newString, input.new_str)
+  if (newText === undefined) return undefined
+  return { path, oldText: oldText === undefined ? null : oldText, newText }
+}
+
+export function agyToolDiffs(name: string, args?: Row) {
+  if (!args) return undefined
+  const path = firstText(args.Path, args.AbsolutePath, args.TargetFile, args.path)
+  if (!path) return undefined
+  if (agyWriteTools.has(name)) {
+    const content = firstRawString(args.Content, args.content, args.CodeContent, args.codeContent, args.Text, args.text, args.NewContent)
+    return content === undefined ? undefined : toolDiffs([{ path, oldText: null, newText: content }])
+  }
+  if (!agyEditTools.has(name)) return undefined
+  const edits = Array.isArray(args.Edits) ? args.Edits
+    : Array.isArray(args.ReplacementChunks) ? args.ReplacementChunks
+      : Array.isArray(args.edits) ? args.edits : undefined
+  if (edits) {
+    const items = edits
+      .map(edit => edit && typeof edit === 'object' ? agyEditPair(edit as Row, path) : undefined)
+      .filter((item): item is NonNullable<typeof item> => Boolean(item))
+    return items.length ? toolDiffs(items) : undefined
+  }
+  const single = agyEditPair(args, path)
+  return single ? toolDiffs([single]) : undefined
 }
 
 export function agyToolTitle(name: string, args?: Row, fallback?: unknown): string | undefined {
@@ -275,15 +315,21 @@ export function agyToolError(status: unknown, rawOutput?: unknown, content?: unk
   return cleaned || undefined
 }
 
-export function agyToolActivity(name: string, args?: Row, nativeKind?: string, nativeLocations?: unknown) {
+export function agyToolActivity(name: string, args?: Row, nativeKind?: string, nativeLocations?: unknown): {
+  kind: string
+  locations?: ReturnType<typeof toolLocations>
+  diffs?: ReturnType<typeof toolDiffs>
+} {
   const namedKind = agyKinds.get(name)
   const kind = namedKind === 'write' || !toolKinds.has(nativeKind ?? '') || nativeKind === 'other' ? namedKind ?? 'other' : nativeKind!
   const locations = toolLocations(nativeLocations)
-  if (locations.length) return { kind, locations }
-  if (!['read', 'write', 'edit', 'delete', 'move', 'search'].includes(kind)) return { kind }
+  const diffs = agyToolDiffs(name, args)
+  if (locations.length) return { kind, locations, ...(diffs ? { diffs } : {}) }
+  if (!['read', 'write', 'edit', 'delete', 'move', 'search'].includes(kind)) return { kind, ...(diffs ? { diffs } : {}) }
   const path = args?.Path ?? args?.AbsolutePath ?? args?.TargetFile ?? args?.SearchPath ?? args?.SearchDirectory ?? args?.DirectoryPath ?? args?.path
   const line = args?.StartLine ?? args?.StartLineNumber ?? args?.start_line
   const paths: { path: unknown; line?: unknown }[] = [{ path, line }]
   if (kind === 'move') paths.push({ path: args?.DestinationPath })
-  return activity(kind, paths)
+  const preview = activity(kind, paths)
+  return diffs ? { ...preview, diffs } : preview
 }

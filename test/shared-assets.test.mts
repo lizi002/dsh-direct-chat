@@ -639,3 +639,82 @@ test('saveEngineInstruction and linkGlobalInstructions detach a symlinked canoni
   assert.equal(lstatSync(join(home, '.codex', 'AGENTS.md')).isSymbolicLink(), true)
   assert.equal(existsSync(join(home, '.codex', 'AGENTS.md')), true)
 })
+
+test('declarative extraEngines integrate custom dir-mode and native-agents engines across skills, instructions, and MCP inventory', t => {
+  const { root, home, dshHome, store } = makeEnv()
+  const oldCodexHome = process.env.CODEX_HOME
+  const oldClaudeDir = process.env.CLAUDE_CONFIG_DIR
+  delete process.env.CODEX_HOME
+  delete process.env.CLAUDE_CONFIG_DIR
+  t.after(() => {
+    if (oldCodexHome !== undefined) process.env.CODEX_HOME = oldCodexHome
+    if (oldClaudeDir !== undefined) process.env.CLAUDE_CONFIG_DIR = oldClaudeDir
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  mkdirSync(join(home, 'custom-cli'), { recursive: true })
+  writeFileSync(join(home, 'custom-cli', 'mcp.json'), JSON.stringify({
+    mcpServers: { ext: { command: 'ext-bin', env: { TOKEN: 'ext-secret' } } },
+  }))
+  const extraEngines = [
+    {
+      id: 'custom',
+      label: 'Custom CLI',
+      assets: {
+        skills: { mode: 'dir' as const, dir: '~/custom-cli/skills' },
+        instructions: { file: '~/custom-cli/AGENTS.md' },
+        mcpConfig: { file: '~/custom-cli/mcp.json', format: 'json' as const },
+      },
+    },
+    {
+      id: 'native-ext',
+      label: 'Native Ext',
+      assets: {
+        skills: { mode: 'native-agents' as const },
+      },
+    },
+  ]
+  const opts = { home, dshHome, store, extraEngines }
+  const initial = scanSharedAssets(opts)
+  assert.deepEqual(initial.engines.map(e => [e.id, e.hasSkills, e.canScopeSkills, e.hasInstructions]), [
+    ['dsh', true, true, true],
+    ['claude', true, true, true],
+    ['codex', true, true, true],
+    ['agy', true, true, true],
+    ['custom', true, true, true],
+    ['native-ext', true, false, false],
+  ])
+  assert.deepEqual(initial.nativeMcp.custom, [{ name: 'ext', hasAuthHints: true }])
+  assert.equal(JSON.stringify(initial).includes('ext-secret'), false)
+
+  // Saving across all skill engines writes canonical and links dir-mode custom engine.
+  saveSkill({ ...opts, name: 'shared-ext', content: '---\nname: shared-ext\n---\nbody\n', isNew: true })
+  const sharedScan = scanSharedAssets(opts)
+  const sharedRow = sharedScan.skills.skills.find(s => s.name === 'shared-ext')!
+  assert.equal(sharedRow.scope, 'all')
+  assert.equal(sharedRow.engines.custom, 'linked')
+  assert.equal(sharedRow.engines['native-ext'], 'linked')
+  assert.equal(existsSync(join(home, 'custom-cli', 'skills', 'shared-ext', 'SKILL.md')), true)
+
+  // Assigning exclusively to custom dir-mode engine keeps ~/.agents/skills clean.
+  saveSkill({ ...opts, name: 'custom-only', content: '---\nname: custom-only\n---\nbody\n', engines: ['custom'], isNew: true })
+  assert.equal(existsSync(join(home, '.agents', 'skills', 'custom-only')), false)
+  assert.equal(existsSync(join(home, 'custom-cli', 'skills', 'custom-only', 'SKILL.md')), true)
+
+  // Native-agents engine without legacyDir cannot hold isolated per-engine skills.
+  assert.throws(() => saveSkill({ ...opts, name: 'native-only', content: 'body', engines: ['native-ext'], isNew: true }), { status: 400 })
+
+  // Instructions sync to custom engine file.
+  const instSaved = saveEngineInstruction({ ...opts, engine: 'custom', includeShared: true, specificContent: 'custom-rule' })
+  assert.equal(instSaved.status, 'composed')
+  const updated = saveSharedInstruction({ ...opts, content: '# Shared Base\n' })
+  assert.deepEqual(updated.updatedEngines, ['custom'])
+  const readInst = readGlobalInstructions(opts)
+  assert.ok(readInst.engines.some(e => e.id === 'custom' && e.label === 'Custom CLI'))
+  assert.ok(readFileSync(join(home, 'custom-cli', 'AGENTS.md'), 'utf8').includes('custom-rule'))
+  assert.ok(readFileSync(join(home, 'custom-cli', 'AGENTS.md'), 'utf8').includes('# Shared Base'))
+
+  // Deleting removes from custom skill dir too.
+  deleteSkill({ ...opts, name: 'custom-only' })
+  assert.equal(existsSync(join(home, 'custom-cli', 'skills', 'custom-only')), false)
+})

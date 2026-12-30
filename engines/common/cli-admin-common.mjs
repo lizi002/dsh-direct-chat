@@ -13,8 +13,8 @@ function parseSemver(text) {
 function compareSemver(a, b) {
   const pa = parseSemver(a), pb = parseSemver(b);
   if (!pa || !pb) return 0;
-  const aParts = pa.split("-", 1)[0].split(".").map(Number);
-  const bParts = pb.split("-", 1)[0].split(".").map(Number);
+  const aParts = pa.split(/[-+]/, 1)[0].split(".").map(Number);
+  const bParts = pb.split(/[-+]/, 1)[0].split(".").map(Number);
   for (let i = 0; i < 3; i++) {
     const diff = (aParts[i] || 0) - (bParts[i] || 0);
     if (diff !== 0) return diff > 0 ? 1 : -1;

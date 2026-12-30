@@ -63,3 +63,35 @@ test('cancelling a side question interrupts only its own turn and releases its s
   assert.deepEqual(cleanup,[['turn/interrupt',{threadId:'side',turnId:'s'}],['thread/unsubscribe',{threadId:'side'}]])
   assert.equal(side.observe('turn/completed',{threadId:'side',turn:{id:'s'}}),false)
 })
+
+test('Codex streams final_answer deltas, filters commentary deltas, and falls back to streamed text', async () => {
+  const deltas: string[] = []
+  const side = codexSideQuestion({ async request(method) {
+    if (method === 'thread/fork') return fork
+    if (method === 'thread/unsubscribe') return
+    assert.equal(method, 'turn/start')
+    side.observe('item/started', { threadId: 'side', turnId: 's', item: { id: 'c1', type: 'agentMessage', phase: 'commentary' } })
+    side.observe('item/agentMessage/delta', { threadId: 'side', turnId: 's', itemId: 'c1', delta: 'thinking...' })
+    side.observe('item/started', { threadId: 'side', turnId: 's', item: { id: 'a1', type: 'agentMessage', phase: 'final_answer' } })
+    side.observe('item/agentMessage/delta', { threadId: 'side', turnId: 's', itemId: 'a1', delta: 'hello ' })
+    side.observe('item/agentMessage/delta', { threadId: 'side', turnId: 's', itemId: 'a1', delta: 'world' })
+    side.observe('item/completed', { threadId: 'side', turnId: 's', item: { id: 'a1', type: 'agentMessage', phase: 'final_answer' } })
+    side.observe('turn/completed', { threadId: 'side', turn: { id: 's', status: 'completed' } })
+    return { turn: { id: 's' } }
+  } }, settings)
+  const answer = await side.ask('question', AbortSignal.timeout(1000), delta => deltas.push(delta))
+  assert.deepEqual(deltas, ['hello ', 'world'])
+  assert.equal(answer, 'hello world')
+})
+
+test('Codex side question tolerates a throwing onDelta callback', async () => {
+  const side = codexSideQuestion({ async request(method) {
+    if (method === 'thread/fork') return fork
+    if (method === 'thread/unsubscribe') return
+    side.observe('item/agentMessage/delta', { threadId: 'side', turnId: 's', itemId: 'a1', delta: 'ok' })
+    side.observe('item/completed', { threadId: 'side', turnId: 's', item: { id: 'a1', type: 'agentMessage', text: 'ok' } })
+    side.observe('turn/completed', { threadId: 'side', turn: { id: 's', status: 'completed' } })
+    return { turn: { id: 's' } }
+  } }, settings)
+  assert.equal(await side.ask('question', AbortSignal.timeout(1000), () => { throw new Error('listener boom') }), 'ok')
+})

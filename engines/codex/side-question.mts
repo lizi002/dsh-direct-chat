@@ -3,29 +3,60 @@ import { chatToolServerName } from '../../server/cli-launch.mjs'
 
 type Wire = Pick<ReturnType<typeof connect>, 'request'>
 type Settings = { threadId: string; cwd: string; model: string; modelProvider?: string; effort?: string; chatTool?: boolean }
-type Frame = { threadId?: string; turnId?: string; turn?: { id?: string; status?: string }; item?: { type?: string; text?: string; phase?: string } }
+type Frame = {
+  threadId?: string; turnId?: string; itemId?: string; delta?: string
+  turn?: { id?: string; status?: string }
+  item?: { id?: string; type?: string; text?: string; phase?: string }
+}
 type Fork = { thread?: { id?: string; ephemeral?: boolean }; modelProvider?: string; sandbox?: { type?: string } }
+type Active = {
+  threadId: string; turnId?: string; answer?: string; phases: Map<string, string | undefined>; items: Map<string, string>
+  unkeyedStreamed: string; onDelta?: (delta: string) => void; result: PromiseWithResolvers<string>
+}
+
+function streamedAnswer(active: Active) {
+  const parts: string[] = []
+  for (const [itemId, text] of active.items) {
+    if (active.phases.get(itemId) !== 'commentary' && text) parts.push(text)
+  }
+  if (active.unkeyedStreamed) parts.push(active.unkeyedStreamed)
+  return parts.join('')
+}
 
 // A side turn shares the transport, never the parent's turn state or approvals.
 export function codexSideQuestion(wire: Wire, settings: () => Settings) {
-  let active: { threadId: string; turnId?: string; answer?: string; result: PromiseWithResolvers<string> } | undefined
+  let active: Active | undefined
   function observe(method: string, frame: Frame) {
     if (!active || frame.threadId !== active.threadId) return false
     const id = frame.turnId ?? frame.turn?.id
     if (!id || (active.turnId && id !== active.turnId)) return true
     active.turnId = id
-    if (method === 'item/completed' && frame.item?.type === 'agentMessage' && frame.item.phase !== 'commentary') {
-      active.answer = frame.item.text
+    if (method === 'item/started' && frame.item?.type === 'agentMessage' && frame.item.id) {
+      active.phases.set(frame.item.id, frame.item.phase)
+    }
+    if (method === 'item/agentMessage/delta' && typeof frame.delta === 'string' && frame.delta) {
+      const itemId = frame.itemId
+      const phase = itemId ? active.phases.get(itemId) : undefined
+      if (itemId) active.items.set(itemId, (active.items.get(itemId) ?? '') + frame.delta)
+      else active.unkeyedStreamed += frame.delta
+      if (phase !== 'commentary') {
+        try { active.onDelta?.(frame.delta) } catch {}
+      }
+    }
+    if (method === 'item/completed' && frame.item?.type === 'agentMessage') {
+      if (frame.item.id) active.phases.set(frame.item.id, frame.item.phase)
+      if (frame.item.phase !== 'commentary') active.answer = frame.item.text
     }
     if (method === 'turn/completed') {
-      if (frame.turn?.status === 'completed' && active.answer?.trim()) active.result.resolve(active.answer)
+      const text = active.answer?.trim() ? active.answer : streamedAnswer(active)
+      if (frame.turn?.status === 'completed' && text.trim()) active.result.resolve(text)
       else active.result.reject(new Error('Codex did not complete the side question'))
     }
     return true
   }
   function close() { active?.result.reject(new Error('Codex side question closed')) }
 
-  async function ask(question: string, signal: AbortSignal) {
+  async function ask(question: string, signal: AbortSignal, onDelta?: (delta: string) => void) {
     signal.throwIfAborted()
     const { threadId: parent, cwd, model, modelProvider, effort, chatTool } = settings()
     const fork = await wire.request('thread/fork', {
@@ -47,7 +78,7 @@ export function codexSideQuestion(wire: Wire, settings: () => Settings) {
         throw new Error('Codex did not confirm an isolated side thread')
       }
       signal.throwIfAborted()
-      active = { threadId, result }
+      active = { threadId, phases: new Map(), items: new Map(), unkeyedStreamed: '', onDelta, result }
       signal.addEventListener('abort', abort, { once: true })
       const started = await wire.request('turn/start', { threadId, model, effort, environments: [],
         input: [{ type: 'text', text: question, text_elements: [] }] }, 30_000) as Frame

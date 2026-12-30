@@ -12,18 +12,20 @@ function transport(engine, definition) {
   const [selector] = selectors;
   const type = Object.hasOwn(definition, "type") ? definition.type : void 0;
   const value = definition[selector];
-  if (typeof value !== "string" || !value.trim() || value.includes("\0") || Object.hasOwn(definition, "disabled") && definition.disabled !== false || Object.hasOwn(definition, "args") && !stringList(definition.args) || Object.hasOwn(definition, "env") && !stringMap(definition.env) || Object.hasOwn(definition, "headers") && !stringMap(definition.headers)) return;
+  if (typeof value !== "string" || !value.trim() || value.includes("\0") || Object.hasOwn(definition, "disabled") && definition.disabled !== false || engine === "codex" && Object.hasOwn(definition, "enabled") && definition.enabled !== true || Object.hasOwn(definition, "args") && !stringList(definition.args) || Object.hasOwn(definition, "env") && !stringMap(definition.env) || Object.hasOwn(definition, "headers") && !stringMap(definition.headers) || Object.hasOwn(definition, "http_headers") && !stringMap(definition.http_headers) || Object.hasOwn(definition, "env_http_headers") && !stringMap(definition.env_http_headers)) return;
   if (selector === "command" && (type === void 0 || type === "stdio")) return "stdio";
   if (selector !== "url" && !(engine === "agy" && selector === "serverUrl")) return;
-  const remote = engine === "agy" && type === void 0 ? "http" : type;
-  if (remote !== "http" && !(engine === "claude" && remote === "sse")) return;
+  const remote = (engine === "agy" || engine === "codex") && type === void 0 ? "http" : type;
+  if (remote !== "http" && !(engine === "claude" && remote === "sse") && !(engine === "codex" && (remote === "streamable_http" || remote === "sse"))) return;
   if (Object.entries(definition.headers ?? {}).some(([key, value2]) => !headerName.test(key) || /[\0\r\n]/.test(value2))) return;
+  if (engine === "codex" && [definition.http_headers ?? {}, definition.env_http_headers ?? {}].some((map) => Object.entries(map).some(([key, value2]) => !headerName.test(key) || /[\0\r\n]/.test(value2)))) return;
+  const normalized = remote === "streamable_http" ? "http" : remote;
   const template = /\$\{[a-z_][a-z0-9_]*(?::-([^{}]*))?\}/gi;
-  if (engine === "claude" && /^\$\{[a-z_][a-z0-9_]*\}$/i.test(value)) return remote;
+  if (engine === "claude" && /^\$\{[a-z_][a-z0-9_]*\}$/i.test(value)) return normalized;
   const url = engine === "claude" ? value.replace(template, (_, fallback) => fallback ?? "1") : value;
   if (!/^https?:\/\//i.test(url) || /\s|\$\{/.test(url)) return;
   const protocol = URL.parse(url)?.protocol;
-  if (protocol === "https:" || protocol === "http:") return remote;
+  if (protocol === "https:" || protocol === "http:") return normalized;
 }
 function remoteUrl(definition) {
   const value = Object.hasOwn(definition, "serverUrl") ? definition.serverUrl : definition.url;
@@ -41,18 +43,24 @@ function routingHeaders(headers = {}) {
   if ([...normalized.values()].some((value) => value.includes("${"))) return;
   return normalized;
 }
-function httpIdentity(definition) {
-  const url = remoteUrl(definition), headers = routingHeaders(definition.headers);
+function httpIdentity(engine, definition) {
+  const url = remoteUrl(definition), headers = routingHeaders(engine === "codex" ? definition.http_headers : definition.headers);
   if (url && headers) return { url, headers };
 }
 function comparableDefinition(engine, definition) {
-  if (engine !== "agy" || definition.disabled !== false) return definition;
-  const { disabled, ...fields } = definition;
-  return fields;
+  if (engine === "agy" && definition.disabled === false) {
+    const { disabled, ...fields } = definition;
+    return fields;
+  }
+  if (engine === "codex" && definition.enabled === true) {
+    const { enabled, ...fields } = definition;
+    return fields;
+  }
+  return definition;
 }
 function stdioIdentity(engine, definition) {
   definition = comparableDefinition(engine, definition);
-  const keys = engine === "claude" ? ["command", "args", "env", "type"] : ["command", "args", "env"];
+  const keys = engine === "claude" || engine === "codex" ? ["command", "args", "env", "type"] : ["command", "args", "env"];
   if (Object.keys(definition).some((key) => !keys.includes(key)) || JSON.stringify(definition).includes("${")) return;
   return { command: definition.command, args: definition.args ?? [], env: definition.env ?? {} };
 }
@@ -66,10 +74,10 @@ function compareDefinitions(sourceEngine, source, targetEngine, target) {
     return;
   }
   if (from !== "http" || to !== "http") return;
-  const a = httpIdentity(source), b = httpIdentity(target);
+  const a = httpIdentity(sourceEngine, source), b = httpIdentity(targetEngine, target);
   if (!a || !b) return;
   if (new URL(a.url).href !== new URL(b.url).href) return "distinct";
-  if (isDeepStrictEqual(a, b) && [comparableDefinition(sourceEngine, source), comparableDefinition(targetEngine, target)].every((definition) => Object.keys(definition).every((key) => ["type", "url", "serverUrl", "headers"].includes(key)))) return "equivalent";
+  if (isDeepStrictEqual(a, b) && [[sourceEngine, comparableDefinition(sourceEngine, source)], [targetEngine, comparableDefinition(targetEngine, target)]].every(([eng, definition]) => Object.keys(definition).every((key) => ["type", "url", "serverUrl", eng === "codex" ? "http_headers" : "headers"].includes(key)))) return "equivalent";
 }
 function matchesAgyAccount(global, account) {
   if (!account) return false;
@@ -77,8 +85,16 @@ function matchesAgyAccount(global, account) {
   account = comparableDefinition("agy", account);
   if (transport("agy", global) !== "http" || transport("agy", account) !== "http") return isDeepStrictEqual(global, account);
   const fields = ({ headers, url, serverUrl, ...rest }) => rest;
-  const a = httpIdentity(global), b = httpIdentity(account);
+  const a = httpIdentity("agy", global), b = httpIdentity("agy", account);
   return !!(a && b && isDeepStrictEqual(a, b) && isDeepStrictEqual(fields(global), fields(account)));
+}
+function matchesCodexAccount(global, account) {
+  if (!account) return false;
+  return isDeepStrictEqual(comparableDefinition("codex", global), comparableDefinition("codex", account));
+}
+function matchesClaudeAccount(global, account) {
+  if (!account) return false;
+  return isDeepStrictEqual(global, account);
 }
 function canAlias(engine, definition) {
   return transport(engine, definition) === "stdio" && stdioIdentity(engine, definition) && !Object.keys(definition.env ?? {}).length;
@@ -88,10 +104,83 @@ function standaloneAgyCommand(definition) {
   if (typeof command !== "string" || !isAbsolute(command) || /[\x00-\x1f$]/.test(command) || !canAlias("agy", definition) || Array.isArray(args) && args.length) return;
   return command;
 }
+const stdioConvertibleKeys = (engine) => engine === "claude" || engine === "codex" ? ["command", "args", "env", "type"] : ["command", "args", "env"];
+const remoteConvertibleKeys = (engine) => engine === "codex" ? ["type", "url", "http_headers"] : engine === "agy" ? ["type", "url", "serverUrl", "headers"] : ["type", "url", "headers"];
+function hasTemplateSyntax(value) {
+  if (typeof value === "string") return value.includes("${");
+  if (Array.isArray(value)) return value.some(hasTemplateSyntax);
+  if (plainObject(value)) return Object.entries(value).some(([k, v]) => k.includes("${") || hasTemplateSyntax(v));
+  return false;
+}
+function cleanConvertibleHeaders(headers) {
+  if (!headers) return {};
+  const seen = /* @__PURE__ */ new Set();
+  const out = {};
+  for (const [key, value] of Object.entries(headers)) {
+    const lower = key.toLowerCase();
+    if (!headerName.test(key) || seen.has(lower) || typeof value !== "string" || /[\0\r\n]/.test(value) || value.includes("${")) {
+      return;
+    }
+    seen.add(lower);
+    out[key] = value;
+  }
+  return out;
+}
+function convertHostMcpDefinition(from, definition, to) {
+  if (from === to) return;
+  const kind = transport(from, definition);
+  if (!kind) return;
+  const source = comparableDefinition(from, definition);
+  if (hasTemplateSyntax(source)) return;
+  if (kind === "stdio") {
+    const allowed2 = stdioConvertibleKeys(from);
+    if (Object.keys(source).some((key) => !allowed2.includes(key))) return;
+    const command = source.command;
+    if (typeof command !== "string" || !command.trim() || command.includes("\0")) return;
+    const args = source.args === void 0 ? void 0 : stringList(source.args) ? [...source.args] : void 0;
+    if (source.args !== void 0 && (!args || args.some((arg) => arg.includes("\0")))) return;
+    const env = source.env === void 0 ? void 0 : stringMap(source.env) ? { ...source.env } : void 0;
+    if (source.env !== void 0 && (!env || Object.entries(env).some(([k, v]) => k.includes("\0") || v.includes("\0")))) return;
+    const out2 = {
+      ...to === "claude" ? { type: "stdio" } : {},
+      command,
+      ...args?.length ? { args } : {},
+      ...env && Object.keys(env).length ? { env } : {}
+    };
+    return transport(to, out2) === "stdio" ? out2 : void 0;
+  }
+  if (kind === "sse" && to === "agy") return;
+  const allowed = remoteConvertibleKeys(from);
+  if (Object.keys(source).some((key) => !allowed.includes(key))) return;
+  const url = Object.hasOwn(source, "serverUrl") ? source.serverUrl : source.url;
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url) || /[\0\r\n\s]/.test(url)) return;
+  const parsedUrl = URL.parse(url);
+  if (!parsedUrl || parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") return;
+  const rawHeaders = from === "codex" ? source.http_headers : source.headers;
+  const headers = cleanConvertibleHeaders(rawHeaders);
+  if (!headers) return;
+  const hasHeaders = Object.keys(headers).length > 0;
+  const out = to === "codex" ? {
+    ...kind === "sse" ? { type: "sse" } : {},
+    url,
+    ...hasHeaders ? { http_headers: headers } : {}
+  } : to === "agy" ? {
+    serverUrl: url,
+    ...hasHeaders ? { headers } : {}
+  } : {
+    type: kind,
+    url,
+    ...hasHeaders ? { headers } : {}
+  };
+  return transport(to, out) === kind ? out : void 0;
+}
 export {
   canAlias,
   compareDefinitions,
+  convertHostMcpDefinition,
   matchesAgyAccount,
+  matchesClaudeAccount,
+  matchesCodexAccount,
   plainObject,
   standaloneAgyCommand,
   stringList,

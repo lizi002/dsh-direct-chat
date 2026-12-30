@@ -765,7 +765,7 @@ test('CLI -> Native DSH creates a real non-blank seeded DSH session directly whe
   const { host, request } = httpFixture(defer, { requireJson: true })
   const workspaceObj = {
     id: 'ws-1',
-    path: repoDir,
+    defaultEnvironmentId: 'env-1',
     async attachSession(sid: string) { attachedSessions.push(sid) },
   }
   const ctx = {
@@ -781,16 +781,22 @@ test('CLI -> Native DSH creates a real non-blank seeded DSH session directly whe
         }
       },
     },
+    sessionData: {
+      async create(sessionId: string, meta: Record<string, unknown>, opts: Record<string, unknown>) {
+        return { sessionId, meta, seed: opts.seed }
+      },
+    },
     agents: {
-      async create(opts: Record<string, unknown>) {
-        createdAgents.push(opts)
-        return { agent: { id: opts.sessionId } }
+      async createFromData(data: Record<string, unknown>, opts: Record<string, unknown>) {
+        createdAgents.push({ ...data, ...opts })
+        return { agent: { id: data.sessionId } }
       },
     },
     agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }) },
     workspaceRegistry: {
+      environments: { mainDirectory: (id: string) => id === 'env-1' ? repoDir : id },
       list: () => [workspaceObj],
-      async create(path: string) { return { id: 'ws-new', path, async attachSession(sid: string) { attachedSessions.push(sid) } } },
+      async create(path: string) { return { id: 'ws-new', defaultEnvironmentId: path, async attachSession(sid: string) { attachedSessions.push(sid) } } },
     },
   }
 

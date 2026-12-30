@@ -102,15 +102,18 @@ export function patchSessionGroupBrowser(source: string, replaceExact: (source: 
 
   const search: [string, string][] = [
     ['function SearchResults({\n  useSessions,', 'function SearchResults({\n  extension,\n  useSessions,'],
-    ['  remote: RemoteSearchState\n  resultLimit: number\n}) {', '  remote: RemoteSearchState\n  resultLimit: number\n  extension?: any\n}) {'],
-    ["  const pending = currentRemote.status === 'loading'", "  const pending = currentRemote.status === 'loading'\n  const directRows = extension?.flat([], archivedFilter, query) ?? []"],
+    ['  showMore: () => void\n}) {', '  showMore: () => void\n  extension?: any\n}) {'],
+    ["  const loading = currentRemote.status === 'loading'", "  const loading = currentRemote.status === 'loading'\n  const directRows = extension?.flat([], archivedFilter, query) ?? []"],
+    ['  const skeleton = (loading || indexing || results.hasMore) && (', '  const skeleton = (loading || indexing || results.hasMore || directRows.length > resultLimit) && ('],
+    ['  const moreShown = !loading && results.hasMore', '  const moreShown = !loading && (results.hasMore || directRows.length > resultLimit)'],
     ['    <div className={clsx(css.treeBody, css.wide)}>\n      <div className={css.list}>', '    <HoverCardGroup className={clsx(css.treeBody, css.wide)}>\n      <div className={css.list}>'],
-    ['          ))}\n        </div>\n        {pending && (',
-      '          ))}\n          {directRows.slice(0, resultLimit).map(node => extension.renderRow(node, RowsCss, timeLabel(node.updatedAt, Date.now(), t), directChatFormatTime))}\n        </div>\n        {pending && ('],
-    ['!pending && results.items.length === 0', '!pending && results.items.length === 0 && directRows.length === 0'],
-    ['{results.hasMore && (', '{(results.hasMore || directRows.length > resultLimit) && ('],
+    ['          ))}\n        </div>\n        {moreShown ? (',
+      '          ))}\n          {directRows.slice(0, resultLimit).map(node => extension.renderRow(node, RowsCss, timeLabel(node.updatedAt, now, t), directChatFormatTime))}\n        </div>\n        {moreShown ? ('],
+    ['{results.items.length === 0 && skeleton}', '{results.items.length === 0 && directRows.length === 0 && skeleton}'],
+    ['!skeleton && results.items.length === 0 && currentRemote.status', '!skeleton && results.items.length === 0 && directRows.length === 0 && currentRemote.status'],
+    ['!skeleton && results.items.length === 0 && (currentRemote.status', '!skeleton && results.items.length === 0 && directRows.length === 0 && (currentRemote.status'],
     ['    </div>\n  )\n}\n\n/**\n * Render the browsing region.', '    </HoverCardGroup>\n  )\n}\n\n/**\n * Render the browsing region.'],
-    ['            <SearchResults\n              usePanelInfo=', '            <SearchResults\n              extension={extension}\n              usePanelInfo='],
+    ['          <SearchResults\n            usePanelInfo=', '          <SearchResults\n            extension={extension}\n            usePanelInfo='],
   ]
   return search.reduce((value, [before, after]) => replaceExact(value, before, after, `Session groups search: ${before}`), source)
 }

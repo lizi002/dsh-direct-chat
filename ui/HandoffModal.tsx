@@ -663,6 +663,7 @@ function HandoffModalInner({
   const [previewError, setPreviewError] = useState('')
   const [showPreviewText, setShowPreviewText] = useState(false)
   const [summarize, setSummarize] = useState(() => summarizePrefStore.getSnapshot())
+  const [groupSelection, setGroupSelection] = useState<string | undefined>(undefined)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const [summaryFailed, setSummaryFailed] = useState(false)
@@ -700,6 +701,10 @@ function HandoffModalInner({
   const sourceName = agentDisplayName(engines, request.sourceEngine, t)
   const targetName = agentDisplayName(engines, targetEngine, t)
   const canSummarize = preview ? Boolean(preview.canSummarize) : true
+  const workspaceGroups = preview?.workspaceGroups ?? []
+  const effectiveGroupId = groupSelection !== undefined
+    ? groupSelection
+    : (preview?.sourceGroupId && workspaceGroups.some(group => group.id === preview.sourceGroupId) ? preview.sourceGroupId : '')
 
   const submit = async (forceDirect = false) => {
     if (!targetEngine || submitting) return
@@ -710,7 +715,13 @@ function HandoffModalInner({
     setSubmitError('')
     setSummaryFailed(false)
     try {
-      const failure = await submitHandoff({ ...request, targetEngine, summarize: useSummary, cwd: preview?.source.cwd || request.cwd }, {
+      const failure = await submitHandoff({
+        ...request,
+        targetEngine,
+        summarize: useSummary,
+        cwd: preview?.source.cwd || request.cwd,
+        ...(workspaceGroups.length > 0 ? { groupId: effectiveGroupId || null } : {}),
+      }, {
         signal: controller.signal, attachError: t('handoff.attachFailed'), fallbackError: t('request.failed'),
       })
       if (controller.signal.aborted) return
@@ -813,6 +824,28 @@ function HandoffModalInner({
             </div>
           )}
         </div>
+
+        {workspaceGroups.length > 0 && (
+          <label className="dchat-manual-field">
+            <span className="dchat-manual-field-label">{t('handoff.sessionGroup')}</span>
+            <span className="dchat-select-wrap">
+              <select
+                value={effectiveGroupId}
+                disabled={submitting}
+                onChange={event => {
+                  setGroupSelection(event.target.value)
+                  setSubmitError('')
+                }}
+              >
+                <option value="">{t('handoff.sessionGroupNone')}</option>
+                {workspaceGroups.map(group => (
+                  <option key={group.id} value={group.id}>{group.name}</option>
+                ))}
+              </select>
+              <IconChevronDownOutlineRegular size={12} className="dchat-select-chevron" aria-hidden="true" />
+            </span>
+          </label>
+        )}
 
         {loadingPreview && !preview && (
           <div className="dchat-handoff-loading" role="status">

@@ -1,4 +1,4 @@
-import type { InputTriggerCandidate } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import type { InputTriggerCandidate } from '@deepseek-ai/dsh-client-input-trigger/client'
 import { sessionMention } from '../shared/session-mention.mts'
 import { listSessions, type SessionSummary } from './chat-api.mts'
 import { engineLabel } from './engine-catalog.mts'
@@ -31,18 +31,22 @@ export function recipientCandidates(rows: readonly SessionSummary[], source: str
   const all = manualTargetGroups(targets, workspaceSource.getSnapshot().items, t('cwd.default'), sourceCwd)
   const { groups } = searchManualTargetGroups(all, query, catalog, '')
   const alias = t('mention.alias') === '会话' ? '会话' : 'session'
-  const items: InputTriggerCandidate[] = []
+  const candidates: { row: SessionSummary; group: (typeof groups)[number] }[] = []
   for (const group of groups) {
-    const members = [...group.targets, ...group.sessionGroups.flatMap(section => section.targets)]
-    members.sort((a,b) => Number(Boolean(b.related)) - Number(Boolean(a.related)) || b.updatedAt - a.updatedAt)
-    for (const row of members) {
-      const label = engineLabel(catalog, row.engine)
-      const details = workspaceSource.mentionDetails(group.key === current ? undefined : row.cwd, row.updatedAt, now)
-      items.push({ name: row.title || row.id, icon: 'session', section: t('mention.sessions'),
-        description: [label, row.readOnly && t('mention.readOnly'), row.sessionGroup?.name, ...details].filter(Boolean).join(' · '),
-        value: sessionMention(row.id, label, alias) })
-      if (items.length >= 30) return items
-    }
+    for (const row of group.targets) candidates.push({ row, group })
+    for (const section of group.sessionGroups) for (const row of section.targets) candidates.push({ row, group })
+  }
+  // Related sessions come first across all workspaces; otherwise newest first.
+  candidates.sort((a, b) => Number(Boolean(b.row.related)) - Number(Boolean(a.row.related)) ||
+    b.row.updatedAt - a.row.updatedAt)
+  const items: InputTriggerCandidate[] = []
+  for (const { row, group } of candidates) {
+    if (items.length >= 30) break
+    const label = engineLabel(catalog, row.engine)
+    const details = workspaceSource.mentionDetails(group.key === current ? undefined : row.cwd, row.updatedAt, now)
+    items.push({ name: row.title || row.id, icon: 'session', section: t('mention.sessions'),
+      description: [label, row.readOnly && t('mention.readOnly'), row.sessionGroup?.name, ...details].filter(Boolean).join(' · '),
+      value: sessionMention(row.id, label, alias) })
   }
   return items
 }

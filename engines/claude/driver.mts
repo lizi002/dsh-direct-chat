@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { EngineEmit, EngineMedia, EngineUpdate } from '../types.mjs'
 import { connect } from '../../server/cli-wire.mjs'
 import { startDriverSession } from '../../server/cli-driver-session.mjs'
-import { prepareClaudeLaunch } from '../../server/cli-launch.mjs'
+import { chatToolServerName, chatToolTokenKey, chatToolUrl, prepareClaudeLaunch } from '../../server/cli-launch.mjs'
 import type { CliPromptEmit } from '../../server/cli-prompts.mjs'
 import type { CliTurn } from '../../server/cli-turn-session.mjs'
 import { MODELS, EFFORT, MODE, SERVICE_TIER, cliDefaultMode, select, effortChoice } from '../../server/cli-options.mjs'
@@ -53,18 +56,57 @@ type AdapterContext = Pick<ControlOptions, 'approvals' | 'elicitations'> & {
 }
 type ClaudeTurn = CliTurn & ClaudeStreamTurn & { seenRetries?: Set<string>; interrupted?: boolean }
 
-type ClaudeLaunch = Pick<Parameters<typeof prepareClaudeLaunch>[0], 'resumeId' | 'claudeFork' | 'signal' | 'chatTool'> &
+type ClaudeLaunch = Pick<Parameters<typeof prepareClaudeLaunch>[0], 'additionalDirs' | 'resumeId' | 'claudeFork' | 'signal' | 'chatTool'> &
   Pick<AdapterContext, 'cwd' | 'claudeModel' | 'claudeDsh'> & {
-    env?: NodeJS.ProcessEnv; emit(...event: Parameters<AdapterContext['emit']> | Parameters<CliPromptEmit>): void
+    env?: NodeJS.ProcessEnv
+    strictMcpServers?: Readonly<Record<string, unknown>>
+    emit(...event: Parameters<AdapterContext['emit']> | Parameters<CliPromptEmit>): void
   }
 
-export async function startClaude({ cwd, env: customEnv, claudeModel, claudeDsh, resumeId, claudeFork, emit, signal, chatTool }: ClaudeLaunch) {
-  const { args, env, claudeId } = prepareClaudeLaunch({ customEnv, claudeModel, resumeId, claudeFork, signal, chatTool })
-  return startDriverSession(emit, signal,
-    (message, failure) => connect('claude', args, { cwd, env }, message, failure),
-    (wire, events) => claudeAdapter(wire, { ...events, emit, id: claudeId, cwd, env, claudeModel, claudeDsh }),
-    driver => ({ context: () => driver.context(), mcpStatus: driver.mcpStatus, accountUsage: driver.accountUsage,
-      sideQuestion: driver.sideQuestion }))
+export async function startClaude({ cwd, additionalDirs, env: customEnv, claudeModel, claudeDsh, resumeId, claudeFork, emit, signal, chatTool, strictMcpServers }: ClaudeLaunch) {
+  let strictMcpDir: string | undefined
+  let strictMcpConfigFile: string | undefined
+  let cleaned = false
+  const cleanupStrictMcp = () => {
+    if (cleaned || !strictMcpDir) return
+    cleaned = true
+    try { rmSync(strictMcpDir, { recursive: true, force: true }) } catch { /* best-effort temp cleanup */ }
+  }
+  try {
+    if (strictMcpServers !== undefined) {
+      signal?.throwIfAborted()
+      const mcpServers: Record<string, unknown> = { ...strictMcpServers }
+      if (chatTool) {
+        mcpServers[chatToolServerName] = {
+          type: 'http', url: chatToolUrl(chatTool), headers: { Authorization: `Bearer \${${chatToolTokenKey}}` },
+        }
+      }
+      strictMcpDir = mkdtempSync(join(tmpdir(), 'dsh-claude-mcp-'))
+      chmodSync(strictMcpDir, 0o700)
+      strictMcpConfigFile = join(strictMcpDir, 'mcp.json')
+      writeFileSync(strictMcpConfigFile, JSON.stringify({ mcpServers }), { mode: 0o600 })
+    }
+    const { args, env, claudeId } = prepareClaudeLaunch({ cwd, additionalDirs, customEnv, claudeModel, resumeId, claudeFork, signal, chatTool, strictMcpConfigFile })
+    const session = await startDriverSession(emit, signal,
+      (message, failure) => connect('claude', args, { cwd, env }, message, error => {
+        cleanupStrictMcp()
+        failure(error)
+      }),
+      (wire, events) => claudeAdapter(wire, { ...events, emit, id: claudeId, cwd, env, claudeModel, claudeDsh }),
+      driver => ({ context: () => driver.context(), mcpStatus: driver.mcpStatus, accountUsage: driver.accountUsage,
+        sideQuestion: driver.sideQuestion }))
+    if (strictMcpDir) {
+      const close = session.close.bind(session)
+      session.close = async () => {
+        try { return await close() }
+        finally { cleanupStrictMcp() }
+      }
+    }
+    return session
+  } catch (error) {
+    cleanupStrictMcp()
+    throw error
+  }
 }
 type Command = { name?: unknown; description?: string | null; argumentHint?: string }
 type Commands = (Command | null | undefined)[]
@@ -234,7 +276,7 @@ export function claudeAdapter(wire: Wire, { id, cwd, env, claudeModel, claudeDsh
   return {
     onMessage,
     context: usage.context,
-    async sideQuestion(question: string, signal: AbortSignal) {
+    async sideQuestion(question: string, signal: AbortSignal, _onDelta?: (delta: string) => void) {
       signal.throwIfAborted()
       const result = await wire.request('side_question', { question }, 125_000, signal) as { response?: string }
       signal.throwIfAborted()

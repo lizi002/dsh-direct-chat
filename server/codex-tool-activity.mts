@@ -2,7 +2,7 @@ import { posix, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandExecution } from './command-execution.mjs'
 import { textPrefix, titlePrefix } from './preview-text.mjs'
-import { activity } from './tool-preview.mjs'
+import { activity, toolDiffs, toolOutputText } from './tool-preview.mjs'
 import { resultText } from './tool-result-text.mjs'
 
 export const codexWebSearchLabel = 'Web search'
@@ -55,6 +55,19 @@ function webActionDetail(action: unknown) {
 
 const mcpDetailKeys = ['skill', 'query', 'path', 'url', 'sessionId', 'action', 'title', 'name']
 
+function mcpReferenceDetail(args: Record<string, unknown>) {
+  const owner = webDetail(args.owner) || webDetail(args.org) || webDetail(args.organization)
+  const repo = webDetail(args.repo) || webDetail(args.repository)
+  if (!owner && !repo) return ''
+  const ref = owner && repo ? `${owner}/${repo}` : (repo || owner)
+  const rawNumber = args.number ?? args.iid ?? args.pr_number ?? args.pull_number ?? args.pullNumber ?? args.issue_number
+  const number = typeof rawNumber === 'number' && Number.isFinite(rawNumber)
+    ? String(rawNumber) : webDetail(rawNumber)
+  const target = number ? `${ref}#${number}` : ref
+  const extras = [webDetail(args.action), webDetail(args.state)].filter(Boolean)
+  return extras.length ? `${target} · ${extras.join(' · ')}` : target
+}
+
 export function codexMcpTitle(item: Record<string, unknown>, original?: Record<string, unknown>) {
   const server = webDetail(item.server ?? original?.server)
   const tool = webDetail(item.tool ?? original?.tool)
@@ -68,8 +81,80 @@ export function codexMcpTitle(item: Record<string, unknown>, original?: Record<s
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>
     } catch { /* Ignore malformed argument JSON. */ }
   }
-  const detail = args ? mcpDetailKeys.map(key => webDetail(args[key])).find(Boolean) ?? '' : ''
+  let detail = ''
+  if (args) {
+    detail = webDetail(args.title) || mcpReferenceDetail(args) ||
+      mcpDetailKeys.map(key => webDetail(args[key])).find(Boolean) || ''
+  }
   return detail ? `${base}: ${titlePrefix(detail, 80)}` : base
+}
+
+function mcpContentText(content: unknown): string | undefined {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return resultText(content)
+  const parts: string[] = []
+  for (const raw of content) {
+    if (typeof raw === 'string') {
+      parts.push(raw)
+      continue
+    }
+    if (!raw || typeof raw !== 'object') continue
+    const block = raw as Record<string, unknown>
+    if (block.type === 'text' && typeof block.text === 'string') parts.push(block.text)
+    else if (block.type === 'content') {
+      const nested = mcpContentText(block.content)
+      if (nested) parts.push(nested)
+    } else if (block.type === 'resource' && block.resource && typeof block.resource === 'object') {
+      const text = (block.resource as Record<string, unknown>).text
+      if (typeof text === 'string') parts.push(text)
+    } else if (block.type === 'resource_link') {
+      const detail = webDetail(block.uri) || webDetail(block.title) || webDetail(block.description)
+      if (detail) parts.push(detail)
+    }
+  }
+  return parts.length ? parts.join('\n') : undefined
+}
+
+export function codexMcpOutputText(value: unknown) {
+  if (value === null || value === undefined) return undefined
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    const row = value as Record<string, unknown>
+    if ('content' in row || 'structuredContent' in row) {
+      const text = mcpContentText(row.content)
+      if (text) return toolOutputText(text)
+      if (row.structuredContent !== undefined) {
+        try { return toolOutputText(JSON.stringify(row.structuredContent)) } catch {}
+      }
+      return undefined
+    }
+  }
+  const text = mcpContentText(value)
+  return text === undefined ? undefined : toolOutputText(text)
+}
+
+export function codexMcpOutput(item: Record<string, unknown>, original?: Record<string, unknown>) {
+  const result = item.result ?? original?.result
+  return result === null || result === undefined ? undefined : codexMcpOutputText(result)
+}
+
+function cleanMcpError(text: string) {
+  const stripped = text
+    .replace(/^tool call error:\s*tool call failed for\s+`[^`]*`\s*/i, '')
+    .replace(/^Caused by:\s*/im, '')
+    .trim()
+  return stripped || text.trim()
+}
+
+export function codexMcpError(item: Record<string, unknown>, original?: Record<string, unknown>) {
+  const raw = item.error ?? original?.error
+  if (typeof raw === 'string') return raw.trim() ? cleanMcpError(raw) : undefined
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const row = raw as Record<string, unknown>
+    const message = typeof row.message === 'string' && row.message.trim()
+      ? row.message : typeof row.detail === 'string' && row.detail.trim() ? row.detail : undefined
+    if (message) return cleanMcpError(message)
+  }
+  return undefined
 }
 
 export function codexWebSearchTitle(item: Record<string, unknown>, original?: Record<string, unknown>) {
@@ -135,20 +220,61 @@ export function codexCommandActivity(actions: unknown, cwd?: unknown) {
     .filter(action => action?.type === 'read' || action?.type === 'search').map(action => ({ path: shellPath(action.path, cwd), line: action.line })))
 }
 
-type Change = { path?: string; kind?: { type?: string; move_path?: string; movePath?: string } }
+type Change = {
+  path?: string
+  kind?: { type?: string; move_path?: string; movePath?: string }
+  diff?: unknown
+  unified_diff?: unknown
+}
+
+function unifiedDiffSides(diff: string, kindType?: string) {
+  const oldLines: string[] = []
+  const newLines: string[] = []
+  let changed = false
+  for (const line of diff.split(/\r?\n/)) {
+    if (!line || line.startsWith('\\') || line.startsWith('@@') || line.startsWith('--- ') ||
+        line.startsWith('+++ ') || line.startsWith('diff ') || line.startsWith('index ')) continue
+    const marker = line[0]
+    if (marker === ' ') {
+      const text = line.slice(1)
+      oldLines.push(text)
+      newLines.push(text)
+      changed = true
+    } else if (marker === '-') {
+      oldLines.push(line.slice(1))
+      changed = true
+    } else if (marker === '+') {
+      newLines.push(line.slice(1))
+      changed = true
+    }
+  }
+  if (!changed) return undefined
+  return {
+    oldText: kindType === 'add' ? null : oldLines.join('\n'),
+    newText: newLines.join('\n'),
+  }
+}
+
 export function codexFileActivity(changes: unknown) {
-  const items: Change[] = Array.isArray(changes) ? changes : Object.entries(changes ?? {}).map(([path, raw]) => {
-    const change = raw as { type?: string; move_path?: string } | null
-    return { path, kind: { type: change?.type, move_path: change?.move_path } }
+  const items: Change[] = Array.isArray(changes) ? changes as Change[] : Object.entries(changes ?? {}).map(([path, raw]) => {
+    const change = raw as { type?: string; move_path?: string; unified_diff?: unknown; diff?: unknown } | null
+    return { path, kind: { type: change?.type, move_path: change?.move_path }, diff: change?.unified_diff ?? change?.diff }
   })
-  const locations = [], kinds = new Set<string>()
+  const locations = [], kinds = new Set<string>(), diffs: { path: string; oldText: string | null; newText: string }[] = []
   for (const change of items) {
     const type = change?.kind?.type, destination = change?.kind?.move_path ?? change?.kind?.movePath
     kinds.add(type === 'delete' ? 'delete' : type === 'add' ? 'write' : destination ? 'move' : 'edit')
     locations.push({ path: change?.path })
     if (destination) locations.push({ path: destination })
+    const rawDiff = change?.diff ?? change?.unified_diff
+    const path = change?.path
+    if (typeof rawDiff === 'string' && typeof path === 'string' && path.trim()) {
+      const sides = unifiedDiffSides(rawDiff, type)
+      if (sides) diffs.push({ path, ...sides })
+    }
   }
-  return activity(kinds.size === 1 ? kinds.values().next().value! : 'edit', locations)
+  const bounded = toolDiffs(diffs)
+  return activity(kinds.size === 1 ? kinds.values().next().value! : 'edit', locations, bounded ? { diffs: bounded } : {})
 }
 
 export function codexPatchActivity(patch: unknown) {

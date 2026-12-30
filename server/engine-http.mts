@@ -1,3 +1,4 @@
+import { isolatedMcp, seedIsolatedMcp } from './isolated-mcp.mjs'
 import { randomUUID } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -330,8 +331,10 @@ export function createEngineHttp({
       const profileId = randomUUID().slice(0, 8)
       const sanitizedEnv = kind === 'env' ? profileEnvironment(data.env) : undefined
       if (kind === 'env' && !sanitizedEnv) throw reject(400, 'An environment account needs at least one variable')
-      cur.list.push({ id: profileId, name, kind, ...(sanitizedEnv ? { env: sanitizedEnv } : {}) })
+      const createdProfile: StoredProfile = { id: profileId, name, kind, ...(sanitizedEnv ? { env: sanitizedEnv } : {}) }
+      cur.list.push(createdProfile)
       persist()
+      if (kind === 'isolated') seedIsolatedMcp(store, engineId, createdProfile)
     } else if (action === 'setDefault' || action === 'setDisabled') {
       const profileId = textField(data.profileId, 'profileId')
       const isConfig = (profileId.startsWith('config:') || profileId.startsWith('provider:')) &&
@@ -437,7 +440,7 @@ export function createEngineHttp({
       for (const { record } of sessions.values()) {
         if (record.engine !== engineId || record.profileId !== profileId) continue
         if (!shared) throw reject(409, 'Keep an enabled account with shared history for existing sessions')
-        if (sessionConfigId(record) !== 'default' && !supportsNamedSource(engineId, shared, overrides)) {
+        if (sessionConfigId(record) !== 'default' && !supportsNamedSource(engineId, shared, overrides, sessionConfigId(record))) {
           throw reject(409, 'Switch the sessions using a named configuration to a compatible account before deletion')
         }
         const nextProvider = profileModelProvider(provider, shared, overrides)
@@ -462,10 +465,26 @@ export function createEngineHttp({
   }
 
   async function dispatch(req: IncomingMessage, res: ServerResponse, url: URL) {
-    const [engineId, op, arg1, arg2] = url.pathname.slice(enginesPath.length + 1).split('/')
+    const [engineId, op, arg1, arg2, extra] = url.pathname.slice(enginesPath.length + 1).split('/')
     if (!engineId || !op) throw reject(404, 'Unknown endpoint')
     const provider = engineId === 'all' ? undefined : engines.get(engineId)
     if (op === 'login') return handleLogin(req, res, provider, engineId, arg1, arg2)
+    if (provider && op==='profiles' && arg1 && arg2==='mcp' && extra===undefined &&
+        (req.method==='GET' || req.method==='POST')) {
+      const change=req.method==='POST'?await body(req,4096):undefined
+      let profileId:string
+      try { profileId=decodeURIComponent(arg1) } catch { throw reject(400,'Invalid profile') }
+      const profile=engineProfiles(engineId).list.find(item=>item.id===profileId)
+      const overview=isolatedMcp(store,engineId,profile,change)
+      if (!overview) throw reject(404,'Unknown isolated profile')
+      if (change) {
+        await Promise.allSettled(closeIdleAdapters(engineId,profileId))
+        broadcastEngineAccountSnapshots(engineId)
+      }
+      const hasActiveAdapter=Array.from(sessions.values()).some(s=>s.record.engine===engineId &&
+        sessionProfileId(s.record)===profileId && (s.adapter || adapterInUse(s)))
+      return json(res,200,{...overview,hasActiveAdapter})
+    }
     if (arg1 !== undefined) throw reject(404, 'Unknown endpoint')
     if ((op === 'usage' && req.method === 'GET') || (op === 'usage-reset' && req.method === 'POST')) {
       if (!provider) throw reject(404, 'Unknown engine')

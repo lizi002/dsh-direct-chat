@@ -70,3 +70,30 @@ test('context from another handoff or an aborted read cannot populate the curren
   await loadContext('new', AbortSignal.abort())
   assert.equal(cachedContext('new'), undefined)
 })
+
+test('handoff controller forwards explicit groupId and refreshes sidebar history for both CLI and native targets', async t => {
+  const statusStore = createDirectStatusStore()
+  let refreshes = 0
+  const history = { async refresh() { refreshes++ } }
+  const sentBodies: unknown[] = []
+  const controller = createInstantHandoffController({
+    navigation: { selectNative() {} }, statusStore, history,
+    async openNativeBlank(_, __, beforeOpen) { beforeOpen('target'); return 'target' },
+    openHandoff() {},
+  })
+  t.mock.method(globalThis, 'fetch', async (url: string, options?: RequestInit) => {
+    if (url.endsWith('/create')) {
+      const body = JSON.parse(String(options?.body)) as { targetEngine: string }
+      sentBodies.push(body)
+      if (body.targetEngine === 'native') {
+        return Response.json({ targetEngine: 'native', handoffId: 'nh', source, seeded: true, targetSessionId: 'session-1' })
+      }
+      return Response.json({ handoffId: 'dh', session: { engine: 'other', id: 'to' } })
+    }
+    return Response.json({ id: 'nh', turns: [] })
+  })
+  assert.equal(await controller.run({ ...payload, targetEngine: 'other', groupId: null }), true)
+  assert.equal(await controller.run({ ...payload, targetEngine: 'native', groupId: '11111111-1111-4111-8111-111111111111' }), true)
+  assert.deepEqual(sentBodies.map(b => (b as { groupId?: unknown }).groupId), [null, '11111111-1111-4111-8111-111111111111'])
+  assert.equal(refreshes, 2)
+})

@@ -5,6 +5,9 @@ import { discoverDshEndpoint } from "./dsh-protocol-discovery.mjs";
 import { clearProbeRecords, createRouteProbeCache, maxCachedRoutes, probeTtlMs } from "./dsh-route-probe-cache.mjs";
 import { createRouteProbeQueue } from "./dsh-route-probe-queue.mjs";
 const probeScope = (engine, provider) => JSON.stringify([engine, provider]) + ":";
+function supportsLazyDirect(engine, source) {
+  return engine === "codex" && source.kind === "pi" && source.protocol === "openai-completions";
+}
 function createDshRouteProbes({ select, authorize, changed }) {
   const cache = createRouteProbeCache();
   const queue = createRouteProbeQueue();
@@ -42,6 +45,7 @@ function createDshRouteProbes({ select, authorize, changed }) {
         if (current.id !== id) return current.source ? void 0 : current.route;
         const cached = cache.fresh(id);
         if (cached && cached.authFingerprint === auth?.authFingerprint) {
+          if (cached.lazyPending) return void 0;
           return cached.baseURL && auth ? discoveredDshRoute(source, engine, cached.baseURL, auth.authFingerprint) : void 0;
         }
         if (!auth) {
@@ -68,6 +72,10 @@ function createDshRouteProbes({ select, authorize, changed }) {
           } catch {
           }
           if (probeSignal.aborted || select(client, provider, model).id !== id) return;
+          if (!found && supportsLazyDirect(engine, source)) {
+            record(id, client, provider, { authFingerprint, expiresAt: Date.now() + probeTtlMs, lazyPending: true });
+            return;
+          }
           cache.recordOriginProbe(key, source, model, !!found);
           record(id, client, provider, { baseURL: found?.baseURL, authFingerprint, expiresAt: Date.now() + probeTtlMs });
           return found;
@@ -119,8 +127,13 @@ function createDshRouteProbes({ select, authorize, changed }) {
     clear,
     checked: cache.fresh,
     circuitOpen: cache.isOriginCircuitOpen,
-    reject(id, client, provider) {
-      record(id, client, provider, { expiresAt: Date.now() + probeTtlMs });
+    confirm(id, client, provider, source, model, baseURL, authFingerprint) {
+      cache.recordOriginProbe(probeScope(client.id, provider), source, model, true);
+      record(id, client, provider, { baseURL, authFingerprint, expiresAt: Date.now() + probeTtlMs });
+    },
+    reject(id, client, provider, source, model, authFingerprint) {
+      if (source && model) cache.recordOriginProbe(probeScope(client.id, provider), source, model, false);
+      record(id, client, provider, { expiresAt: Date.now() + probeTtlMs, ...authFingerprint ? { authFingerprint } : {} });
     }
   };
 }

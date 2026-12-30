@@ -4,7 +4,7 @@ import type { AccountLimit } from './session-status.mts'
 import type { DshProtocol } from '../engines/types.mjs'
 
 type Model = { id: string; name: string; routeMode?: string }
-type ConfigChoice = { id: string; name: string; unavailable?: boolean; available?: boolean; mcpName?: string; origin?: string }
+type ConfigChoice = { id: string; name: string; unavailable?: boolean; available?: boolean; mcpName?: string; origin?: string; missingMcpServers?: readonly string[] }
 export type EngineProfile = {
   id: string; name?: string; kind?: string; disabled?: boolean; account?: string; defaultModelId?: string
   models?: readonly Model[]; sessionConfigs?: readonly ConfigChoice[]; provider?: string; routePolicy?: string
@@ -289,10 +289,9 @@ export function createEngineCatalog(load: () => CatalogEngine[] | Promise<Catalo
     operations = new Map(operations).set(id, kind)
     publish({ ...snapshot, operations })
     try {
-      const result = await action()
-      await refreshAfterChange()
-      return result
+      return await action()
     } finally {
+      await refreshAfterChange().catch(() => {})
       operations = new Map(operations)
       operations.delete(id)
       publish({ ...snapshot, operations })

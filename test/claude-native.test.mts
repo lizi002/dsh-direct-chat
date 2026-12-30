@@ -45,6 +45,9 @@ createInterface({ input: createReadStream(null, { fd: 0 }) }).on('line', line =>
 })
 `)
   const remoteId = randomUUID()
+  const projectDir = join(env.CLAUDE_CONFIG_DIR, 'projects', cwd.replace(/[^A-Za-z0-9-]/g, '-'))
+  await mkdir(projectDir, { recursive: true })
+  await writeFile(join(projectDir, remoteId + '.jsonl'), '')
   await engine.rename({ cwd, remoteId, title: 'Fixture title', env, signal: undefined })
   const usage = { status: 'available', limits: [
     { label: '5-hour window', poolId: 'subscription', poolLabel: 'Claude', windowLabel: '5h', usedPercent: 30,
@@ -243,4 +246,65 @@ test('Claude index lists native conversations and subagents and persists transcr
   assert.equal((await list({ home, directory }))[0]?.title, 'Updated in terminal')
   t.mock.timers.tick(500)
   assert.deepEqual(Object.keys(JSON.parse(await readFile(cacheFile, 'utf8'))), [file])
+})
+
+test('Claude rename reports a missing native transcript before starting the CLI', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claude-rename-missing-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await assert.rejects(engine.rename({
+    cwd: dir, remoteId: randomUUID(), title: 'Fork title',
+    env: { PATH: dir, HOME: dir, CLAUDE_CONFIG_DIR: join(dir, '.claude') },
+  }), { code: 'native_session_missing' })
+})
+
+test('Claude continuation follows logicalParentUuid across compact_boundary without truncating prior turns', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claude-compact-chain-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'session.jsonl')
+  const rows = [
+    { entrypoint: 'sdk-ts', type: 'user', uuid: 'u1', parentUuid: null, timestamp: '2026-12-26T10:00:00Z', message: { content: 'First task' } },
+    { entrypoint: 'sdk-ts', type: 'assistant', uuid: 'a1', parentUuid: 'u1', timestamp: '2026-12-26T10:01:00Z', message: { id: 'req-1', stop_reason: 'end_turn', content: 'First answer' } },
+    { entrypoint: 'sdk-ts', type: 'system', subtype: 'compact_boundary', uuid: 'cb1', parentUuid: null, logicalParentUuid: 'a1', timestamp: '2026-12-26T10:02:00Z' },
+    { entrypoint: 'sdk-ts', type: 'user', uuid: 'cs1', parentUuid: 'cb1', isCompactSummary: true, timestamp: '2026-12-26T10:02:01Z', message: { content: 'Summary' } },
+    { entrypoint: 'sdk-ts', type: 'user', uuid: 'u2', parentUuid: 'cs1', timestamp: '2026-12-26T10:03:00Z', message: { content: 'Second task' } },
+    { entrypoint: 'sdk-ts', type: 'assistant', uuid: 'a2', parentUuid: 'u2', timestamp: '2026-12-26T10:04:00Z', message: { id: 'req-2', stop_reason: 'end_turn', content: 'Second answer' } },
+  ]
+  await writeFile(file, rows.map(row => JSON.stringify(row)).join('\n'))
+  const cont = await engine.history.continuation({ file })
+  assert.equal(cont.disconnected, false)
+  assert.deepEqual(cont.rows.map(m => [m.role, m.text]), [
+    ['user', 'First task'],
+    ['assistant', 'First answer'],
+    ['user', 'Second task'],
+    ['assistant', 'Second answer'],
+  ])
+  const web = cont.rows.slice(0, 2)
+  assert.equal(planNativeMerge(web, cont.rows, { verified: 0, switched: false }).status, 'synced')
+})
+
+test('Claude continuation filters synthetic interrupt markers and No response stubs while preserving tool results and API errors', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claude-interrupt-filter-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'session.jsonl')
+  const rows = [
+    { entrypoint: 'sdk-ts', type: 'user', uuid: 'u1', parentUuid: null, timestamp: '2026-12-28T09:00:00Z', message: { content: 'Run check' } },
+    { entrypoint: 'sdk-ts', type: 'assistant', uuid: 'a1', parentUuid: 'u1', message: { id: 'r1', content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'echo ok' } }] } },
+    { entrypoint: 'sdk-ts', type: 'user', uuid: 'u-tr', parentUuid: 'a1', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'ok' }, { type: 'text', text: '[Request interrupted by user for tool use]' }] } },
+    { entrypoint: 'sdk-ts', type: 'user', uuid: 'u-int', parentUuid: 'u-tr', timestamp: '2026-12-28T09:01:00Z', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } },
+    { entrypoint: 'sdk-ts', type: 'assistant', uuid: 'a-synth', parentUuid: 'u-int', timestamp: '2026-12-28T09:01:01Z', message: { model: '<synthetic>', content: [{ type: 'text', text: 'No response requested.' }] } },
+    { entrypoint: 'sdk-ts', type: 'assistant', uuid: 'a-err', parentUuid: 'a-synth', isApiErrorMessage: true, timestamp: '2026-12-28T09:01:02Z', message: { model: '<synthetic>', content: [{ type: 'text', text: 'API error 529' }] } },
+    { entrypoint: 'sdk-ts', type: 'user', uuid: 'u2', parentUuid: 'a-err', timestamp: '2026-12-28T09:02:00Z', message: { content: 'continue' } },
+    { entrypoint: 'sdk-ts', type: 'assistant', uuid: 'a2', parentUuid: 'u2', timestamp: '2026-12-28T09:03:00Z', message: { id: 'r2', stop_reason: 'end_turn', content: 'Finished.' } },
+  ]
+  await writeFile(file, rows.map(row => JSON.stringify(row)).join('\n'))
+  const cont = await engine.history.continuation({ file })
+  assert.equal(cont.disconnected, false)
+  assert.deepEqual(cont.rows.map(m => [m.role, m.text]), [
+    ['user', 'Run check'],
+    ['assistant', 'API error 529'],
+    ['user', 'continue'],
+    ['assistant', 'Finished.'],
+  ])
+  const errMsg = cont.rows[1]
+  assert.ok(errMsg?.role === 'assistant' && 'tools' in errMsg && errMsg.tools?.[0]?.status === 'completed')
 })

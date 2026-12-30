@@ -41,6 +41,7 @@ export interface DirectChatToolCardOwnerProps {
     readonly read?: unknown
     readonly search?: unknown
     readonly error?: string
+    readonly output?: string
   }
 }
 

@@ -1,5 +1,5 @@
 import {
-  useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps,
+  Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -133,7 +133,9 @@ export function SubagentCatalog({ summary, openChild, t }: AgentActions & { summ
       </button>
     </Tooltip>
     {running > 0 && <span id={`${id}-running`} hidden>{t('agents.activity', { count: running })}</span>}
-    {open && createPortal(<MenuSurface ref={panel} id={`${id}-catalog`} className="dchat-agent-panel"
+    {open && createPortal(<Fragment>
+      <div className="dchat-sheet-backdrop" aria-hidden="true" onClick={() => close(true)} />
+      <MenuSurface ref={panel} id={`${id}-catalog`} className="dchat-agent-panel"
       role="dialog" aria-label={t('agents.catalog')} tabIndex={-1} style={{ positionAnchor: anchorName }}
       onPointerEnter={() => clearTimeout(hover.current)} onPointerLeave={hoverClose}>
       <div className="dchat-agent-panel-body">
@@ -147,7 +149,7 @@ export function SubagentCatalog({ summary, openChild, t }: AgentActions & { summ
           {t(summary?.ready ? 'agents.empty' : 'agents.loading')}
         </p>}
       </div>
-    </MenuSurface>, document.body)}
+    </MenuSurface></Fragment>, document.body)}
   </div>
 }
 
@@ -164,7 +166,7 @@ export function agentPresentation(status: string, t: Translate) {
     state: Object.hasOwn(states, status) ? states[status] : 'idle' as const }
 }
 
-function SubagentRow({ agent, now, openChild, t }: AgentActions & { agent: Agent; now: number }) {
+export function SubagentRow({ agent, now, openChild, t }: AgentActions & { agent: Agent; now: number }) {
   const name = agent.name || agent.id
   const parallel = agent.kind === 'parallel' || (!agent.kind && agent.sessionId)
   const caption = [parallel ? t('agents.parallel') : null, agent.detail].filter(Boolean).join(' · ')

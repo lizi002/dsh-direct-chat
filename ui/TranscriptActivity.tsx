@@ -17,7 +17,7 @@ type Execution = NonNullable<ReturnType<typeof commandExecution>>
 type Location = { path?: string; uri?: string; line?: number }
 type Tool = {
   kind?: string | null; status?: string | null; title?: string | null; toolCallId?: string | null
-  locations?: readonly Location[]; execution?: Execution; error?: string
+  locations?: readonly Location[]; execution?: Execution; error?: string; output?: string
   diffs?: ReturnType<typeof toolDiffs>; read?: ReturnType<typeof toolRead>; search?: ReturnType<typeof toolSearch>
 }
 type Plan = readonly { content: string; status: string }[]
@@ -200,6 +200,7 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
   const diffs = !failed && Array.isArray(tool.diffs) && tool.diffs.length ? tool.diffs : null
   const read = !failed && tool.read ? tool.read : null
   const search = !failed && tool.search ? tool.search : null
+  const output = typeof tool.output === 'string' && tool.output ? tool.output : null
   const errorText = failed && typeof tool.error === 'string' && tool.error ? tool.error : null
   const diffStat = useMemo(() => {
     if (!diffs) return null
@@ -223,9 +224,9 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
   const showLocations = locations.length > 0 && !(tool.kind === 'execute' && summary)
   const slotContent = renderToolSlot?.(tool)
   const hasSlotContent = slotContent != null && slotContent !== false
-  const expandable = Boolean(execution || detailedCommand || diffs || read || search || errorText || hasSlotContent) || (showLocations && locations.length > 1)
+  const expandable = Boolean(execution || detailedCommand || diffs || read || search || output || errorText || hasSlotContent) || (showLocations && locations.length > 1)
   return <DisclosureRow icon={<Icon size={14} />} title={title} running={running}
-    open={open && expandable} expandable={expandable} expandOnRowClick={!showLocations || Boolean(diffs || read || search || errorText || hasSlotContent)}
+    open={open && expandable} expandable={expandable} expandOnRowClick={!showLocations || Boolean(diffs || read || search || output || errorText || hasSlotContent)}
     keepContentWhenOpen onToggle={() => sharedDisclosure ? sharedDisclosure(toolCallId) : setLocalOpen(value => !value)}
     collapsedContent={<>
       {showLocations ? <>
@@ -257,7 +258,9 @@ function ToolActivityRow({ tool, openFile, expandedTools, toggleExecution, rende
                 maxLines={8} labels={readLabels} className="dchat-flow-read" />
             : search
               ? <SearchBlock {...search} maxLines={8} labels={searchLabels} className="dchat-flow-search" />
-              : detailedCommand && <pre className="dchat-flow-command">{command}</pre>)}
+              : output
+                ? <pre className="dchat-flow-output">{output}</pre>
+                : detailedCommand && <pre className="dchat-flow-command">{command}</pre>)}
     {showLocations && locations.length > 1 && <ul className="dchat-flow-files">{locations.slice(1).map((location, index) =>
       <li key={index}><FileLocation location={location} openFile={openFile} t={t} /></li>)}</ul>}
     {slotContent}

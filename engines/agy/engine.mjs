@@ -15,17 +15,86 @@ import { deleteAgySession, supportsAgyDelete } from "./delete.mjs";
 import { conversationDirectory, hasAgyConversationData, history, sessionContext } from "./history.mjs";
 import { agyPrivateEnv } from "../../server/profile-directories.mjs";
 import { summarizeViaAgyCli } from "../../server/handoff-summary.mjs";
+const isNativeFixedConfig = (config) => config.mode === "native" || config.mode === "dsh";
 async function startSession(options) {
   options.signal?.throwIfAborted();
+  const sourceId = options.forkFrom ?? options.resumeId;
+  const defaultHome = homedir();
+  const ideHistory = !options.env?.HOME && sourceId && nativeUuid.test(sourceId) && !hasAgyConversationData(dataDirectory(defaultHome), sourceId) && hasAgyConversationData(agyIdeDataDirectory(defaultHome), sourceId) ? agyIdeDataDirectory(defaultHome) : void 0;
   if (options.fixedConfig) {
-    const { accountHome, parent, skills, mcpServers, sourceEnv } = options.fixedConfig;
+    const fixed = options.fixedConfig;
+    if (isNativeFixedConfig(fixed)) {
+      const { mode, nativeGemini, parent: parent2, skills: skills2, mcpServers: mcpServers2 } = fixed;
+      const home = mode === "dsh" ? options.env?.HOME || defaultHome : defaultHome;
+      if (mode === "native" && (options.agyDsh || options.appDataDirectory)) {
+        throw Object.assign(new Error("Native AGY configuration cannot change authentication source or account data directories"), { status: 409 });
+      }
+      if (mode === "dsh" && (!options.agyDsh || options.appDataDirectory)) {
+        throw Object.assign(new Error("DSH AGY configuration requires a DSH authentication source"), { status: 409 });
+      }
+      const historyDirectory = options.historyDirectory ?? ideHistory ?? dataDirectory(home);
+      const instructionHome2 = defaultHome;
+      assertAgyConfigLayout(nativeGemini, instructionHome2, { nativeLayout: true });
+      const dshDir = mode === "dsh" ? prepareAgyDshSessionDirectory({ home, historyDirectory }) : void 0;
+      const appDataDirectory2 = dshDir ? dshDir.appDataDirectory : historyDirectory;
+      let lease2;
+      let running2 = false;
+      let dshCleaned = false;
+      const cleanupDsh = () => {
+        if (dshCleaned || !dshDir) return;
+        dshCleaned = true;
+        dshDir.cleanup();
+      };
+      const cleanupAll = async () => {
+        try {
+          await lease2?.dispose();
+        } finally {
+          cleanupDsh();
+        }
+      };
+      try {
+        lease2 = await prepareAgyConfigDirectory({
+          parent: parent2,
+          nativeGemini,
+          accountDataDirectory: appDataDirectory2,
+          skills: skills2,
+          mcpServers: mcpServers2,
+          instructionHome: instructionHome2,
+          nativeLayout: true,
+          signal: options.signal
+        });
+        assertAgyConfigLayout(nativeGemini, instructionHome2, { nativeLayout: true });
+        const adapter2 = await startAgy({ ...options, geminiDirectory: lease2.geminiDirectory, appDataDirectory: appDataDirectory2 }, (exited, pid) => {
+          running2 = true;
+          lease2?.recordChild(pid);
+          void exited.then(() => {
+            running2 = false;
+            return cleanupAll();
+          }).catch(() => process.emitWarning("Direct Chat could not clean up a private AGY configuration directory"));
+        });
+        const close = adapter2.close.bind(adapter2);
+        let closing;
+        adapter2.close = () => closing ??= Promise.resolve().then(close).finally(cleanupAll);
+        return Object.assign(adapter2, {
+          context: async () => sessionContext({ remoteId: adapter2.id, file: join(historyDirectory, "conversation_summaries.db") })
+        });
+      } catch (error) {
+        if (!running2) await cleanupAll();
+        throw error;
+      }
+    }
+    const { accountHome, parent, skills, mcpServers, sourceEnv } = fixed;
+    const geminiDirectory = options.geminiDirectory;
+    if (!geminiDirectory) {
+      throw Object.assign(new Error("Fixed AGY configuration requires a native configuration directory"), { status: 409 });
+    }
     const appDataDirectory = dataDirectory(accountHome);
     if (options.agyDsh || options.appDataDirectory || options.historyDirectory && options.historyDirectory !== appDataDirectory) {
       throw Object.assign(new Error("Fixed AGY configuration cannot change account data directories or authentication source"), { status: 409 });
     }
     const check = () => assertAgyFixedOAuthAvailable({
       accountHome,
-      geminiDirectory: options.geminiDirectory,
+      geminiDirectory,
       appDataDirectory,
       env: options.env,
       sourceEnv,
@@ -33,10 +102,10 @@ async function startSession(options) {
     });
     check();
     const instructionHome = homedir();
-    assertAgyConfigLayout(options.geminiDirectory, instructionHome);
+    assertAgyConfigLayout(geminiDirectory, instructionHome);
     const lease = await prepareAgyConfigDirectory({
       parent,
-      nativeGemini: options.geminiDirectory,
+      nativeGemini: geminiDirectory,
       accountDataDirectory: appDataDirectory,
       skills,
       mcpServers,
@@ -46,7 +115,7 @@ async function startSession(options) {
     let running = false;
     try {
       check();
-      assertAgyConfigLayout(options.geminiDirectory, instructionHome);
+      assertAgyConfigLayout(geminiDirectory, instructionHome);
       const adapter2 = await startAgy({ ...options, geminiDirectory: lease.geminiDirectory, appDataDirectory }, (exited, pid) => {
         running = true;
         lease.recordChild(pid);
@@ -68,9 +137,6 @@ async function startSession(options) {
       throw error;
     }
   }
-  const sourceId = options.forkFrom ?? options.resumeId;
-  const defaultHome = homedir();
-  const ideHistory = !options.env?.HOME && sourceId && nativeUuid.test(sourceId) && !hasAgyConversationData(dataDirectory(defaultHome), sourceId) && hasAgyConversationData(agyIdeDataDirectory(defaultHome), sourceId) ? agyIdeDataDirectory(defaultHome) : void 0;
   if (options.agyDsh) {
     const home = options.env?.HOME || defaultHome;
     const historyDirectory = options.historyDirectory ?? ideHistory ?? dataDirectory(home);
@@ -108,7 +174,7 @@ const engine = {
     if (profileId === "default" && historyProfileId === "default" && nativeUuid.test(remoteId)) return ["agy", "--conversation", remoteId];
   },
   composerVersion: 2,
-  transcriptVersion: 11,
+  transcriptVersion: 12,
   summarize: summarizeViaAgyCli,
   isolation: {
     env: (dir) => agyPrivateEnv(dir),
@@ -120,6 +186,11 @@ const engine = {
     },
     nativeRoot: (home) => dataDirectory(home),
     isolatedRoot: (dir) => dataDirectory(dir)
+  },
+  assets: {
+    skills: { mode: "dir", dir: (home) => join(home, ".gemini", "config", "skills") },
+    instructions: { file: (home) => join(home, ".gemini", "config", "GEMINI.md") },
+    mcpConfig: { file: (home) => join(home, ".gemini", "config", "mcp_config.json"), format: "json" }
   },
   meta: { accentColor: "#7396ec" },
   capabilities: {

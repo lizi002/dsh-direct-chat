@@ -698,7 +698,7 @@ test('authenticated sessions persist replies, serialize prompts and restore the 
     native.setRows(rows)
     assert.deepEqual((await viewer.call('GET','/'+id)).data.messages,rows)
     const persisted: {transcriptVersion: number; messages: Message[]}=JSON.parse(savedSession(join(dir,'direct-chat'),id))
-    assert.equal(persisted.transcriptVersion,11)
+    assert.equal(persisted.transcriptVersion,12)
     assert.deepEqual(persisted.messages,rows)
     native.setTitle(undefined)
   })
@@ -836,6 +836,12 @@ test('authenticated sessions persist replies, serialize prompts and restore the 
     assert.equal(renamed.renameMode,'native')
     assert.equal(renamed.title,'Native updated title')
     assert.equal(renamed.pinnedAt,123)
+    registry.renameImplementation(()=>{throw Object.assign(new Error('Missing native transcript'),{code:'native_session_missing',status:409})})
+    assert.deepEqual((await admin.call('POST',path+'/rename',{title:'Local fork title'})).data,{id:create.data.id,title:'Local fork title'})
+    assert.equal((await admin.call('GET',path)).data.title,'Local fork title')
+    assert.equal((await admin.call('GET')).data.sessions.find(row=>row.id===create.data.id)?.title,'Local fork title')
+    registry.renameImplementation(({title})=>native.setTitle(title))
+    assert.deepEqual((await admin.call('POST',path+'/rename',{title:'Native updated title'})).data,{id:create.data.id,title:'Native updated title'})
     const usageReport=(await admin.call<{observedAt: number}>('GET',path+'/usage')).data
     assert.ok(usageReport.observedAt>0)
     assert.deepEqual(usageReport,{observedAt:usageReport.observedAt,stale:false,refreshing:false,refreshFailed:false,status:'available',limits:[

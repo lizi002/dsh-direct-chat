@@ -114,6 +114,12 @@ export function lastMessageRole(record: { messages?: readonly { role?: string }[
   const entry = cold.get(record)
   return entry ? entry.lastRole : record.messages?.at(-1)?.role
 }
+export function loadedMessages(record: SessionRecord): readonly SessionMessage[] | undefined {
+  if (cold.has(record)) return undefined
+  const descriptor = Object.getOwnPropertyDescriptor(record, 'messages')
+  if (descriptor && !('value' in descriptor)) return undefined
+  return record.messages
+}
 
 export function createSessionStorage(store: string, warn: (message: string) => void) {
   const unreadable = new Set<string>()

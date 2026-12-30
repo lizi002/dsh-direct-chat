@@ -34,7 +34,7 @@ flowchart LR
 ## Quick Start
 
 **Prerequisites**
-- Direct Chat `0.2.0-rc.1` targets **only DSH `0.3.0-rc.4`**. Verify with `dsh --version` and check the [compatibility matrix](docs/compatibility.zh-CN.md).
+- Direct Chat `0.2.0-rc.2` targets **DSH `0.4.0-rc.1` – `0.4.0-rc.2`** (`>=0.4.0-rc.1 <=0.4.0-rc.2`). Verify with `dsh --version` and check the [compatibility matrix](docs/compatibility.zh-CN.md).
 - At least one supported local CLI (`claude`, `codex`, or `agy`), or an external ACP engine plugin.
 
 `ui/client.js` is prebuilt and committed, so no build step is needed to install:
@@ -47,7 +47,7 @@ Register or link `direct-chat` (or install a local `.tgz` package via `dsh plugi
 
 | Platform | Verification Status |
 | --- | --- |
-| Linux (`dsh 0.3.0-rc.4`) | Full automated suite, clean release upgrade drill, and isolated browser smoke checks |
+| Linux (`dsh 0.3.0-rc.5`) | Server/UI build, strict TS checks, targeted tests, and isolated browser smokes verified |
 | Windows | Isolated preview verified with mock/local providers ([Windows preview](docs/windows-preview.zh-CN.md)); desktop window pending |
 | macOS | Pending hardware verification |
 

@@ -4,7 +4,7 @@ import type { createSidebarHistory } from './sidebar-history.mts'
 
 export type HandoffContext = Awaited<ReturnType<typeof getHandoffContext>>
 export type HandoffRequest = {
-  sourceEngine: string; sourceSessionId: string; sourceTitle?: string; cwd?: string; targetEngine?: string; summarize?: boolean
+  sourceEngine: string; sourceSessionId: string; sourceTitle?: string; cwd?: string; targetEngine?: string; summarize?: boolean; groupId?: string | null
 }
 type Directed = HandoffRequest & { targetEngine: string }
 type Effects = {
@@ -42,11 +42,11 @@ export function createInstantHandoffController({ navigation, history, statusStor
   }
 
   async function submit(payload: Directed, options: SubmitOptions = {}): Promise<Failure | null> {
-    const { sourceEngine, sourceSessionId, targetEngine, summarize = false } = payload
+    const { sourceEngine, sourceSessionId, targetEngine, summarize = false, groupId } = payload
     let created = false
     let rollback: (() => void) | undefined
     try {
-      const result = await createHandoff({ sourceEngine, sourceSessionId, targetEngine, summarize }, options.signal)
+      const result = await createHandoff({ sourceEngine, sourceSessionId, targetEngine, summarize, ...(groupId !== undefined ? { groupId } : {}) }, options.signal)
       created = true
       if ('session' in result) {
         const { session } = result
@@ -73,6 +73,7 @@ export function createInstantHandoffController({ navigation, history, statusStor
         openHandoff(payload, 'native', targetSessionId, true)
       }
       void statusStore.refreshNativeHandoffs().catch(() => {})
+      void history.refresh()?.catch(() => {})
       return null
     } catch (error) {
       rollback?.()

@@ -4,7 +4,7 @@ export const probeTtlMs = 30 * 60 * 1000
 export const maxCachedRoutes = 256
 const originMissThreshold = 2
 
-export type ProbeResult = { baseURL?: string; authFingerprint?: string; expiresAt: number }
+export type ProbeResult = { baseURL?: string; authFingerprint?: string; expiresAt: number; lazyPending?: boolean }
 type ProbeSource = Pick<ResolvedNativeRoute, 'protocol' | 'baseURL' | 'ref'>
 type OriginMiss = { models: Set<string>; expiresAt: number }
 
@@ -42,7 +42,8 @@ export function createRouteProbeCache() {
     if (!result) return previous !== undefined
     checkedRoutes.set(id, result)
     trimOldest(checkedRoutes)
-    return !(previous && previous.expiresAt > Date.now() && previous.baseURL === result.baseURL)
+    return !(previous && previous.expiresAt > Date.now() && previous.baseURL === result.baseURL &&
+      Boolean(previous.lazyPending) === Boolean(result.lazyPending))
   }
 
   function isOriginCircuitOpen(scope: string, source: ProbeSource) {

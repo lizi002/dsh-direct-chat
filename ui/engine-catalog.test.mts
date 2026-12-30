@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  dismissExternalEngineNotice, engineFeatureItems, EXTERNAL_ENGINE_NOTICE_KEY, externalEngineNoticeBody,
-  getExternalNoticeDismissalsSnapshot, isExternalEngine, resetExternalNoticeDismissalsForTest,
-  subscribeExternalNoticeDismissals, type EngineFeatures,
+  createEngineCatalog, dismissExternalEngineNotice, engineFeatureItems, EXTERNAL_ENGINE_NOTICE_KEY,
+  externalEngineNoticeBody, getExternalNoticeDismissalsSnapshot, isExternalEngine,
+  resetExternalNoticeDismissalsForTest, subscribeExternalNoticeDismissals, type EngineFeatures,
 } from './engine-catalog.mts'
 
 const t = (key: string, params?: Record<string, string | number | undefined>) => `${key}:${JSON.stringify(params ?? {})}`
@@ -102,4 +102,18 @@ test('dismissExternalEngineNotice notifies subscribers and persists in localStor
 
   resetExternalNoticeDismissalsForTest()
   assert.equal(getExternalNoticeDismissalsSnapshot().has('opencode'), true)
+})
+
+test('createEngineCatalog.runOperation refreshes catalog even when the operation rejects', async () => {
+  let loads = 0
+  const catalog = createEngineCatalog(async () => [{ id: 'codex', label: 'Codex', status: { version: loads++ === 0 ? '0.179.0' : '0.180.0' } }])
+  await catalog.refresh()
+  assert.equal(catalog.getSnapshot().engines[0]?.status?.version, '0.179.0')
+  await assert.rejects(
+    catalog.runOperation('codex', 'update', async () => { throw new Error('daemon timed out') }),
+    /daemon timed out/,
+  )
+  assert.equal(loads, 2)
+  assert.equal(catalog.getSnapshot().engines[0]?.status?.version, '0.180.0')
+  assert.equal(catalog.getSnapshot().operations?.size, 0)
 })

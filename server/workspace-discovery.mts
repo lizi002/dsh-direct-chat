@@ -5,10 +5,11 @@ import { isAbsolute, join, parse, relative } from 'node:path'
 import { normalizeCwdKey } from '../shared/workspace-path.mjs'
 import { persistedMap } from './session-view-state.mjs'
 import { inside } from './workspace-contained.mjs'
+import { nativeWorkspacePaths, type NativeWorkspaceRegistry } from './plugin-host.mjs'
 
 type Options = {
   directory: string; home?: string; signal: AbortSignal; warn(message: string): void
-  registry?: { list?(): readonly {path:string}[] | undefined; create?(path:string): unknown }
+  registry?: Pick<NativeWorkspaceRegistry, 'environments' | 'list' | 'create'>
 }
 export type WorkspaceCandidate = { cwd: string; archived?: boolean; readOnly?: boolean; workspaceDiscovery?: false }
 const manifests = ['package.json','pyproject.toml','Cargo.toml','go.mod','pom.xml','build.gradle','build.gradle.kts','CMakeLists.txt','Package.swift','composer.json']
@@ -48,10 +49,11 @@ export function workspaceDiscovery({directory,home=homedir(),signal,registry,war
     if (!seen || signal.aborted) return
     try { seen.update(paths.map(fingerprint), () => true) } catch { disable() }
   }
+  const listedPaths = () => (registry?.list?.() ?? []).flatMap(item => nativeWorkspacePaths(registry, item))
   if (registry?.create && registry.list) {
     try {
       seen = persistedMap(directory,'workspace-discovery.json',(value): value is true => value === true)
-      remember((registry.list() ?? []).map(item=>item.path))
+      remember(listedPaths())
     } catch { disable() }
   }
 
@@ -71,14 +73,14 @@ export function workspaceDiscovery({directory,home=homedir(),signal,registry,war
         if (!await registry.create(path)) throw new Error('No workspace returned')
       } catch {
         warn('Direct Chat could not register a discovered project.')
-        if (!signal.aborted && !registry.list?.()?.some(item=>fingerprint(item.path)===key)) seen.update([key],()=>undefined)
+        if (!signal.aborted && !listedPaths().some(p => fingerprint(p) === key)) seen.update([key],()=>undefined)
       }
     }
   }
   function schedule(rows: readonly WorkspaceCandidate[]) {
     if (!seen || signal.aborted) return
     try {
-      remember((registry?.list?.() ?? []).map(item=>item.path))
+      remember(listedPaths())
       const candidates = new Set(rows.filter(r=>!r.archived && !r.readOnly && r.workspaceDiscovery!==false && r.cwd).map(r=>r.cwd))
       for (const cwd of pending) if (!candidates.has(cwd)) pending.delete(cwd)
       for (const cwd of checked.keys()) if (!candidates.has(cwd)) checked.delete(cwd)

@@ -16,7 +16,8 @@ function unconfirmedSteer() {
 }
 export type PromptInput = { text: string; attachmentCount: number; adapter?: Adapter | null }
 type Services = Pick<ReturnType<typeof createSessionEvents>, 'emit' | 'finishActivity' | 'settlePendingQuestions'> & {
-  attachments: Pick<ReturnType<typeof createSessionAttachments>, 'stageAttachments' | 'stageQueueItem' | 'discardQueueFiles' | 'queuedAttachments'>
+  attachments: Pick<ReturnType<typeof createSessionAttachments>, 'stageAttachments' | 'stageQueueItem' | 'discardQueueFiles' | 'queuedAttachments'> &
+    Partial<Pick<ReturnType<typeof createSessionAttachments>, 'resolveAttachments'>>
   open(session: LiveSession): Promise<Adapter>
   release(session: LiveSession): void
   releaseUnconfirmed(session: LiveSession): void
@@ -36,7 +37,7 @@ type Services = Pick<ReturnType<typeof createSessionEvents>, 'emit' | 'finishAct
   snapshot(session: LiveSession): object
 }
 
-export function createSessionTurns({ attachments: { stageAttachments, stageQueueItem, discardQueueFiles, queuedAttachments },
+export function createSessionTurns({ attachments: { resolveAttachments, stageAttachments, stageQueueItem, discardQueueFiles, queuedAttachments },
   open, release, releaseUnconfirmed, requireWritable, canDrain, resolvePrompt, reviewArtifacts, refreshEngine, refreshAfterTurn, scheduleRelease,
   prepareHistory, shareSettledHistory, save, taskState, broadcast, broadcastGlobalStatus, snapshot, emit: publish, finishActivity, settlePendingQuestions }: Services) {
   type Continuation = { result: Promise<{stopReason:string}>; events: SessionEvent[] }
@@ -246,7 +247,6 @@ export function createSessionTurns({ attachments: { stageAttachments, stageQueue
     }
     const settle = (...result: TurnResult) => {
       if (s.turn !== turn) return
-      turn.cancelChatSend?.()
       // Cover the entire settlement, including steering and native handoff renaming.
       turn.settling = finish(...result).catch(error => queueFailure(s,error))
     }
@@ -308,7 +308,9 @@ export function createSessionTurns({ attachments: { stageAttachments, stageQueue
       if (s.starting !== starting) throw reject(409,'Session is busy')
       const a = await open(s)
       if (item) files = queuedAttachments(s,item,a.capabilities)
-      else if (s.adapterLaunch?.dshProfile && files.some(file=>file.type==='image')) files = attachmentsFor(files,a.capabilities)
+      else if (s.adapterLaunch?.dshProfile && files.some(file=>file.type==='image')) {
+        files = resolveAttachments ? resolveAttachments(s.record.id,files,a.capabilities) : attachmentsFor(files,a.capabilities)
+      }
       await resolvePrompt(s.record.engine, {text,attachmentCount:files.length,adapter:a})
       if (s.starting !== starting) throw reject(409,'Session is busy')
       const pending = !item && !confirmManualHandoff && !starting.cancelled && prepareHistory(s.record)
@@ -466,7 +468,6 @@ export function createSessionTurns({ attachments: { stageAttachments, stageQueue
       // The adapter may already own another turn by now. Stop only this wait.
       s.steering?.stopWaiting()
     } else if (s.turn) {
-      s.turn.cancelChatSend?.()
       s.steering?.stopWaiting()
       s.cancelling = Promise.resolve().then(()=>s.adapter?.cancel())
       try { await s.cancelling }

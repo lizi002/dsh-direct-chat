@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { GenerateOptions, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm/types'
+import type { GenerateOptions, ReasoningEffortId, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm/types'
 import type { EngineSummarizer } from '../engines/types.mjs'
 import { spawnCli } from '../engines/common/cli-process.mjs'
 import { waitForDsh } from './dsh-metadata-read.mjs'
@@ -24,7 +24,7 @@ type CliLaunch = {env?: NodeJS.ProcessEnv; extraArgs?: readonly string[]; modelP
 type CliInput = {cwd?: string; env?: NodeJS.ProcessEnv; signal: AbortSignal}
 type CliSummary = CliInput & {model?: string; prompt: string; system: string}
 type SummaryInput = PromptInput & {
-  llm?: SummaryLlm; dshBinding?: ModelSpec; cliLaunch?: CliLaunch; cliModel?: string; cliSummarize?: EngineSummarizer; signal?: AbortSignal; timeoutMs?: number
+  llm?: SummaryLlm; dshBinding?: ModelSpec & { reasoningEffort?: string }; cliLaunch?: CliLaunch; cliModel?: string; cliSummarize?: EngineSummarizer; signal?: AbortSignal; timeoutMs?: number
 }
 
 const SYSTEM_INSTRUCTION = [
@@ -110,15 +110,16 @@ async function resolveDshModel(llm: SummaryLlm, preferred: ModelSpec, signal: Ab
   throw new Error('No configured DSH model is available for summarization')
 }
 
-type DshSummary = ModelSpec & {llm?: SummaryLlm; prompt: string; system?: string; signal?: AbortSignal}
+type DshSummary = ModelSpec & {llm?: SummaryLlm; prompt: string; system?: string; reasoningEffort?: string; signal?: AbortSignal}
 
-export async function summarizeViaDshLlm({ llm, provider, model, prompt, system = SYSTEM_INSTRUCTION, signal = new AbortController().signal }: DshSummary) {
+export async function summarizeViaDshLlm({ llm, provider, model, prompt, system = SYSTEM_INSTRUCTION, reasoningEffort, signal = new AbortController().signal }: DshSummary) {
   if (typeof llm?.stream !== 'function') throw new Error('DSH LLM service is unavailable')
   const stream = llm.stream.bind(llm)
   const resolved = await waitForDsh(active => resolveDshModel(llm, {provider, model}, active), signal)
   const options: GenerateOptions = {
     provider: resolved.provider,
     model: resolved.model,
+    ...(reasoningEffort ? { reasoningEffort: reasoningEffort as ReasoningEffortId } : {}),
     system,
     messages: [{
       id: `handoff_${randomUUID().replaceAll('-', '')}` as UserMessage['id'],
@@ -311,6 +312,7 @@ async function runSourceModel({
         llm,
         provider: dshBinding?.provider ?? source.modelSpec?.provider,
         model: dshBinding?.model ?? source.modelSpec?.model,
+        reasoningEffort: dshBinding?.reasoningEffort,
         prompt, system,
         signal: timeout.signal,
       })

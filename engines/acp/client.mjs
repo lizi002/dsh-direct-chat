@@ -5,7 +5,7 @@ import { jsonFrame, jsonLines } from "../../server/json-lines.mjs";
 import { pluginVersion } from "../../server/plugin-version.mjs";
 import { metricCount, totalInput } from "../../server/persisted-metrics.mjs";
 import { titlePrefix } from "../../server/preview-text.mjs";
-import { toolDiffs, toolLocations, toolRead, toolSearch } from "../../server/tool-preview.mjs";
+import { toolDiffs, toolLocations, toolOutputText, toolRead, toolSearch } from "../../server/tool-preview.mjs";
 import { resultText } from "../../server/tool-result-text.mjs";
 import { spawnSessionCli } from "../common/cli-process.mjs";
 import { turnUsage } from "../common/turn-usage.mjs";
@@ -262,6 +262,75 @@ function extractAcpDiffs(content) {
   }
   return items.length ? toolDiffs(items) : void 0;
 }
+function firstRawString(...values) {
+  for (const value of values) {
+    if (typeof value === "string") return value;
+  }
+  return void 0;
+}
+function acpInputPath(input) {
+  return firstNonEmptyString(
+    input?.filePath,
+    input?.file_path,
+    input?.path,
+    input?.Path,
+    input?.target_file,
+    input?.TargetFile,
+    input?.AbsolutePath
+  );
+}
+function acpInputEdit(input, fallbackPath) {
+  if (!input) return void 0;
+  const path = acpInputPath(input) ?? fallbackPath;
+  if (!path) return void 0;
+  const oldText = firstRawString(
+    input.oldText,
+    input.old_string,
+    input.oldString,
+    input.Target,
+    input.TargetContent,
+    input.target,
+    input.old_str
+  );
+  const newText = firstRawString(
+    input.newText,
+    input.new_string,
+    input.newString,
+    input.Replacement,
+    input.ReplacementContent,
+    input.new_str,
+    input.content,
+    input.Content
+  );
+  if (newText === void 0) return void 0;
+  return { path, oldText: oldText === void 0 ? null : oldText, newText };
+}
+function extractAcpInputDiffs(kind, input) {
+  if (!input) return void 0;
+  const path = acpInputPath(input);
+  if (!path) return void 0;
+  if (kind === "write") {
+    const content = firstRawString(
+      input.content,
+      input.contents,
+      input.text,
+      input.newText,
+      input.new_string,
+      input.newString,
+      input.Content,
+      input.ReplacementContent
+    );
+    return content === void 0 ? void 0 : toolDiffs([{ path, oldText: null, newText: content }]);
+  }
+  if (kind !== "edit") return void 0;
+  const list = Array.isArray(input.edits) ? input.edits : Array.isArray(input.Edits) ? input.Edits : Array.isArray(input.replacements) ? input.replacements : Array.isArray(input.ReplacementChunks) ? input.ReplacementChunks : void 0;
+  if (list) {
+    const items = list.map((item) => isRecord(item) ? acpInputEdit(item, path) : void 0).filter((item) => Boolean(item));
+    return items.length ? toolDiffs(items) : void 0;
+  }
+  const single = acpInputEdit(input, path);
+  return single ? toolDiffs([single]) : void 0;
+}
 function buildSearchOrFetchPreview(kind, title, rawInput, text) {
   const cleaned = text.trim();
   if (!cleaned) return void 0;
@@ -388,7 +457,7 @@ function createAcpToolNormalizer() {
     const extra = {};
     if (resolvedTitle && resolvedTitle !== baseUpdate.title) extra.title = resolvedTitle;
     if (kind && !baseUpdate.kind) extra.kind = kind;
-    const diffs = !baseUpdate.diffs ? extractAcpDiffs(baseUpdate.content) : void 0;
+    const diffs = !baseUpdate.diffs ? extractAcpDiffs(baseUpdate.content) ?? extractAcpInputDiffs(kind, rawInput) : void 0;
     if (diffs) extra.diffs = diffs;
     const incomingLocations = Array.isArray(baseUpdate.locations) && baseUpdate.locations.length > 0;
     if (!incomingLocations && !known?.hasLocations) {
@@ -426,10 +495,15 @@ function createAcpToolNormalizer() {
     if (baseUpdate.status === "failed" && typeof baseUpdate.error !== "string") {
       const errText = extractAcpToolError(baseUpdate, rawOutput, baseUpdate.content);
       if (errText) extra.error = errText;
-    } else if (!nextExecution && baseUpdate.status !== "failed" && !diffs && !baseUpdate.read && !baseUpdate.search && output && (kind === "search" || kind === "fetch" || kind === "read")) {
-      const preview = buildSearchOrFetchPreview(kind, resolvedTitle, rawInput, output);
-      if (preview?.read) extra.read = preview.read;
-      if (preview?.search) extra.search = preview.search;
+    } else if (!nextExecution && baseUpdate.status !== "failed" && !diffs && !baseUpdate.read && !baseUpdate.search && output) {
+      if (kind === "search" || kind === "fetch" || kind === "read") {
+        const preview = buildSearchOrFetchPreview(kind, resolvedTitle, rawInput, output);
+        if (preview?.read) extra.read = preview.read;
+        if (preview?.search) extra.search = preview.search;
+      } else {
+        const text = toolOutputText(output);
+        if (text) extra.output = text;
+      }
     }
     if (toolCallId) {
       toolMeta.delete(toolCallId);

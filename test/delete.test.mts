@@ -225,3 +225,94 @@ test('confirmed native deletion serializes changes and clears only the verified 
   assert.equal((await isolatedHost.call('DELETE', '/' + legacyAgy.id, { confirmId: legacyAgy.id })).status, 200)
   assert.equal(await readFile(detached, 'utf8'), 'detached fixture')
 })
+
+test('unused local handoff sessions can be deleted while opening or without native delete, clearing session groups', async t => {
+  const { temp, store, defer } = await fixtureHome(t, 'dchat-delete-handoff-')
+  const handoffNoRemote = randomUUID()
+  const handoffClaudeMissing = randomUUID()
+  const handoffClaudePresent = randomUUID()
+  const existingRemote = randomUUID()
+  const nonHandoffNoRemote = randomUUID()
+  const groupId = randomUUID()
+  const meta = { id: 'h1', engine: 'codex', sessionId: randomUUID(), createdAt: 1 }
+
+  await mkdir(join(store, 'workspace-state'), { recursive: true })
+  const groupDb = new DatabaseSync(join(store, 'workspace-state', 'session-groups.sqlite'))
+  try {
+    groupDb.exec(`CREATE TABLE groups (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, UNIQUE(workspace,name_key));
+      CREATE TABLE members (kind TEXT NOT NULL, session_id TEXT NOT NULL, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, PRIMARY KEY(kind,session_id));`)
+    groupDb.prepare('INSERT INTO groups VALUES(?,?,?,?,?)').run(groupId, temp.toLowerCase(), temp, 'Team', 'team')
+    groupDb.prepare('INSERT INTO members VALUES(?,?,?)').run('direct', handoffNoRemote, groupId)
+  } finally {
+    groupDb.close()
+  }
+
+  for (const item of [
+    { id: handoffNoRemote, engine: 'claude', cwd: temp, title: 'Misclick', handoffFrom: meta, messages: [], options: [] },
+    { id: handoffClaudeMissing, engine: 'claude', remoteId: randomUUID(), cwd: temp, title: 'Missing', handoffFrom: meta, messages: [], options: [] },
+    { id: handoffClaudePresent, engine: 'claude', remoteId: existingRemote, cwd: temp, title: 'Present', handoffFrom: meta, messages: [], options: [] },
+    { id: nonHandoffNoRemote, engine: 'claude', cwd: temp, title: 'Regular', messages: [{ role: 'user', text: 'hi' }], options: [] },
+  ]) {
+    await writeFile(join(store, item.id + '.json'), JSON.stringify(item))
+  }
+
+  await copyFixtureRuntime(temp)
+  const nativeRows = [{
+    id: nativeId('claude', existingRemote), engine: 'claude', remoteId: existingRemote,
+    cwd: temp, title: 'Present', messages: [], options: [],
+  }]
+  await writeFile(join(temp, 'server', 'native-history.mjs'), `
+    export { nativeId, nativeUuid, openNativeDatabase } from ${JSON.stringify(new URL('../server/native-history.mjs', import.meta.url).href)}
+    export const entries = new Map(${JSON.stringify(nativeRows.map(row => [row.id, row]))})
+    export const nativeCatalog = () => ({
+      async list() { return new Map(entries) }, async refreshEngine() {},
+      async findInDirectory(engine, remoteId) { return [...entries.values()].find(row => row.engine === engine && row.remoteId === remoteId) },
+      async children() { return [] }, async metrics() {}, async messages(entry) { return entry.messages },
+    })
+  `)
+  await writeFile(join(temp, 'registry.mjs'), `
+    import { entries } from './server/native-history.mjs'
+    export const openGate = Promise.withResolvers()
+    const claude = {
+      id: 'claude', label: 'Claude Code',
+      async start() { await openGate.promise; return { id: 'opened', options: [], async close() {}, async prompt() { return {} } } },
+      history: { async list({ remoteId }) { return [...entries.values()].filter(row => row.remoteId === remoteId) } },
+    }
+    const engines = new Map([[claude.id, claude]])
+    export const createEngineRegistry = () => ({ ready: Promise.resolve(), has: id => engines.has(id), get: id => engines.get(id), list: () => [...engines.values()] })
+  `)
+  const { apply }: { apply: Apply } = await import(pathToFileURL(join(temp, 'index.mjs')).href)
+  const { openGate }: { openGate: ReturnType<typeof Promise.withResolvers<void>> } = await import(pathToFileURL(join(temp, 'registry.mjs')).href)
+  const host = mount(apply)
+  defer(host.dispose)
+
+  const initialRows = await host.rows()
+  assert.equal(initialRows.find(row => row.id === handoffNoRemote)?.actions?.delete, true)
+  assert.equal(initialRows.find(row => row.id === handoffClaudeMissing)?.actions?.delete, true)
+  assert.equal(initialRows.find(row => row.id === handoffClaudePresent)?.actions?.delete, false)
+  assert.equal(initialRows.find(row => row.id === nonHandoffNoRemote)?.actions?.delete, false)
+
+  // Trigger an in-flight open() on handoffNoRemote and delete immediately while open is pending.
+  const opening = host.call('GET', '/' + handoffNoRemote + '/mcp')
+  await new Promise(resolve => setImmediate(resolve))
+  const delOpening = host.call('DELETE', '/' + handoffNoRemote, { confirmId: handoffNoRemote })
+  await new Promise(resolve => setImmediate(resolve))
+  openGate.resolve()
+  await opening.catch(() => {})
+  assert.equal((await delOpening).status, 200)
+  assert.equal(hasSavedSession(store, handoffNoRemote), false)
+
+  const verifyDb = new DatabaseSync(join(store, 'workspace-state', 'session-groups.sqlite'))
+  try {
+    assert.equal(verifyDb.prepare('SELECT COUNT(*) AS n FROM members WHERE session_id=?').get(handoffNoRemote)?.n, 0)
+  } finally {
+    verifyDb.close()
+  }
+
+  assert.equal((await host.call('DELETE', '/' + handoffClaudeMissing, { confirmId: handoffClaudeMissing })).status, 200)
+  assert.equal(hasSavedSession(store, handoffClaudeMissing), false)
+  assert.equal((await host.call('DELETE', '/' + handoffClaudePresent, { confirmId: handoffClaudePresent })).status, 409)
+  assert.equal(hasSavedSession(store, handoffClaudePresent), true)
+  assert.equal((await host.call('DELETE', '/' + nonHandoffNoRemote, { confirmId: nonHandoffNoRemote })).status, 409)
+  assert.equal(hasSavedSession(store, nonHandoffNoRemote), true)
+})

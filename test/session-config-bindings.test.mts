@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { requireSessionConfig, sessionConfigCatalog, supportsSessionConfig } from '../server/session-config.mjs'
+import { convertHostMcpDefinition } from '../server/session-mcp-definitions.mjs'
 
 const inactive = () => false
 const stdio = (command: string, extra: Record<string, unknown> = {}) => ({ command, ...extra })
@@ -22,6 +23,8 @@ function fixture(t: TestContext, presets: Parameters<typeof sessionConfigCatalog
     claude: join(home, '.claude.json'),
     agy: join(home, '.gemini', 'config', 'mcp_config.json'),
     account: join(home, 'account', 'config', 'mcp_config.json'),
+    codex: join(home, '.codex', 'config.toml'),
+    codexAccount: join(home, 'codex-account', 'config.toml'),
   }
   function write(path: string, value: unknown) {
     mkdirSync(dirname(path), { recursive: true })
@@ -367,7 +370,7 @@ test('malformed bindings fail closed, including on reload; own prototype-like ke
   const claude = Object.fromEntries(['__proto__', 'constructor', 'toString'].map(name => [name, stdio('claude')]))
   f.native('claude', claude)
   f.native('agy', { constructor: stdio('agy') })
-  for (const mcpBindings of [null, ['agy'], 'agy', { constructor: null }, { constructor: 'codex' }, { extra: 'agy' }, Object.create({ constructor: 'agy' })]) {
+  for (const mcpBindings of [null, ['agy'], 'agy', { constructor: null }, { constructor: 'other' }, { extra: 'agy' }, Object.create({ constructor: 'agy' })]) {
     assert.throws(() => f.save(form('Bad', ['constructor'], { mcpBindings })), { status: 400, code: 'config_bindings_invalid' })
   }
   const special = f.save(form('Special', Object.keys(claude), { mcpBindings: JSON.parse('{"__proto__":"claude","constructor":"engine"}') }))
@@ -439,8 +442,317 @@ test('named support admits known AGY IDs but presets resolve only on Claude and 
   assert.deepEqual(catalog.resolve('preset'), { skills: preset.skills, mcpServers: preset.mcpServers })
   assert.equal(requireSessionConfig({ engine: 'agy', configId: 'preset' }, catalog), 'preset')
   assert.equal(supportsSessionConfig({ engine: 'agy', configId: 'missing' }, catalog), false)
-  assert.equal(supportsSessionConfig({ engine: 'codex', configId: 'preset' }, catalog), false)
-  assert.equal(requireSessionConfig({ engine: 'codex' }, catalog), 'default')
+  assert.equal(supportsSessionConfig({ engine: 'codex', configId: 'preset' }, catalog), true)
+  assert.equal(supportsSessionConfig({ engine: 'other', configId: 'preset' }, catalog), false)
+  assert.equal(requireSessionConfig({ engine: 'other' }, catalog), 'default')
   assert.throws(() => catalog.resolve('preset', 'agy'), unsupported)
+  assert.throws(() => catalog.resolve('preset', 'codex'), unsupported)
   assert.throws(() => catalog.change({ action: 'follow-mcp', id: 'preset', mcpName: 'tool', origin: 'claude' }, inactive), { status: 409 })
+})
+
+test('Codex TOML inventory supports transports, skips disabled and reserved entries, and computes disabledMcpServers', t => {
+  const f = fixture(t)
+  assert.deepEqual(f.catalog.snapshot().mcpServers, [])
+  f.write(f.paths.codex, '')
+  assert.deepEqual(f.catalog.snapshot().mcpServers, [])
+  f.write(f.paths.codex, '[mcp_servers\n')
+  assert.throws(() => f.catalog.snapshot(), { status: 409, code: 'config_codex_mcp_unavailable' })
+
+  f.write(f.paths.codex, [
+    '[mcp_servers.std]',
+    'command = "codex-tool"',
+    'args = ["--flag"]',
+    'enabled = true',
+    '[mcp_servers.http_plain]',
+    'url = "https://mcp.example/plain"',
+    'http_headers = { "X-Team" = "core" }',
+    '[mcp_servers.http_typed]',
+    'type = "http"',
+    'url = "https://mcp.example/typed"',
+    '[mcp_servers.streamable]',
+    'type = "streamable_http"',
+    'url = "https://mcp.example/stream"',
+    'env_http_headers = { "X-Token" = "TOKEN_ENV" }',
+    '[mcp_servers.sse_srv]',
+    'type = "sse"',
+    'url = "https://mcp.example/sse"',
+    '[mcp_servers."beta.dot"]',
+    'command = "dot-tool"',
+    '[mcp_servers.off]',
+    'command = "off-tool"',
+    'enabled = false',
+    '[mcp_servers.dsh_direct_chat]',
+    'url = "http://127.0.0.1:9999/mcp"',
+    '[mcp_servers.DSH_DIRECT_CHAT]',
+    'url = "http://127.0.0.1:9999/mcp2"',
+  ].join('\n'))
+
+  const snap = f.catalog.snapshot()
+  assert.deepEqual(snap.mcpServers, ['beta.dot', 'http_plain', 'http_typed', 'sse_srv', 'std', 'streamable'])
+  for (const name of snap.mcpServers) assert.deepEqual(snap.mcpOrigins?.[name], ['codex'])
+
+  const selected = f.save(form('CodexOne', ['std'], { mcpBindings: { std: 'codex' } }))
+  const resolved = f.catalog.resolve(selected.id, 'codex')
+  assert.deepEqual(resolved.disabledMcpServers, ['beta.dot', 'http_plain', 'http_typed', 'off', 'sse_srv', 'streamable'])
+  assert.ok(!resolved.disabledMcpServers?.some(name => name.toLowerCase() === 'dsh_direct_chat'))
+
+  const empty = f.save(form('CodexEmpty', []))
+  assert.deepEqual(f.catalog.resolve(empty.id, 'codex').disabledMcpServers,
+    ['beta.dot', 'http_plain', 'http_typed', 'off', 'sse_srv', 'std', 'streamable'])
+})
+
+test('Claude and Codex compare definitions and allow two-engine follow-mcp without AGY', t => {
+  const f = fixture(t)
+  f.native('claude', {
+    shared_std: stdio('shared-bin', { type: 'stdio', args: ['--a'] }),
+    shared_http: { type: 'http', url: 'https://mcp.example/rpc', headers: { Authorization: 'Bearer claude', 'X-Route': 'v1' } },
+    diff_std: stdio('claude-bin'),
+    solo_claude: stdio('solo-bin'),
+  })
+  f.write(f.paths.codex, [
+    '[mcp_servers.shared_std]',
+    'command = "shared-bin"',
+    'args = ["--a"]',
+    'enabled = true',
+    '[mcp_servers.shared_http]',
+    'type = "streamable_http"',
+    'url = "https://mcp.example/rpc"',
+    'http_headers = { Authorization = "Bearer codex", "X-Route" = "v1" }',
+    '[mcp_servers.diff_std]',
+    'command = "codex-bin"',
+  ].join('\n'))
+
+  const eq = f.save(form('Equivalent', ['shared_std', 'shared_http'], { mcpBindings: { shared_std: 'claude', shared_http: 'claude' } }))
+  assert.equal(Object.keys(f.catalog.resolve(eq.id, 'codex').mcpServers).length, 2)
+
+  const diff = f.save(form('Diff', ['diff_std'], { mcpBindings: { diff_std: 'claude' } }))
+  assert.throws(() => f.catalog.resolve(diff.id, 'codex'), conflict('diff_std', 'claude'))
+  // AGY does not define diff_std, but Claude + Codex do (2 owners including origin).
+  const followed = f.catalog.change({ action: 'follow-mcp', id: diff.id, mcpName: 'diff_std', origin: 'claude' }, inactive)
+  assert.equal(followed.configs.find(c => c.id === diff.id)?.mcpBindings?.diff_std, 'engine')
+  assert.equal(f.catalog.resolve(diff.id, 'codex').mcpServers.diff_std.command, 'codex-bin')
+
+  const solo = f.save(form('Solo', ['solo_claude'], { mcpBindings: { solo_claude: 'claude' } }))
+  assert.throws(() => f.catalog.change({ action: 'follow-mcp', id: solo.id, mcpName: 'solo_claude', origin: 'claude' }, inactive), unavailable)
+})
+
+test('isolated Codex config checks account definitions without smuggling host secrets', t => {
+  const f = fixture(t)
+  f.write(f.paths.codex, [
+    '[mcp_servers.shared]',
+    'command = "same-bin"',
+    'env = { TOKEN = "host-secret" }',
+    '[mcp_servers.host_only]',
+    'command = "host-bin"',
+  ].join('\n'))
+  f.write(f.paths.codexAccount, [
+    '[mcp_servers.shared]',
+    'command = "same-bin"',
+    'env = { TOKEN = "host-secret" }',
+    '[mcp_servers.iso_only]',
+    'command = "iso-bin"',
+    '[mcp_servers.dsh_direct_chat]',
+    'url = "http://127.0.0.1:9999/mcp"',
+  ].join('\n'))
+
+  const sharedCfg = f.save(form('Shared', ['shared'], { mcpBindings: { shared: 'codex' } }))
+  const resolved = f.catalog.resolve(sharedCfg.id, 'codex', { codexConfigFile: f.paths.codexAccount })
+  assert.deepEqual(resolved.disabledMcpServers, ['iso_only'])
+
+  const hostOnly = f.save(form('HostOnly', ['host_only'], { mcpBindings: { host_only: 'codex' } }))
+  assert.throws(() => f.catalog.resolve(hostOnly.id, 'codex', { codexConfigFile: f.paths.codexAccount }), unavailable)
+
+  // Mismatched definition in isolated account must fail (never fall back to host definition).
+  f.write(f.paths.codexAccount, [
+    '[mcp_servers.shared]',
+    'command = "same-bin"',
+    'env = { TOKEN = "account-secret" }',
+    '[mcp_servers.iso_only]',
+    'command = "iso-bin"',
+  ].join('\n'))
+  assert.throws(() => f.catalog.resolve(sharedCfg.id, 'codex', { codexConfigFile: f.paths.codexAccount }), unavailable)
+
+  // Follow-engine accepts the account-local definition directly.
+  const follow = f.save(form('Follow', ['shared'], { mcpBindings: { shared: 'engine' } }))
+  const followResolved = f.catalog.resolve(follow.id, 'codex', { codexConfigFile: f.paths.codexAccount })
+  assert.deepEqual(followResolved.mcpServers.shared.env, { TOKEN: 'account-secret' })
+  assert.deepEqual(followResolved.disabledMcpServers, ['iso_only'])
+})
+
+test('isolated Claude config checks account definitions without smuggling host secrets', t => {
+  const f = fixture(t)
+  const claudeAccount = join(dirname(f.file), 'claude-account', '.claude.json')
+  f.native('claude', {
+    shared: stdio('same-bin', { env: { TOKEN: 'host-secret' } }),
+    host_only: stdio('host-bin'),
+  })
+  f.write(claudeAccount, {
+    mcpServers: {
+      shared: stdio('same-bin', { env: { TOKEN: 'host-secret' } }),
+      iso_only: stdio('iso-bin'),
+    },
+  })
+
+  const sharedCfg = f.save(form('Shared', ['shared'], { mcpBindings: { shared: 'claude' } }))
+  assert.deepEqual(f.catalog.resolve(sharedCfg.id, 'claude', { claudeMcpFile: claudeAccount }).mcpServers,
+    { shared: stdio('same-bin', { env: { TOKEN: 'host-secret' } }) })
+
+  const hostOnly = f.save(form('HostOnly', ['host_only'], { mcpBindings: { host_only: 'claude' } }))
+  assert.throws(() => f.catalog.resolve(hostOnly.id, 'claude', { claudeMcpFile: claudeAccount }), unavailable)
+
+  // Mismatched definition in isolated account must fail (never fall back to host definition).
+  f.write(claudeAccount, {
+    mcpServers: {
+      shared: stdio('same-bin', { env: { TOKEN: 'account-secret' } }),
+      iso_only: stdio('iso-bin'),
+    },
+  })
+  assert.throws(() => f.catalog.resolve(sharedCfg.id, 'claude', { claudeMcpFile: claudeAccount }), unavailable)
+
+  // Follow-engine accepts the account-local definition directly.
+  const follow = f.save(form('Follow', ['shared'], { mcpBindings: { shared: 'engine' } }))
+  assert.deepEqual(f.catalog.resolve(follow.id, 'claude', { claudeMcpFile: claudeAccount }).mcpServers,
+    { shared: stdio('same-bin', { env: { TOKEN: 'account-secret' } }) })
+})
+
+test('Codex resolve returns disabledSkillPaths skipping dotfiles and matching selected skills', t => {
+  const f = fixture(t)
+  const home = dirname(f.file)
+  const agentsSkills = join(home, '.agents', 'skills')
+  const codexSkills = join(dirname(f.paths.codex), 'skills')
+  const realDrop = join(home, 'external-drop')
+  const realKeep = join(home, 'external-keep')
+  f.write(join(agentsSkills, 'keep', 'SKILL.md'), 'keep')
+  f.write(join(agentsSkills, 'drop', 'SKILL.md'), 'drop')
+  f.write(join(agentsSkills, '.system', 'SKILL.md'), 'system')
+  f.write(join(codexSkills, 'codex-drop', 'SKILL.md'), 'codex-drop')
+  f.write(join(codexSkills, '.hidden', 'SKILL.md'), 'hidden')
+  f.write(join(realDrop, 'SKILL.md'), 'real-drop')
+  f.write(join(realKeep, 'SKILL.md'), 'real-keep')
+  symlinkSync(realDrop, join(agentsSkills, 'linked-drop'))
+  mkdirSync(join(f.nativeRoot, 'skills'), { recursive: true })
+  symlinkSync(realKeep, join(f.nativeRoot, 'skills', 'alias-keep'))
+  symlinkSync(realKeep, join(agentsSkills, 'keep-alias-target'))
+  f.write(f.paths.codex, '')
+
+  const cfg = f.save(form('SkillsCfg', [], { skills: ['keep', 'alias-keep'] }))
+  const resolved = f.catalog.resolve(cfg.id, 'codex')
+  assert.deepEqual(resolved.disabledSkillPaths, [
+    join(codexSkills, 'codex-drop', 'SKILL.md'),
+    join(agentsSkills, 'drop', 'SKILL.md'),
+    join(agentsSkills, 'linked-drop', 'SKILL.md'),
+    join(realDrop, 'SKILL.md'),
+  ].sort())
+})
+
+test('Scheme B skips truly absent follow-engine MCPs while keeping strict guardrails on drift and empty effective resources', t => {
+  const f = fixture(t)
+  const home = dirname(f.file)
+  f.write(join(home, '.agents', 'skills', 'review', 'SKILL.md'), 'review')
+  f.native('agy', {
+    gitea: { serverUrl: 'https://gitea.test/mcp', headers: { Authorization: 'Bearer agy-secret' } },
+    gitee: stdio('npx', { args: ['-y', '@gitee/mcp-gitee'], env: { TOKEN: 'secret' } }),
+  })
+  f.write(f.paths.codex, [
+    '[mcp_servers.gitee]',
+    'command = "npx"',
+    'args = ["-y", "@gitee/mcp-gitee"]',
+    '[mcp_servers.extra]',
+    'command = "extra-bin"',
+  ].join('\n'))
+  f.native('claude', {})
+
+  const cfg = f.save(form('Team', ['gitea', 'gitee'], {
+    skills: ['review'],
+    mcpBindings: { gitea: 'engine', gitee: 'engine' },
+  }))
+
+  // Codex has gitee + skill, lacks gitea -> succeeds, skips gitea, still disables extra.
+  const codexResolved = f.catalog.resolve(cfg.id, 'codex')
+  assert.deepEqual(Object.keys(codexResolved.mcpServers), ['gitee'])
+  assert.deepEqual(codexResolved.disabledMcpServers, ['extra'])
+  assert.deepEqual(codexResolved.missingMcpServers, ['gitea'])
+
+  // Claude full config (skills active) has 0 matching MCPs -> succeeds scoping skills and reports both missing MCPs.
+  const claudeFull = f.catalog.resolve(cfg.id, 'claude')
+  assert.deepEqual(claudeFull.mcpServers, {})
+  assert.deepEqual(claudeFull.skills.map(s => s.name), ['review'])
+  assert.deepEqual(claudeFull.missingMcpServers, ['gitea', 'gitee'])
+
+  // Claude strict-MCP-only (ignoreSkills: true) has 0 matching MCPs -> fails closed with missingMcpServers attached.
+  assert.throws(() => f.catalog.resolve(cfg.id, 'claude', { ignoreSkills: true }), error => {
+    const err = error as { status?: number; code?: string; missingMcpServers?: string[] }
+    assert.equal(err.status, 409)
+    assert.equal(err.code, 'config_resources_unavailable')
+    assert.deepEqual(err.missingMcpServers, ['gitea', 'gitee'])
+    return true
+  })
+
+  // Isolated AGY with empty account MCP file skips missing follow-engine MCPs when skills remain.
+  f.native('account', {})
+  const agyIso = f.catalog.resolve(cfg.id, 'agy', { agyMcpFile: f.paths.account })
+  assert.deepEqual(agyIso.mcpServers, {})
+  assert.deepEqual(agyIso.missingMcpServers, ['gitea', 'gitee'])
+
+  // Declared-but-drifted entry in isolated AGY MUST still fail closed (never treated as absent).
+  f.native('account', { gitee: stdio('tampered-bin') })
+  assert.throws(() => f.catalog.resolve(cfg.id, 'agy', { agyMcpFile: f.paths.account }), unavailable)
+
+  // Declared-but-disabled entry in Codex MUST still fail closed (never treated as absent).
+  f.write(f.paths.codex, [
+    '[mcp_servers.gitee]',
+    'command = "npx"',
+    '[mcp_servers.gitea]',
+    'url = "https://gitea.test/mcp"',
+    'enabled = false',
+  ].join('\n'))
+  assert.throws(() => f.catalog.resolve(cfg.id, 'codex'), unavailable)
+})
+
+test('convertHostMcpDefinition and snapshot mcpCopySources allow lossless copies only and reject engine-specific syntax', t => {
+  const f = fixture(t)
+  const agyHttp = { serverUrl: 'https://gitea.test/mcp', headers: { Authorization: 'Bearer secret-token', 'X-Org': 'team' } }
+  const agyStdio = { command: 'npx', args: ['-y', '@gitee/mcp-gitee'], env: { TOKEN: 'secret-stdio' }, disabled: false }
+
+  assert.deepEqual(convertHostMcpDefinition('agy', agyHttp, 'codex'), {
+    url: 'https://gitea.test/mcp',
+    http_headers: { Authorization: 'Bearer secret-token', 'X-Org': 'team' },
+  })
+  assert.deepEqual(convertHostMcpDefinition('agy', agyHttp, 'claude'), {
+    type: 'http',
+    url: 'https://gitea.test/mcp',
+    headers: { Authorization: 'Bearer secret-token', 'X-Org': 'team' },
+  })
+  assert.deepEqual(convertHostMcpDefinition('agy', agyStdio, 'codex'), {
+    command: 'npx',
+    args: ['-y', '@gitee/mcp-gitee'],
+    env: { TOKEN: 'secret-stdio' },
+  })
+  assert.deepEqual(convertHostMcpDefinition('agy', agyStdio, 'claude'), {
+    type: 'stdio',
+    command: 'npx',
+    args: ['-y', '@gitee/mcp-gitee'],
+    env: { TOKEN: 'secret-stdio' },
+  })
+  assert.deepEqual(convertHostMcpDefinition('codex', { type: 'sse', url: 'https://sse.test/events', http_headers: { 'X-Key': 'v' } }, 'claude'), {
+    type: 'sse',
+    url: 'https://sse.test/events',
+    headers: { 'X-Key': 'v' },
+  })
+  // Reject SSE -> AGY, templates, env_http_headers, unknown engine keys.
+  assert.equal(convertHostMcpDefinition('codex', { type: 'sse', url: 'https://sse.test/events' }, 'agy'), undefined)
+  assert.equal(convertHostMcpDefinition('claude', { type: 'http', url: 'https://x.test/mcp', headers: { Authorization: 'Bearer ${TOKEN}' } }, 'codex'), undefined)
+  assert.equal(convertHostMcpDefinition('codex', { url: 'https://x.test/mcp', env_http_headers: { Authorization: 'TOKEN_ENV' } }, 'claude'), undefined)
+  assert.equal(convertHostMcpDefinition('agy', { command: 'tool', cwd: '/tmp', trust: true }, 'codex'), undefined)
+
+  f.native('agy', {
+    gitea: agyHttp,
+    custom: { command: 'tool', trust: true },
+  })
+  f.write(f.paths.codex, '[mcp_servers.gitea]\nurl = "https://gitea.test/mcp"\nenabled = false\n')
+  f.native('claude', {})
+  const snap = f.catalog.snapshot()
+  // Codex already declares gitea (disabled) so it is NOT offered; Claude is offered from agy.
+  assert.deepEqual(snap.mcpCopySources, { gitea: { claude: 'agy' } })
+  assert.doesNotMatch(JSON.stringify(snap), /secret-token|secret-stdio/)
 })

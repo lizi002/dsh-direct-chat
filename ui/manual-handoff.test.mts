@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  isNativeDshSession, manualHandoffPayload, manualHandoffSourceForMessage,
+  defaultNewSessionGroupId, isNativeDshSession, manualHandoffPayload, manualHandoffSourceForMessage,
   loadManualHandoffOptions, manualHandoffOptionsRequest, manualHandoffOverrides, manualHandoffTargets,
   manualMessageIssue, manualMessageText, retainManualTargetId, sendManualHandoff,
 } from './manual-handoff.mts'
@@ -151,4 +151,26 @@ test('sends only explicit native values and blocks stale or invalid selections',
   const explicit = manualHandoffPayload(input)
   assert.ok('newSession' in explicit)
   assert.deepEqual(explicit.newSession, { configId: 'default', model: 'fast', permission: 'plan' })
+})
+
+test('defaultNewSessionGroupId inherits same-workspace groups and ignores stale or cross-workspace entries', () => {
+  const groups = [
+    { id: 'g1', cwd: '/repo', nativeIds: ['native-1'] },
+    { id: 'g2', cwd: '/other', nativeIds: ['native-2'] },
+  ]
+  const rows = [
+    { id: 'cli-1', sessionGroup: { id: 'g1' } },
+    { id: 'cli-stale', sessionGroup: { id: 'deleted' } },
+  ]
+  assert.equal(defaultNewSessionGroupId({ sourceEngine: 'claude', sourceSessionId: 'cli-1', sourceCwd: '/repo', targetCwd: '/repo/', rows, groups }), 'g1')
+  assert.equal(defaultNewSessionGroupId({ sourceEngine: 'native', sourceSessionId: 'native-1', sourceCwd: '/repo', targetCwd: '/repo', rows, groups }), 'g1')
+  assert.equal(defaultNewSessionGroupId({ sourceEngine: 'claude', sourceSessionId: 'cli-1', sourceCwd: '/repo', targetCwd: '/other', rows, groups }), '')
+  assert.equal(defaultNewSessionGroupId({ sourceEngine: 'claude', sourceSessionId: 'cli-stale', sourceCwd: '/repo', targetCwd: '/repo', rows, groups }), '')
+  assert.equal(defaultNewSessionGroupId({ sourceEngine: 'native', sourceSessionId: 'native-2', sourceCwd: '/repo', targetCwd: '/repo', rows, groups }), '')
+
+  const withGroup = { engine: 'codex', cwd: '/repo', newSession: { configId: 'default', groupId: '11111111-1111-4111-8111-111111111111' } }
+  assert.deepEqual(manualHandoffOptionsRequest('req', withGroup), { requestId: 'req', engine: 'codex', cwd: '/repo', configId: 'default' })
+  const payload = manualHandoffPayload({ sourceSessionId: 'cli-1', role: 'user', text: 'hi', requestId: 'req', target: withGroup })
+  assert.ok('newSession' in payload)
+  assert.deepEqual(payload.newSession, withGroup.newSession)
 })

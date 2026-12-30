@@ -149,8 +149,11 @@ test('native /api/direct-chat/native/download-dir serves directories confined to
   })
 
   const workspace = join(root, 'native-proj')
+  const secondary = join(root, 'native-extra')
   await mkdir(join(workspace, 'docs'), { recursive: true })
+  await mkdir(join(secondary, 'assets'), { recursive: true })
   await writeFile(join(workspace, 'docs', 'guide.md'), '# Guide\n')
+  await writeFile(join(secondary, 'assets', 'note.txt'), 'secondary')
 
   const { apply } = await fixturePlugin<Handler>(new URL(`../index.mjs?native-zip=${Date.now()}`, import.meta.url).href)
   apply({
@@ -158,7 +161,11 @@ test('native /api/direct-chat/native/download-dir serves directories confined to
     connection: { admit(req: Request) { return req.headers.cookie ? { peer: { principal: { kind: 'owner' } } } : { rejection: 401 } } },
     webServer: { register(route: {handler: Handler}) { dispatch = route.handler; return () => {} } },
     workspaceRegistry: {
-      list() { return [{ id: 'ws-native-1', path: workspace, sessionIds: ['sess-native-1'] }] },
+      environments: {
+        mainDirectory: (id: string) => id === 'env-1' ? workspace : '',
+        get: (id: string) => id === 'env-1' ? { resources: [{ path: workspace }, { path: secondary }] } : undefined,
+      },
+      list() { return [{ id: 'ws-native-1', defaultEnvironmentId: 'env-1', sessionIds: ['sess-native-1'] }] },
     },
     sessions: { get: (id: string) => id === 'live' ? { header: { cwd: workspace } } : undefined },
   })
@@ -176,6 +183,11 @@ test('native /api/direct-chat/native/download-dir serves directories confined to
   assert.equal(bySession.status, 200)
   const files = unzipSync(new Uint8Array(bySession.data))
   assert.equal(Buffer.from(files['guide.md']).toString('utf8'), '# Guide\n')
+
+  // By sessionId with absolute path inside a secondary environment directory.
+  const bySecondary = await call('GET', `/api/direct-chat/native/download-dir?sessionId=sess-native-1&path=${encodeURIComponent(join(secondary, 'assets'))}`)
+  assert.equal(bySecondary.status, 200)
+  assert.equal(Buffer.from(unzipSync(new Uint8Array(bySecondary.data))['note.txt']).toString('utf8'), 'secondary')
 
   // By workspaceId for workspace root.
   const byWorkspace = await call('GET', '/api/direct-chat/native/download-dir?workspaceId=ws-native-1')

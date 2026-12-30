@@ -41,7 +41,9 @@ function cleanupTargets(value) {
 async function handleSharedAssets(req, res, url, services) {
   const { store, allEngineProfileLists } = services;
   const home = homedir();
-  const homes = { home, dshHome: process.env.DSH_HOME || join(home, ".dsh") };
+  const extraEngines = services.extraEngines?.() ?? [];
+  const skillEngineIds = [.../* @__PURE__ */ new Set([...ALL_SKILL_ENGINES, ...extraEngines.map((e) => e.id)])];
+  const homes = { home, dshHome: process.env.DSH_HOME || join(home, ".dsh"), extraEngines };
   const options = () => ({ ...homes, store, profilesByEngine: allEngineProfileLists() });
   const scan = () => scanSharedAssets(options());
   const reply = (result) => json(res, 200, { ...result, scan: scan() });
@@ -84,7 +86,7 @@ async function handleSharedAssets(req, res, url, services) {
       return reply(result);
     }
     case "sync-skills":
-      return reply(syncSharedSkills({ ...options(), engines: selected(data.engines, ALL_SKILL_ENGINES), mode, logger: log("skills") }));
+      return reply(syncSharedSkills({ ...options(), engines: selected(data.engines, skillEngineIds), mode, logger: log("skills") }));
     case "skill":
       return reply(saveSkill({
         ...options(),
@@ -110,7 +112,7 @@ async function handleSharedAssets(req, res, url, services) {
     case "clean-orphans":
       return reply(cleanCacheOnlyOrphans({ ...options(), targets: cleanupTargets(data.targets) }));
     case "link-instructions":
-      return reply(linkGlobalInstructions({ ...options(), engines: selected(data.engines, ALL_SKILL_ENGINES), logger: log("instructions") }));
+      return reply(linkGlobalInstructions({ ...options(), engines: selected(data.engines, skillEngineIds), logger: log("instructions") }));
     default:
       throw reject(404, "Unknown endpoint");
   }

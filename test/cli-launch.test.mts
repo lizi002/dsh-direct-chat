@@ -67,3 +67,15 @@ test('an aborted launch never attempts to prepare the bridge', () => {
   assert.throws(() => prepareClaudeLaunch({ signal }), error => error === reason)
   assert.throws(() => prepareCodexLaunch({ forkFrom: '', signal }), /Invalid Codex fork/)
 })
+
+test('Claude launch passes deduplicated secondary workspace directories via --add-dir', () => {
+  const { args } = prepareClaudeLaunch({
+    cwd: '/repo/main',
+    additionalDirs: ['/repo/main', '/repo/extra', '/repo/extra', '/repo/docs'],
+  })
+  const added: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--add-dir') added.push(args[i + 1])
+  }
+  assert.deepEqual(added, ['/repo/extra', '/repo/docs'])
+})

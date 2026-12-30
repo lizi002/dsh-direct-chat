@@ -966,6 +966,18 @@ rl.on('line', line => {
     await prepared.cleanup?.()
   }
   assert.equal(existsSync(mountedRoot), false)
+
+  assert.equal(engine.sessionConfigAdapter.supportsSource({ profileId: 'dsh:team', kind: 'dsh', env: {} }), false)
+  const dshEngine = createAcpEngine({
+    id: 'skills-acp-dsh',
+    label: 'Skills ACP DSH',
+    command: process.execPath,
+    args: [script],
+    acpHistory: false,
+    dshProtocol: 'openai-responses',
+    skillsDir: { env: 'TEST_ACP_CONFIG_DIR', subdir: 'agent/skills' },
+  })
+  assert.equal(dshEngine.sessionConfigAdapter?.supportsSource({ profileId: 'dsh:team', kind: 'dsh', env: {} }), true)
 })
 
 test('ACP normalizer enriches bare tool titles and extracts plan entries from todo/step tools', async () => {
@@ -1181,4 +1193,40 @@ rl.on('line', line => {
   await turn
   await session.close()
   assert.equal(await session.disconnected, true)
+})
+
+test('createAcpToolNormalizer derives edit diffs from raw input and shows generic tool output', () => {
+  const normalize = createAcpToolNormalizer()
+  const edit = normalize({
+    sessionUpdate: 'tool_call', toolCallId: 'input-edit', kind: 'edit', title: 'edit',
+    status: 'in_progress', rawInput: { filePath: '/repo/b.ts', oldString: 'old', newString: 'new' },
+  })
+  assert.deepEqual(edit.diffs, [{ path: '/repo/b.ts', oldText: 'old', newText: 'new' }])
+  assert.deepEqual(edit.locations, [{ path: '/repo/b.ts' }])
+
+  const multi = normalize({
+    sessionUpdate: 'tool_call', toolCallId: 'input-multi', kind: 'edit', title: 'edit',
+    status: 'in_progress', rawInput: { filePath: '/repo/c.ts', edits: [{ oldText: 'a', newText: 'b' }, { oldText: '', newText: 'c' }] },
+  })
+  assert.deepEqual(multi.diffs, [
+    { path: '/repo/c.ts', oldText: 'a', newText: 'b' },
+    { path: '/repo/c.ts', oldText: '', newText: 'c' },
+  ])
+
+  const write = normalize({
+    sessionUpdate: 'tool_call', toolCallId: 'input-write', kind: 'write', title: 'write',
+    status: 'in_progress', rawInput: { filePath: '/repo/d.ts', content: 'hello' },
+  })
+  assert.deepEqual(write.diffs, [{ path: '/repo/d.ts', oldText: null, newText: 'hello' }])
+
+  const other = normalize({
+    sessionUpdate: 'tool_call', toolCallId: 'mcp-1', kind: 'other', title: 'gitee/get_pull_detail',
+    status: 'in_progress', rawInput: {}, rawOutput: { output: '{"ok":true}' },
+  })
+  assert.equal(other.output, '{"ok":true}')
+  const failed = normalize({
+    sessionUpdate: 'tool_call_update', toolCallId: 'mcp-1', status: 'failed', rawOutput: { error: 'HTTP 405' },
+  })
+  assert.equal(failed.error, 'HTTP 405')
+  assert.equal('output' in failed, false)
 })

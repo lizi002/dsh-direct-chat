@@ -5,13 +5,21 @@ function formatFilePrompt(text, references) {
   return references.length ? `${text ? text + "\n\n" : ""}Attached files (local paths):
 ${JSON.stringify(references)}` : text;
 }
+function normalizeText(text) {
+  return text.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trim();
+}
+function normalizeReplyBlocks(blocks) {
+  return blocks.map(normalizeText).filter(Boolean).join(" ").replace(/\s+/g, " ");
+}
+function hasFileAttachments(message) {
+  return Boolean(message?.attachments?.some((attachment) => attachment?.type === "file"));
+}
 function turns(messages) {
   const result = [{ assistant: [], start: 0 }];
   for (const [index, message] of messages.entries()) {
     if (typeof message?.text !== "string") return;
     if (message.role === "user") {
-      if (!message.text.trim()) return;
-      result.push({ user: message, assistant: [], start: index });
+      result.push({ user: message, assistant: [], start: index, emptyUser: !message.text.trim() });
     } else if (message.role === "assistant") {
       result[result.length - 1].assistant.push(message);
     } else {
@@ -35,16 +43,25 @@ function nativeUserPrompt(web, attachmentPath) {
 }
 function sameUser(web, native, attachmentPath) {
   if (!web || !native) return web === native;
-  return nativeUserPrompt(web, attachmentPath)?.trim() === native.text.trim();
+  const expected = nativeUserPrompt(web, attachmentPath);
+  if (expected === void 0) return false;
+  if (hasFileAttachments(web)) return expected.trim() === native.text.trim();
+  return normalizeText(expected) === normalizeText(native.text);
 }
 function reply(turn) {
   return turn.assistant.map((message) => message.text).filter((text) => text.trim());
 }
 function sameReply(left, right) {
-  return left.length === right.length && left.every((text, index) => text.trim() === right[index].trim()) || left.join("").trim() === right.join("").trim();
+  if (left.length === right.length && left.every((text, index) => text.trim() === right[index].trim())) return true;
+  if (left.join("").trim() === right.join("").trim()) return true;
+  return normalizeReplyBlocks(left) === normalizeReplyBlocks(right);
 }
 function replyPrefix(earlier, later) {
-  return earlier.length <= later.length && earlier.every((text, index) => index === earlier.length - 1 ? later[index].trim().startsWith(text.trim()) : text.trim() === later[index].trim()) || later.join("").trim().startsWith(earlier.join("").trim());
+  if (earlier.length <= later.length && earlier.every((text, index) => index === earlier.length - 1 ? later[index].trim().startsWith(text.trim()) : text.trim() === later[index].trim())) return true;
+  if (later.join("").trim().startsWith(earlier.join("").trim())) return true;
+  const leftNorm = normalizeReplyBlocks(earlier);
+  const rightNorm = normalizeReplyBlocks(later);
+  return Boolean(leftNorm) && rightNorm.startsWith(leftNorm);
 }
 function retainsTools(previous, latest) {
   const ids = (turn) => new Set(turn.assistant.flatMap((message) => [
@@ -78,9 +95,9 @@ function recoverSwitchedHistory(webMessages, nativeMessages) {
   const webAt = timeline(web), nativeAt = timeline(native);
   const match = (i, allowEmptyReply = false) => {
     const a = web[i], j = nativeAt(time(a));
-    if (!j || webAt(time(native[j])) !== i || a.user?.attachments?.length) return;
+    if (!j || webAt(time(native[j])) !== i || a.emptyUser || a.user?.attachments?.length) return;
     const b = native[j], answer = reply(a), nativeAnswer = reply(b);
-    if (!sameUser(a.user, b.user) || !sameReply(answer, nativeAnswer)) return;
+    if (b.emptyUser || !sameUser(a.user, b.user) || !sameReply(answer, nativeAnswer)) return;
     if (!answer.length && !allowEmptyReply) return;
     return { j, answered: answer.length > 0 };
   };
@@ -113,8 +130,13 @@ function recoverSwitchedHistory(webMessages, nativeMessages) {
 }
 function matchesUserTurn(saved, actual, { attachmentPath, verifyPrompt }) {
   if (!saved.user || !actual.user) return saved.user === actual.user;
+  if (saved.emptyUser && !hasFileAttachments(saved.user)) return Boolean(actual.emptyUser);
   const expected = nativeUserPrompt(saved.user, attachmentPath);
-  return expected !== void 0 && (expected.trim() === actual.user.text.trim() || verifyPrompt?.(actual.start, expected));
+  if (expected === void 0) return false;
+  if (hasFileAttachments(saved.user)) {
+    return expected.trim() === actual.user.text.trim() || Boolean(verifyPrompt?.(actual.start, expected));
+  }
+  return normalizeText(expected) === normalizeText(actual.user.text) || Boolean(verifyPrompt?.(actual.start, expected));
 }
 function compareNativeHistory(webMessages, nativeMessages, { attachmentPath, verifyPrompt, exact = false } = {}) {
   if (!nativeMessages.length) return { status: "current" };
@@ -123,9 +145,11 @@ function compareNativeHistory(webMessages, nativeMessages, { attachmentPath, ver
   if (!web || !native) return { status: "conflict" };
   if (exact && web.length !== native.length) return { status: "conflict" };
   let candidate = 0;
+  let anchoredUsers = 0;
   const matchesUser = (saved, actual) => matchesUserTurn(saved, actual, { attachmentPath, verifyPrompt });
   for (let index = 0; index < Math.min(web.length, native.length); index++) {
     if (!matchesUser(web[index], native[index])) return { status: "conflict" };
+    if (index > 0 && !web[index].emptyUser) anchoredUsers++;
     const savedReply = reply(web[index]);
     const clock = web[index].user?.timestamp, other = native[index].user?.timestamp;
     if (native.length > web.length && clock && other && other < clock) {
@@ -139,8 +163,151 @@ function compareNativeHistory(webMessages, nativeMessages, { attachmentPath, ver
     if (!exact && index === native.length - 1 && replyPrefix(nativeReply, savedReply)) return { status: "current" };
     return { status: "conflict" };
   }
+  if (web.length > 1 && anchoredUsers === 0) return { status: "conflict" };
   if (native.length <= web.length) return { status: "current" };
   return { status: "synced", additions: nativeMessages.slice(native[web.length].start) };
+}
+function copyUserMetadata(webUser, nativeUser, keepText) {
+  let next;
+  const patch = (key, value) => {
+    if (value === void 0) return;
+    next ??= { ...nativeUser };
+    next[key] = value;
+  };
+  if (webUser.attachments?.length && !nativeUser.attachments?.length) patch("attachments", webUser.attachments);
+  if (webUser.dshRoutes !== void 0 && nativeUser.dshRoutes === void 0) patch("dshRoutes", webUser.dshRoutes);
+  if (webUser.manualHandoff !== void 0 && nativeUser.manualHandoff === void 0) patch("manualHandoff", webUser.manualHandoff);
+  if (webUser.queueItemId !== void 0 && nativeUser.queueItemId === void 0) patch("queueItemId", webUser.queueItemId);
+  if (webUser.timestamp !== void 0 && nativeUser.timestamp === void 0) patch("timestamp", webUser.timestamp);
+  if (keepText && webUser.text !== nativeUser.text) patch("text", webUser.text);
+  return next;
+}
+function preserveMatchingUserMetadata(webMessages, nativeMessages, options = {}) {
+  const web = turns(webMessages);
+  const native = turns(nativeMessages);
+  if (!web || !native) return [...nativeMessages];
+  const limit = Math.min(web.length, native.length);
+  if (limit <= 1) return [...nativeMessages];
+  const result = nativeMessages.slice();
+  let anchoredUsers = 0;
+  let firstMismatch = limit;
+  for (let index = 1; index < limit; index++) {
+    const saved = web[index];
+    const actual = native[index];
+    if (!matchesUserTurn(saved, actual, options)) {
+      firstMismatch = index;
+      break;
+    }
+    if (!saved.emptyUser) anchoredUsers++;
+    if (!saved.user || !actual.user) continue;
+    if (saved.emptyUser && anchoredUsers === 0) continue;
+    const webUser = saved.user;
+    const nativeUser = actual.user;
+    const next = copyUserMetadata(webUser, nativeUser, hasFileAttachments(webUser) || Boolean(options.keepOpeningText && index === 1));
+    if (next) result[actual.start] = next;
+  }
+  if (firstMismatch < web.length) {
+    let nextNative = firstMismatch;
+    for (let i = firstMismatch; i < web.length; i++) {
+      const saved = web[i];
+      if (!saved.user || saved.emptyUser) continue;
+      const webUser = saved.user;
+      const hasMetadata = Boolean(
+        webUser.attachments?.length || webUser.dshRoutes !== void 0 || webUser.manualHandoff !== void 0 || webUser.queueItemId !== void 0 || webUser.timestamp !== void 0
+      );
+      if (!hasMetadata) continue;
+      const candidates = [];
+      for (let j = nextNative; j < native.length; j++) {
+        if (matchesUserTurn(saved, native[j], options)) candidates.push(j);
+      }
+      if (!candidates.length) continue;
+      let matched;
+      const webTs = webUser.timestamp;
+      const timestampedCandidates = candidates.filter((j) => {
+        const nativeTs = native[j].user?.timestamp;
+        return typeof nativeTs === "number" && Number.isFinite(nativeTs);
+      });
+      if (typeof webTs === "number" && Number.isFinite(webTs) && timestampedCandidates.length > 0) {
+        const near = timestampedCandidates.filter((j) => Math.abs(webTs - native[j].user?.timestamp) <= 5e3);
+        if (near.length === 1) matched = near[0];
+      } else {
+        const targetText = normalizeText(nativeUserPrompt(webUser, options.attachmentPath) ?? webUser.text);
+        let webMatches = 0;
+        for (let k = firstMismatch; k < web.length; k++) {
+          const u = web[k].user;
+          if (!u || web[k].emptyUser) continue;
+          const txt = normalizeText(nativeUserPrompt(u, options.attachmentPath) ?? u.text);
+          if (txt === targetText) webMatches++;
+        }
+        let nativeMatches = 0;
+        for (let j = nextNative; j < native.length; j++) {
+          const u = native[j].user;
+          if (!u || native[j].emptyUser) continue;
+          if (normalizeText(u.text) === targetText) nativeMatches++;
+        }
+        if (webMatches === 1 && nativeMatches === 1 && candidates.length === 1) matched = candidates[0];
+      }
+      if (matched === void 0) continue;
+      const actual = native[matched];
+      if (!actual.user) continue;
+      const next = copyUserMetadata(webUser, actual.user, hasFileAttachments(webUser));
+      if (next) result[actual.start] = next;
+      nextNative = matched + 1;
+    }
+  }
+  return result;
+}
+function diagnoseNativeConflict(webMessages, nativeMessages, options = {}) {
+  const web = turns(webMessages);
+  const native = turns(nativeMessages);
+  const webTurns = web ? web.length - 1 : 0;
+  const cliTurns = native ? native.length - 1 : 0;
+  if (!web || !native || options.disconnected) {
+    return { autoReconcile: false, info: { kind: "unanchored", webTurns, cliTurns } };
+  }
+  const shared = Math.min(webTurns, cliTurns);
+  let anchoredUsers = 0;
+  for (let index = 1; index <= shared; index++) {
+    if (!matchesUserTurn(web[index], native[index], options)) {
+      return {
+        autoReconcile: false,
+        info: {
+          kind: "user_diverged",
+          webTurns,
+          cliTurns,
+          divergedAtTurn: index,
+          divergedNativeIndex: native[index]?.start
+        }
+      };
+    }
+    if (!web[index].emptyUser) anchoredUsers++;
+  }
+  if (cliTurns < webTurns) {
+    return {
+      autoReconcile: false,
+      info: {
+        kind: "cli_shorter",
+        webTurns,
+        cliTurns,
+        divergedAtTurn: cliTurns + 1,
+        divergedNativeIndex: nativeMessages.length
+      }
+    };
+  }
+  if (webTurns > 0 && anchoredUsers === 0) {
+    return { autoReconcile: false, info: { kind: "unanchored", webTurns, cliTurns } };
+  }
+  if (options.blockedUsers?.size) {
+    for (let index = webTurns + 1; index <= cliTurns; index++) {
+      if (options.blockedUsers.has(native[index].start)) {
+        return { autoReconcile: false, info: { kind: "unanchored", webTurns, cliTurns } };
+      }
+    }
+  }
+  return {
+    autoReconcile: true,
+    messages: preserveMatchingUserMetadata(webMessages, nativeMessages, options)
+  };
 }
 function compareNativeTail(previousMessages, nativeMessages) {
   if (!previousMessages.length) return compareNativeHistory(previousMessages, nativeMessages);
@@ -241,8 +408,10 @@ function planNativeMerge(web, native, options) {
 export {
   compareNativeHistory,
   compareNativeTail,
+  diagnoseNativeConflict,
   formatFilePrompt,
   nativeUserPrompt,
   planNativeMerge,
+  preserveMatchingUserMetadata,
   recoverSwitchedHistory
 };

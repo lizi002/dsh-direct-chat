@@ -90,13 +90,14 @@ async function resolveDshModel(llm, preferred, signal) {
   }
   throw new Error("No configured DSH model is available for summarization");
 }
-async function summarizeViaDshLlm({ llm, provider, model, prompt, system = SYSTEM_INSTRUCTION, signal = new AbortController().signal }) {
+async function summarizeViaDshLlm({ llm, provider, model, prompt, system = SYSTEM_INSTRUCTION, reasoningEffort, signal = new AbortController().signal }) {
   if (typeof llm?.stream !== "function") throw new Error("DSH LLM service is unavailable");
   const stream = llm.stream.bind(llm);
   const resolved = await waitForDsh((active) => resolveDshModel(llm, { provider, model }, active), signal);
   const options = {
     provider: resolved.provider,
     model: resolved.model,
+    ...reasoningEffort ? { reasoningEffort } : {},
     system,
     messages: [{
       id: `handoff_${randomUUID().replaceAll("-", "")}`,
@@ -301,6 +302,7 @@ async function runSourceModel({
         llm,
         provider: dshBinding?.provider ?? source.modelSpec?.provider,
         model: dshBinding?.model ?? source.modelSpec?.model,
+        reasoningEffort: dshBinding?.reasoningEffort,
         prompt,
         system,
         signal: timeout.signal

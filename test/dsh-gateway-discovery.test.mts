@@ -613,3 +613,118 @@ test('direct policy custom baseUrl overrides declared routes and AGY forced dire
   assert.equal(res.status, 200)
   assert.deepEqual(hits, ['/override/v1beta/models/custom-gemini-alias:generateContent'])
 })
+
+test('Codex on openai-completions lazily promotes /responses to direct when /responses/input_tokens returns 404', async t => {
+  const requests: RecordedRequest[] = []
+  const conversions: string[] = []
+  const dispatches: Dispatch[] = []
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    requests.push({ path: req.url ?? '', headers: req.headers, body: chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined })
+    if (req.url === '/v1/responses') return res.writeHead(200, { 'content-type': 'application/json' }).end('{"id":"resp_1"}')
+    res.writeHead(404, { 'content-type': 'application/json' }).end('{}')
+  })
+  const origin = await listen(upstream)
+  const models = [{ id: 'gpt-astra', name: 'GPT Astra' }]
+  const ctx: Parameters<typeof createDshGateway>[0] = {
+    loader: { entries: () => [{
+      options: { id: settingsNs, name: '@deepseek-ai/dsh-llm-pi-ai' },
+      fiber: { config: { providers: { [provider]: {
+        api: 'openai-completions', baseURL: origin + '/v1', apiKeyEnv: 'FIXTURE_REF', models,
+      } } } },
+    }] },
+    credentials: { resolve: async () => ({ value: 'fixture-key' }) },
+    llm: {
+      listProviders: () => [{ id: provider, name: provider }],
+      listConfigurableProviders: () => [{ provider, settingsNs, settingsPath: ['providers', provider] }],
+      listModels: async () => models,
+      async *stream(options) {
+        conversions.push(options.model)
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    },
+  }
+  const gateway = createDshGateway(ctx, undefined, (_sid, info) => { dispatches.push(info) })
+  t.after(() => { gateway.dispose(); upstream.closeAllConnections(); upstream.close() })
+  const codex = await gateway.launch(profileId, 'codex-lazy', 'gpt-astra', undefined, undefined, 'codex')
+  assert('OPENAI_BASE_URL' in codex.env && 'DSH_CODEX_API_KEY' in codex.env)
+  const { OPENAI_BASE_URL: codexUrl, DSH_CODEX_API_KEY: codexKey } = codex.env
+  const sendTurn = async () => {
+    const response = await fetch(codexUrl + '/responses', {
+      method: 'POST', headers: { authorization: 'Bearer ' + codexKey, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-astra', input: 'hi' }),
+    })
+    await response.text()
+    return response.status
+  }
+  assert.equal(await sendTurn(), 200)
+  assert.deepEqual(modes(codex.models), ['direct'])
+  assert.deepEqual(modes(gateway.profiles('codex')[0].models), ['direct'])
+  const countAfterFirst = requests.length
+  assert.equal(await sendTurn(), 200)
+  assert.equal(requests.slice(countAfterFirst).every(item => item.path === '/v1/responses'), true)
+  assert.equal(probeRequests(requests.slice(countAfterFirst)).length, 0)
+  assert.deepEqual(conversions, [])
+  assert.deepEqual(dispatches.map(item => item.routeMode), ['direct', 'direct'])
+})
+
+test('Codex lazy /responses falls back to converted on 404 and trips origin circuit breaker after 2 models', async t => {
+  const requests: string[] = []
+  const conversions: string[] = []
+  const dispatches: Dispatch[] = []
+  const upstream = createServer((req, res) => {
+    requests.push(req.url ?? '')
+    res.writeHead(404, { 'content-type': 'application/json' }).end('{}')
+  })
+  const origin = await listen(upstream)
+  const models = ['m1', 'm2', 'm3'].map(id => ({ id, name: id }))
+  const ctx: Parameters<typeof createDshGateway>[0] = {
+    loader: { entries: () => [{
+      options: { id: settingsNs, name: '@deepseek-ai/dsh-llm-pi-ai' },
+      fiber: { config: { providers: { [provider]: {
+        api: 'openai-completions', baseURL: origin + '/v1', apiKeyEnv: 'FIXTURE_REF', models,
+      } } } },
+    }] },
+    credentials: { resolve: async () => ({ value: 'fixture-key' }) },
+    llm: {
+      listProviders: () => [{ id: provider, name: provider }],
+      listConfigurableProviders: () => [{ provider, settingsNs, settingsPath: ['providers', provider] }],
+      listModels: async () => models,
+      async *stream(options) {
+        conversions.push(options.model)
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    },
+  }
+  const gateway = createDshGateway(ctx, undefined, (_sid, info) => { dispatches.push(info) })
+  t.after(() => { gateway.dispose(); upstream.closeAllConnections(); upstream.close() })
+  const codex = await gateway.launch(profileId, 'codex-lazy-miss', 'm1', undefined, undefined, 'codex')
+  assert('OPENAI_BASE_URL' in codex.env && 'DSH_CODEX_API_KEY' in codex.env)
+  const { OPENAI_BASE_URL: codexUrl, DSH_CODEX_API_KEY: codexKey } = codex.env
+  const sendTurn = async (model: string) => {
+    const response = await fetch(codexUrl + '/responses', {
+      method: 'POST', headers: { authorization: 'Bearer ' + codexKey, 'content-type': 'application/json' },
+      body: JSON.stringify({ model, input: 'hi' }),
+    })
+    await response.text()
+    return response.status
+  }
+  assert.equal(await sendTurn('m1'), 200)
+  assert.equal(codex.models[0].routeMode, 'converted')
+  const afterM1 = requests.length
+  assert.equal(await sendTurn('m1'), 200)
+  assert.equal(requests.length, afterM1)
+
+  await codex.setModel('m2')
+  assert.equal(await sendTurn('m2'), 200)
+  assert.equal(codex.models[1].routeMode, 'converted')
+  const afterM2 = requests.length
+
+  await codex.setModel('m3')
+  assert.equal(codex.models[2].routeMode, 'converted')
+  assert.equal(await sendTurn('m3'), 200)
+  assert.equal(requests.length, afterM2)
+  assert.deepEqual(conversions, ['m1', 'm1', 'm2', 'm3'])
+  assert.deepEqual(dispatches.map(item => item.routeMode), ['converted', 'converted', 'converted', 'converted'])
+})

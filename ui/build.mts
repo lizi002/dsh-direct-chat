@@ -7,15 +7,21 @@ import { patchWorkspaceBrowser, replaceExact } from './workspace-browser-build.m
 
 const native = createRequire(import.meta.url)
 const { engines, devDependencies } = native('../package.json')
+const exactVersion = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/
+const rangeMatch = /^>=(\d+\.\d+\.\d+(?:-[\w.-]+)?) <=(\d+\.\d+\.\d+(?:-[\w.-]+)?)$/.exec(engines.dsh)
+const buildHost = exactVersion.test(engines.dsh) ? engines.dsh : rangeMatch?.[2]
+if (!buildHost) {
+  throw new Error(`Invalid engines.dsh declaration: ${engines.dsh}`)
+}
 for (const [name, version] of Object.entries(devDependencies)) {
   if (!name.startsWith('@deepseek-ai/dsh-')) continue
-  if (version !== engines.dsh || native(`${name}/package.json`).version !== engines.dsh) {
-    throw new Error(`Expected ${name}@${engines.dsh}; align the DSH dependencies and run npm ci`)
+  if (version !== buildHost || native(`${name}/package.json`).version !== buildHost) {
+    throw new Error(`Expected ${name}@${buildHost}; align the DSH dependencies and run npm ci`)
   }
 }
 const forgePackage = '@deepseek-ai/dsh-experimental-client-ui-forge'
 
-const nativePackages = ['dsh-experimental-client-ui-forge', 'dsh-client-ui-attachment', 'dsh-client-ui-chat', 'dsh-client-ui-conversation', 'dsh-client-ui-input-trigger', 'dsh-client-ui-sidebar-right', 'dsh-client-ui-workspace', 'dsh-util-text-search']
+const nativePackages = ['dsh-experimental-client-ui-forge', 'dsh-client-ui-attachment', 'dsh-client-ui-chat', 'dsh-client-ui-conversation', 'dsh-client-ui-input-trigger', 'dsh-client-ui-sidebar-right', 'dsh-client-ui-workspace', 'dsh-client-ui-worktree', 'dsh-util-text-search']
   .map(name => '@deepseek-ai/' + name)
 
 const rightbarSource = native.resolve('@deepseek-ai/dsh-client-ui-sidebar-right/src/client/shell/SidebarRight.tsx')
@@ -41,7 +47,7 @@ const { outputFiles } = await build({
       build.onResolve({ filter: /^@deepseek-ai\/dsh-api-workspace-controller\/default-workspace$/ }, () => ({
         path: native.resolve('@deepseek-ai/dsh-api-workspace-controller/src/default-workspace.ts'),
       }))
-      build.onResolve({ filter: /^@deepseek-ai\/dsh-(?:experimental-client-ui-forge|client-ui-(?:attachment|chat|conversation|input-trigger|sidebar-right|workspace))\/src\// }, ({ path }) => ({
+      build.onResolve({ filter: /^@deepseek-ai\/dsh-(?:experimental-client-ui-forge|client-ui-(?:attachment|chat|conversation|input-trigger|sidebar-right|workspace|worktree))\/src\// }, ({ path }) => ({
         path: native.resolve(path),
       }))
       build.onLoad({ filter: /tree\.ts$/ }, async ({ path }) => {

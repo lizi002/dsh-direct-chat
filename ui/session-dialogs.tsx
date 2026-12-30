@@ -1,83 +1,275 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { IsolatedMcpPanel } from './IsolatedMcpPanel.tsx'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import {
-  Button, IconCloseOutlineRegular, IconPlusOutlineRegular, MarkdownText, Modal, StateDot,
+  Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular,
+  IconCloseOutlineRegular, IconCopyOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular,
+  MarkdownText, Modal, StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import { askSideQuestion, sessionAction } from './chat-api.mts'
+import { isMcpEngine, type McpEngine } from '../shared/session-config-mcp.mjs'
+import { addSessionMcpToConfig, reconnectSession, sessionAction, sessionMcp } from './chat-api.mts'
+import { configError, requestConfigs } from './session-config-settings.mts'
 import { canCreateRequestId, createRequestId } from './request-id.mts'
+import {
+  askSessionSideQuestion, closeSideQuestion, getSideQuestion, subscribeSideQuestion, toggleSideQuestionCollapsed,
+} from './side-question-store.mts'
 import type { Translate } from './SidebarActions.tsx'
 
 type DialogProps = { id?: string; close(): void; t: Translate }
-type SideState = { question: string; text?: string; failed?: true }
 
-export function useSideQuestion(id: string | undefined, t: Translate) {
-  const active = useRef<AbortController | null>(null)
-  const [state, setState] = useState<SideState | null>(null)
-  const close = () => {
-    active.current?.abort()
-    active.current = null
-    setState(null)
-  }
-  useLayoutEffect(() => {
-    setState(null)
-    return () => { active.current?.abort(); active.current = null }
-  }, [id])
-  async function ask(question: string, accepted: () => void) {
-    if (!id || active.current) return
-    const controller = active.current = new AbortController()
-    setState({ question })
-    try {
-      const { text } = await askSideQuestion(id, question, controller.signal)
-      if (controller.signal.aborted) return
-      setState({ question, text })
-      accepted()
-    } catch {
-      if (!controller.signal.aborted) setState({ question, failed: true })
-    } finally {
-      if (active.current === controller) active.current = null
+export function useSideQuestion(id: string | undefined, t: Translate, onFollowUp?: () => void) {
+  const subscribe = useCallback((listener: () => void) => subscribeSideQuestion(id, listener), [id])
+  const getSnapshot = useCallback(() => getSideQuestion(id), [id])
+  const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const [copied, setCopied] = useState(false)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => () => clearTimeout(copyTimer.current), [])
+  useEffect(() => { setCopied(false) }, [id, state?.updatedAt])
+
+  const hasCard = state !== null
+  useEffect(() => {
+    if (!id || !hasCard) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (document.querySelector('[aria-modal="true"], [role="dialog"]:not(.dchat-side-card), [role="listbox"], [role="menu"]')) return
+      event.preventDefault()
+      closeSideQuestion(id)
     }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [id, hasCard])
+
+  const ask = useCallback((question: string, accepted: () => void) => {
+    if (!id) return
+    return askSessionSideQuestion(id, question, accepted)
+  }, [id])
+
+  const close = () => {
+    if (id) closeSideQuestion(id)
   }
-  const label = t(state?.text || state?.failed ? 'close' : 'cancel')
+  const copyAnswer = () => {
+    if (!state?.text || !navigator.clipboard?.writeText) return
+    void navigator.clipboard.writeText(state.text).then(() => {
+      setCopied(true)
+      clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => setCopied(false), 1500)
+    }).catch(() => {})
+  }
+
+  const closeLabel = t(state?.status === 'pending' ? 'cancel' : 'close')
   const labels = { footnotes: t('footnotes'), code: { copyLabel: t('copy'), copiedLabel: t('copied') } }
-  const dialog = state && <Modal open title={t('cmd.btw')} closeLabel={label} onClose={close}
-    contentClassName="dchat-side-answer" footer={<Button variant="outline" data-modal-autofocus onClick={close}>{label}</Button>}>
-    <p className="dchat-side-question">{state.question}</p>
-    {state.failed ? <p role="alert" className="dchat-error">{t('btw.failed')}</p>
-      : state.text ? <MarkdownText text={state.text} labels={labels} />
-      : <p className="dchat-status" role="status"><StateDot state="ongoing" />{t('btw.pending')}</p>}
-  </Modal>
-  return { ask, dialog }
+  const card = state && <section className="dchat-side-card" role="dialog" aria-label={t('cmd.btw')}
+    data-state={state.status} data-collapsed={state.collapsed || undefined} data-no-quote="">
+    <header className="dchat-side-card-header">
+      <div className="dchat-side-card-title">
+        <span className="dchat-side-card-badge">{t('cmd.btw')}</span>
+        {state.status === 'pending' && <StateDot state="ongoing" size={12} />}
+        <span className="dchat-side-card-question" title={state.question}>{state.question}</span>
+      </div>
+      <div className="dchat-side-card-actions">
+        <Button size="sm" variant="ghost" aria-label={t(state.collapsed ? 'btw.expand' : 'btw.collapse')}
+          title={t(state.collapsed ? 'btw.expand' : 'btw.collapse')}
+          onClick={() => toggleSideQuestionCollapsed(id)}>
+          {state.collapsed ? <IconChevronUpOutlineRegular size={14} /> : <IconChevronDownOutlineRegular size={14} />}
+        </Button>
+        {state.text && <Button size="sm" variant="ghost" aria-label={t(copied ? 'copied' : 'copy')}
+          title={t(copied ? 'copied' : 'copy')} onClick={copyAnswer}>
+          {copied ? <IconCheckOutlineRegular size={14} /> : <IconCopyOutlineRegular size={14} />}
+        </Button>}
+        {state.status === 'done' && onFollowUp && <Button size="sm" variant="ghost"
+          aria-label={t('btw.followUp')} title={t('btw.followUp')} onClick={onFollowUp}>
+          {t('btw.followUp')}
+        </Button>}
+        {state.status === 'error' && <Button size="sm" variant="ghost"
+          aria-label={t('btw.retry')} title={t('btw.retry')} onClick={() => { if (id) void askSessionSideQuestion(id, state.question) }}>
+          <IconRefreshOutlineRegular size={14} />
+        </Button>}
+        <Button size="sm" variant="ghost" aria-label={closeLabel} title={closeLabel} onClick={close}>
+          <IconCloseOutlineRegular size={14} />
+        </Button>
+      </div>
+    </header>
+    {!state.collapsed && <div className="dchat-side-card-body">
+      {state.text && <div className="dchat-side-answer"><MarkdownText text={state.text} labels={labels} /></div>}
+      {state.status === 'pending' && (
+        <p className="dchat-status dchat-side-status" role="status">
+          <StateDot state="ongoing" size={12} />
+          {t(state.text ? 'btw.streaming' : 'btw.pending')}
+        </p>
+      )}
+      {state.status === 'error' && (
+        <p role="alert" className="dchat-error dchat-side-error">
+          {state.error || t('btw.failed')}
+        </p>
+      )}
+    </div>}
+  </section>
+  return { ask, card }
 }
-type McpState = { loading: true } | { loading: false; error?: string; status?: string; text?: string }
+type McpState = { loading: true } | ({ loading: false; error?: string } & Partial<Awaited<ReturnType<typeof sessionMcp>>>)
 
 function errorMessage(error: unknown) {
   return error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message : ''
 }
 
-export function McpStatusDialog({ id, close, t }: DialogProps) {
+const engineShortLabel: Record<McpEngine, string> = { claude: 'Claude', codex: 'Codex', agy: 'AGY' }
+
+export function McpStatusDialog({ id, close, t, onChanged }: DialogProps & {onChanged():void}) {
   const [state, setState] = useState<McpState>({ loading: true })
+  const [reloadKey, setReloadKey] = useState(0)
+  const [actionBusy, setActionBusy] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [actionNotice, setActionNotice] = useState('')
+  const [needsReconnect, setNeedsReconnect] = useState(false)
+  const [copiedPath, setCopiedPath] = useState(false)
   const labels = { footnotes: t('footnotes'), code: { copyLabel: t('copy'), copiedLabel: t('copied') } }
   useEffect(() => {
     if (!id) return
     const controller = new AbortController()
-    fetch(`/api/direct-chat/sessions/${encodeURIComponent(id)}/mcp`, { signal: controller.signal, credentials: 'same-origin' })
-      .then(async response => {
-        const data: unknown = await response.json().catch(() => undefined)
-        if (!response.ok || !data) throw new Error(errorMessage(data) || `HTTP ${response.status}`)
-        return {
-          status: typeof data === 'object' && 'status' in data && typeof data.status === 'string' ? data.status : undefined,
-          text: typeof data === 'object' && 'text' in data && typeof data.text === 'string' ? data.text : undefined,
-        }
-      })
+    sessionMcp(id,controller.signal)
       .then(data => { if (!controller.signal.aborted) setState({ loading: false, ...data }) },
         (error: unknown) => { if (!controller.signal.aborted) setState({ loading: false, error: errorMessage(error) }) })
     return () => controller.abort()
-  }, [id])
+  }, [id, reloadKey])
+  const summary = state.loading ? undefined : state.summary
+  const hasHostList = !state.loading && !state.isolatedMcp && Boolean(summary?.hostServers)
+  const hasIsolated = !state.loading && Boolean(state.isolatedMcp)
+  const hasRuntime = !state.loading && state.status === 'available' && Boolean(state.text)
+  const showReadOnlyLeaseNote = Boolean(summary && summary.configId !== 'default' && (
+    summary.engineId === 'agy' || (summary.engineId === 'claude' && (summary.sourceKind === 'dsh' || summary.sourceKind === 'env'))
+  ))
+  const copyHostPath = () => {
+    const path = summary?.hostConfigPath
+    if (!path || !navigator.clipboard?.writeText) return
+    void navigator.clipboard.writeText(path).then(() => {
+      setCopiedPath(true)
+      setTimeout(() => setCopiedPath(false), 1500)
+    }).catch(() => {})
+  }
+  const runAction = async (work: () => Promise<void>, successMessage: string, markReconnect = false) => {
+    if (actionBusy) return
+    setActionBusy(true)
+    setActionError('')
+    setActionNotice('')
+    try {
+      await work()
+      if (markReconnect) setNeedsReconnect(true)
+      else setNeedsReconnect(false)
+      setActionNotice(successMessage)
+      setReloadKey(k => k + 1)
+    } catch (error) {
+      const parsed = configError(error, '')
+      const translated = parsed.key ? t(`sessionConfigs.${parsed.key}`) : ''
+      setActionError((translated && translated !== `sessionConfigs.${parsed.key}` ? translated : '') || errorMessage(error) || t('request.failed'))
+    } finally {
+      setActionBusy(false)
+    }
+  }
+  const installMissing = (name: string, from: string) => {
+    if (!summary || !isMcpEngine(summary.engineId) || !isMcpEngine(from)) return
+    const to = summary.engineId
+    void runAction(async () => {
+      await requestConfigs({ action: 'copy-mcp', name, from, to })
+      onChanged()
+    }, t('composer.mcpInstalledNotice', { name, engine: engineShortLabel[to] }), true)
+  }
+  const addHostServerToConfig = (name: string) => {
+    if (!id) return
+    void runAction(async () => {
+      await addSessionMcpToConfig(id, name)
+      onChanged()
+    }, t('composer.mcpAddedToConfigNotice', { name }), false)
+  }
+  const reconnect = () => {
+    if (!id) return
+    void runAction(async () => {
+      await reconnectSession(id)
+      onChanged()
+    }, t('composer.mcpReconnectedNotice'), false)
+  }
+  const canReconnectNow = Boolean(summary?.canReconnect && (summary.hasActiveAdapter || needsReconnect))
   return <Modal open title={t('composer.mcpTitle')} closeLabel={t('close')} onClose={close}
-    footer={<Button variant="primary" data-modal-autofocus onClick={close}>{t('close')}</Button>}>
+    footer={<div className="dchat-mcp-dialog-footer">
+      {canReconnectNow && <Button variant={needsReconnect ? 'primary' : 'outline'} disabled={actionBusy} onClick={reconnect}>
+        {t(actionBusy ? 'composer.mcpReconnecting' : 'composer.mcpReconnectBtn')}
+      </Button>}
+      <Button variant={needsReconnect && canReconnectNow ? 'outline' : 'primary'} data-modal-autofocus onClick={close}>{t('close')}</Button>
+    </div>}>
+    {summary && <div className="dchat-mcp-meta">
+      <span className="dchat-mcp-chip">
+        {summary.configName ? t('composer.mcpConfigNamed', { name: summary.configName }) : t('composer.mcpConfigDefault')}
+      </span>
+      <span className="dchat-mcp-chip">{t('composer.mcpSource.' + summary.sourceKind)}</span>
+    </div>}
+    {actionError && <p className="dchat-error" role="alert">{actionError}</p>}
+    {actionNotice && <p className="dchat-status" role="status">{actionNotice}</p>}
+    {summary?.engineId === 'codex' && summary.configId !== 'default' && (
+      <p className="dchat-profile-field-hint">{t('composer.mcpCodexSkillsNote')}</p>
+    )}
+    {summary?.engineId === 'claude' && summary.configId !== 'default' && (summary.sourceKind === 'default' || summary.sourceKind === 'isolated') && (
+      <p className="dchat-profile-field-hint">{t('composer.mcpClaudeOauthSkillsNote')}</p>
+    )}
+    {showReadOnlyLeaseNote && (
+      <p className="dchat-profile-field-hint">{t('composer.mcpReadOnlyLeaseNote')}</p>
+    )}
+    {summary?.missingServers && summary.missingServers.length > 0 && <section className="dchat-mcp-missing-list">
+      <p className="dchat-profile-field-hint">{t('composer.mcpMissingSkipped', { names: summary.missingServers.join(', ') })}</p>
+      {isMcpEngine(summary.engineId) && summary.copySources && Object.keys(summary.copySources).length > 0 && (
+        <div className="dchat-mcp-missing-actions">
+          {summary.missingServers.map(name => {
+            const from = summary.copySources?.[name]
+            if (!from || !isMcpEngine(from)) return null
+            const toLabel = engineShortLabel[summary.engineId as McpEngine]
+            return <Button key={name} size="sm" variant="outline" className="dchat-config-install-btn" disabled={actionBusy}
+              title={t('composer.mcpInstallMissingTitle', { name, from: engineShortLabel[from], to: toLabel })}
+              onClick={() => installMissing(name, from)}>
+              {t('composer.mcpInstallMissingBtn', { name, to: toLabel })}
+            </Button>
+          })}
+        </div>
+      )}
+    </section>}
+    {!state.loading && state.isolatedMcpError && <p className="dchat-error" role="alert">{t('isolatedMcp.error')}</p>}
+    {!state.loading && state.isolatedMcp && <IsolatedMcpPanel initial={state.isolatedMcp} t={t}
+      engineId={state.isolatedMcp.engineId} profileId={state.isolatedMcp.profileId} onChanged={() => {
+        setNeedsReconnect(true)
+        setReloadKey(k => k + 1)
+        onChanged()
+      }} />}
+    {hasHostList && summary?.hostServers && <section className="dchat-mcp-host-list">
+      <strong>{t('composer.mcpHostTitle')}</strong>
+      {summary.hostServers.length ? summary.hostServers.map(item => {
+        const included = summary.selectedServers?.includes(item.name)
+        return <div className="dchat-mcp-host-row" key={item.name}>
+          <span>{item.name}</span>
+          <span className="dchat-profile-field-hint">{item.transport}</span>
+          {summary.selectedServers && <span className="dchat-mcp-chip" data-included={included || undefined}>
+            {t(included ? 'composer.mcpIncluded' : 'composer.mcpExcluded')}
+          </span>}
+          {summary.canAddToConfig && !included && (
+            <Button size="sm" variant="outline" className="dchat-config-install-btn" disabled={actionBusy || !summary.canReconnect}
+              onClick={() => addHostServerToConfig(item.name)}>
+              {t('composer.mcpAddToConfigBtn')}
+            </Button>
+          )}
+        </div>
+      }) : <p className="dchat-profile-field-hint">{t('composer.mcpHostEmpty')}</p>}
+    </section>}
     {state.loading ? <p className="dchat-status" role="status"><StateDot state="ongoing" />{t('composer.mcpLoading')}</p>
       : state.error ? <p className="dchat-error" role="alert">{state.error}</p>
-      : state.status !== 'available' || !state.text ? <p className="dchat-status">{t('composer.mcpUnavailable')}</p>
-      : <div className="dchat-mcp-body"><MarkdownText text={state.text} labels={labels} /></div>}
+      : hasRuntime ? <div className="dchat-mcp-body">
+          {(hasIsolated || hasHostList) && <strong className="dchat-mcp-section-title">{t('composer.mcpRuntimeTitle')}</strong>}
+          <MarkdownText text={state.text ?? ''} labels={labels} />
+        </div>
+      : (!hasIsolated && !hasHostList) ? <p className="dchat-status">{t('composer.mcpUnavailable')}</p>
+      : null}
+    {summary?.hostConfigPath && <footer className="dchat-mcp-path-footer">
+      <span className="dchat-profile-field-hint">{t('composer.mcpConfigFileHint')}</span>
+      <div className="dchat-mcp-path-row">
+        <code>{summary.hostConfigPath}</code>
+        <Button size="sm" variant="outline" onClick={copyHostPath}>{t(copiedPath ? 'copied' : 'copy')}</Button>
+      </div>
+    </footer>}
   </Modal>
 }
 

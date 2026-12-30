@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { test } from 'node:test'
 import { composeHandoffPrompt } from '../server/handoff.mjs'
 import { inspectContinuation } from '../server/native-continuation.mjs'
-import { compareNativeHistory, compareNativeTail, formatFilePrompt, planNativeMerge, recoverSwitchedHistory } from '../server/native-merge.mjs'
+import { compareNativeHistory, compareNativeTail, diagnoseNativeConflict, formatFilePrompt, planNativeMerge, preserveMatchingUserMetadata, recoverSwitchedHistory } from '../server/native-merge.mjs'
 
 const user = <T extends object>(text: string, fields?: T) => ({ role: 'user', text, ...fields })
 const assistant = <T extends object>(text: string, fields?: T) => ({ role: 'assistant', text, ...fields })
@@ -312,4 +312,92 @@ test('planNativeMerge recovers a single unrecorded steered user message after a 
   // Without two answered turns before the empty-reply turn, recovery must still refuse.
   const tooShort = planNativeMerge(web.slice(2), native.slice(2), { verified: 0, switched: false })
   assert.equal(tooShort.status, 'conflict')
+})
+
+test('whitespace and block-boundary normalization treats equivalent replies as identical', () => {
+  const web = [user('check\r\nit  '), assistant('Step 1.'), assistant('Step 2.')]
+  const native = [user('check\nit'), assistant('Step 1.\n\nStep 2.'), user('next'), assistant('ok')]
+  assert.deepEqual(compareNativeHistory(web, native), { status: 'synced', additions: native.slice(2) })
+})
+
+test('multi-turn sessions allow an attachment-only image turn while keeping unanchored image turns conflicted', () => {
+  const imageOnly = user('', { attachments: [{ name: 'shot.png' }] })
+  const web = [user('start'), assistant('ready'), imageOnly, assistant('saw image')]
+  const native = [user('start'), assistant('ready'), user(''), assistant('saw image'), user('follow-up'), assistant('done')]
+  assert.deepEqual(compareNativeHistory(web, native), { status: 'synced', additions: native.slice(4) })
+  assert.deepEqual(compareNativeHistory([imageOnly, assistant('saw image')], [user(''), assistant('saw image'), user('next')]), { status: 'conflict' })
+})
+
+test('diagnoseNativeConflict auto-reconciles assistant-only drift and preserves web user metadata', () => {
+  const webUser = user('question', { timestamp: 1000, attachments: [{ name: 'a.png' }], queueItemId: 'q1' })
+  const web = [webUser, assistant('streamed draft')]
+  const native = [user('question'), assistant('final cli answer'), user('cli next'), assistant('cli done')]
+  const diagnosis = diagnoseNativeConflict(web, native)
+  assert.equal(diagnosis.autoReconcile, true)
+  if (diagnosis.autoReconcile) {
+    assert.deepEqual(diagnosis.messages[0], { ...user('question'), attachments: [{ name: 'a.png' }], queueItemId: 'q1', timestamp: 1000 })
+    assert.equal(diagnosis.messages[1].text, 'final cli answer')
+    assert.equal(diagnosis.messages.length, 4)
+  }
+
+  const shorter = diagnoseNativeConflict([...web, user('extra'), assistant('web only')], [user('question'), assistant('final cli answer')])
+  assert.deepEqual(shorter, {
+    autoReconcile: false,
+    info: { kind: 'cli_shorter', webTurns: 2, cliTurns: 1, divergedAtTurn: 2, divergedNativeIndex: 2 },
+  })
+
+  const diverged = diagnoseNativeConflict(web, [user('edited question'), assistant('other')])
+  assert.deepEqual(diverged, {
+    autoReconcile: false,
+    info: { kind: 'user_diverged', webTurns: 1, cliTurns: 1, divergedAtTurn: 1, divergedNativeIndex: 0 },
+  })
+
+  const blocked = diagnoseNativeConflict(web, native, { blockedUsers: new Set([2]) })
+  assert.deepEqual(blocked, { autoReconcile: false, info: { kind: 'unanchored', webTurns: 1, cliTurns: 2 } })
+
+  const matchedBlocked = diagnoseNativeConflict(web, [user('question'), assistant('final cli answer')], { blockedUsers: new Set([0]) })
+  assert.equal(matchedBlocked.autoReconcile, true)
+  if (matchedBlocked.autoReconcile) {
+    assert.deepEqual(matchedBlocked.messages[0], { ...user('question'), attachments: [{ name: 'a.png' }], queueItemId: 'q1', timestamp: 1000 })
+    assert.equal(matchedBlocked.messages[1].text, 'final cli answer')
+  }
+
+  const matchedBlockedWithCliTurn = diagnoseNativeConflict(web, native, { blockedUsers: new Set([0]) })
+  assert.equal(matchedBlockedWithCliTurn.autoReconcile, true)
+  if (matchedBlockedWithCliTurn.autoReconcile) assert.equal(matchedBlockedWithCliTurn.messages.length, 4)
+
+  assert.deepEqual(preserveMatchingUserMetadata(web, [user('different')]), [user('different')])
+})
+
+test('preserveMatchingUserMetadata keeps handoff and route metadata across shifted turns without mis-attaching ambiguous continue prompts', () => {
+  const base = 1800000000000
+  const handoff = { deliveryId: 'del-1' }
+  const route = [{ provider: 'p', model: 'm', routeMode: 'direct' as const }]
+  type MetaMsg = { role: string; text: string; timestamp?: number; manualHandoff?: { deliveryId: string }; dshRoutes?: typeof route }
+  const web: MetaMsg[] = [
+    assistant('post-compaction tail'),
+    user('continue', { timestamp: base + 20_000, manualHandoff: { deliveryId: 'del-c' } }),
+    user('unique shifted task', { dshRoutes: route }),
+    user('continue', { manualHandoff: { deliveryId: 'del-ambig' } }),
+    user('specific follow-up', { timestamp: base + 60_000, manualHandoff: handoff }),
+  ]
+  const native: MetaMsg[] = [
+    user('pre-compaction opening', { timestamp: base }),
+    assistant('opening answer'),
+    user('continue', { timestamp: base + 10_000 }),
+    assistant('first continue'),
+    user('continue', { timestamp: base + 20_500 }),
+    assistant('second continue'),
+    user('unique shifted task'),
+    assistant('shifted answer'),
+    user('continue'),
+    user('continue'),
+    user('specific follow-up', { timestamp: base + 61_000 }),
+  ]
+  const preserved = preserveMatchingUserMetadata(web, native)
+  assert.deepEqual(preserved[4].manualHandoff, { deliveryId: 'del-c' })
+  assert.deepEqual(preserved[6].dshRoutes, route)
+  assert.equal(preserved[8].manualHandoff, undefined)
+  assert.equal(preserved[9].manualHandoff, undefined)
+  assert.deepEqual(preserved[10].manualHandoff, handoff)
 })

@@ -11,10 +11,16 @@ export function attachmentKind(file: Pick<File, 'type' | 'size'>, capabilities: 
   return 'file'
 }
 
-export function attachmentIssue(files: readonly Pick<File, 'size'>[]) {
+export function attachmentIssue(
+  files: readonly { size: number; type?: string }[],
+  capabilities: AttachmentCapabilities = { image: true, audio: true },
+) {
   if (files.length > 16) return 'attachment.count'
   if (files.some(file => !Number.isSafeInteger(file?.size) || file.size < 0)) return 'attachment.unsupported'
-  if (files.reduce((size, file) => size + file.size, 0) > 8 * 1024 * 1024) return 'attachment.size'
+  const inlineBytes = files
+    .filter(file => attachmentKind({ type: file.type ?? '', size: file.size }, capabilities) !== 'file')
+    .reduce((size, file) => size + file.size, 0)
+  if (inlineBytes > 8 * 1024 * 1024) return 'attachment.size'
   return ''
 }
 

@@ -1,4 +1,4 @@
-import type { InputTriggerCandidate } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
+import type { InputTriggerCandidate } from '@deepseek-ai/dsh-client-input-trigger/client'
 
 type TextRange = { start: number; end: number }
 export type MentionEntry = { name: string; path: string; directory: boolean }

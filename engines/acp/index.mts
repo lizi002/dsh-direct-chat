@@ -45,6 +45,7 @@ export interface AcpEngineOptions {
    */
   readonly skillsDir?: AcpSkillsDirConfig
   readonly sessionConfigAdapter?: EngineSessionConfigAdapter
+  readonly assets?: PermissionEngineDefinition['assets']
   readonly requestTimeoutMs?: number
   readonly transformToolUpdate?: (rawUpdate: Record<string, unknown>, normalized: Record<string, unknown>) => Record<string, unknown>
   readonly transformUserText?: (text: string) => string
@@ -150,11 +151,12 @@ function safeSubdir(subdir: string | undefined): string {
 function createSkillsDirAdapter(
   skillsDir: AcpSkillsDirConfig,
   pendingMcp: Map<string, AcpMcpServer[]>,
+  allowDsh = false,
 ): EngineSessionConfigAdapter {
   const subdir = typeof skillsDir === 'function' ? '' : safeSubdir(skillsDir.subdir)
   const symlinkType = process.platform === 'win32' ? 'junction' : 'dir'
   return {
-    supportsSource: ({ kind }) => kind !== 'dsh',
+    supportsSource: ({ kind }) => kind !== 'dsh' || allowDsh,
     prepareLaunch({ skills, mcpServers }) {
       const root = mkdtempSync(join(tmpdir(), 'dsh-acp-skills-'))
       const token = randomUUID()
@@ -224,7 +226,7 @@ export function createAcpEngine(options: AcpEngineOptions): PermissionEngineDefi
     throw new Error('createAcpEngine requires a non-empty command')
   }
   const pendingMcp = new Map<string, AcpMcpServer[]>()
-  const resolvedConfigAdapter = sessionConfigAdapter ?? (skillsDir ? createSkillsDirAdapter(skillsDir, pendingMcp) : undefined)
+  const resolvedConfigAdapter = sessionConfigAdapter ?? (skillsDir ? createSkillsDirAdapter(skillsDir, pendingMcp, Boolean(options.dshProtocol)) : undefined)
   const resolvedHistory = history ?? (acpHistory
     ? createAcpHistory({
       label,

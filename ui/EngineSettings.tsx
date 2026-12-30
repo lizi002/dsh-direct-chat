@@ -1,3 +1,4 @@
+import { IsolatedMcpPanel } from './IsolatedMcpPanel.tsx'
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import {
   Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconEllipsisOutlineRegular, IconRefreshOutlineRegular, Input, Menu, SegmentedControl,
@@ -290,8 +291,12 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
     setNotice(null)
     try {
       const res = await engineSource.runOperation(id, 'update', () => updateEngineCli(id))
+      const output = res?.status?.lastOutput?.trim()
       if (res?.status?.restartRequired) {
-        setNotice({ text: t('engine.restartNeeded'), error: false })
+        const detail = output && /background|timed out|interrupt|did not finish/i.test(output) ? ` ${output}` : ''
+        setNotice({ text: `${t('engine.restartNeeded')}${detail}`, error: false })
+      } else if (output && /background|timed out|interrupt|did not finish/i.test(output)) {
+        setNotice({ text: output, error: false })
       }
     } catch (err) {
       setNotice({ text: requestMessage(err, t), error: true })
@@ -488,7 +493,7 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
       {visibleEngines.map(eng => {
         const s = eng.status || {}
         const isChecking = operations?.get(eng.id) === 'check' || operations?.has('all')
-        const isUpdating = operations?.get(eng.id) === 'update'
+        const isUpdating = operations?.get(eng.id) === 'update' || Boolean(s.updating)
         const managedProfiles = profilesByEngine[eng.id]
         const profiles: readonly EngineManagementProfile[] = managedProfiles ?? eng.profiles ?? []
         const groupedProfiles = ['dsh', 'native', 'isolated', 'env']
@@ -650,9 +655,19 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
             {repeatedGoogleAccount && <div className="dchat-archive-meta" style={{ padding: '6px 0' }}>{t('engineSettings.agySameAccount')}</div>}
             {groupedProfiles.map(({ group, items }) => {
               const Group = group === 'dsh' ? 'details' : 'div'
+              const overrideCount = group === 'dsh'
+                ? items.filter(item => item.routePolicy === 'direct' || item.routePolicy === 'converted' ||
+                    Boolean(item.baseUrl) || Boolean(item.authStyle) || item.routeBlocked === true || item.disabled === true).length
+                : 0
               return <Group key={group} className="dchat-profile-group">
-              {group === 'dsh' ? <summary className="dchat-profile-group-label">{t('engine.sources.dsh')}</summary>
-                : groupedProfiles.length > 1 && <div className="dchat-profile-group-label">{t('engine.sources.' + group)}</div>}
+              {group === 'dsh' ? <>
+                <summary className="dchat-profile-group-label">
+                  {overrideCount > 0
+                    ? t('engineSettings.dshSourcesSummaryOverrides', { label: t('engine.sources.dsh'), count: items.length, overrides: overrideCount })
+                    : t('engineSettings.dshSourcesSummary', { label: t('engine.sources.dsh'), count: items.length })}
+                </summary>
+                <p className="dchat-archive-meta dchat-dsh-source-note">{t('engineSettings.dshSourceNote')}</p>
+              </> : groupedProfiles.length > 1 && <div className="dchat-profile-group-label">{t('engine.sources.' + group)}</div>}
               {items.map(prof => {
               const pKey = `${eng.id}:${prof.id}`
               const isDefault = prof.id === activeProfileId
@@ -675,7 +690,7 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                     <div className="dchat-profile-title-row">
                       <strong>{displayName}</strong>
                       {isDefault && <Tag tone="info">{t('engineSettings.defaultTag')}</Tag>}
-                      {isDsh && prof.routePolicy && <Tag tone={prof.routePolicy === 'direct' ? 'info' : 'neutral'}>{t('engineSettings.dshRoute.' + prof.routePolicy)}</Tag>}
+                      {isDsh && (prof.routePolicy === 'direct' || prof.routePolicy === 'converted') && <Tag tone={prof.routePolicy === 'direct' ? 'info' : 'neutral'}>{t('engineSettings.dshRoute.' + prof.routePolicy)}</Tag>}
                       {routeBlocked && <Tag tone="warning">{t('engineSettings.dshRouteBlocked')}</Tag>}
                       {prof.disabled && <Tag tone="warning">{t('engineSettings.disabledTag')}</Tag>}
                       {prof.authenticated === false && <Tag tone="warning">
@@ -709,8 +724,13 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                     ) : null}
                     {(() => {
                       const menuItems: MenuEntry[] = []
+                      const hasDshOverride = isDsh && (prof.routePolicy === 'direct' || prof.routePolicy === 'converted' ||
+                        Boolean(prof.baseUrl) || Boolean(prof.authStyle) || routeBlocked)
                       if (isNamedProfile || isDsh) {
-                        menuItems.push({ id: 'edit', label: t('engineSettings.edit'), disabled: !canEdit })
+                        menuItems.push({ id: 'edit', label: t(isDsh ? 'engineSettings.dshEditOverride' : 'engineSettings.edit'), disabled: !canEdit })
+                      }
+                      if (hasDshOverride) {
+                        menuItems.push({ id: 'resetDshOverride', label: t('engineSettings.dshResetOverride'), disabled: !canEdit })
                       }
                       if (!isAgy || isDsh || isOAuthProfile(prof)) {
                         menuItems.push({ id: 'toggleDisabled', label: t(prof.disabled ? 'engineSettings.enable' : 'engineSettings.disable') })
@@ -748,6 +768,10 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                             if (!canEdit) return
                             if (isEditingThis) setEditingProfile(null)
                             else startEditProfile(eng.id, prof)
+                          } else if (actionId === 'resetDshOverride') {
+                            if (!canEdit) return
+                            if (isEditingThis) setEditingProfile(null)
+                            void handleProfileAction(eng.id, { action: 'update', profileId: prof.id, routePolicy: 'auto', baseUrl: '', authStyle: 'default' })
                           } else if (actionId === 'toggleDisabled') {
                             void handleProfileAction(eng.id, { action: 'setDisabled', profileId: prof.id, disabled: !prof.disabled })
                           } else if (actionId === 'logout') {
@@ -761,6 +785,8 @@ export function EngineSettings({ embedded = false, engineSource, focusedEngine, 
                     })()}
                   </div>
                 </div>
+                {prof.kind==='isolated' && ['agy','claude','codex'].includes(eng.id) &&
+                  <IsolatedMcpPanel compact engineId={eng.id} profileId={prof.id} t={t} onChanged={()=>void engineSource.refreshAfterChange()} />}
                 {usageOpen && <ProfileUsagePanel engine={eng.id} profile={prof} t={t} />}
                 {confirmDeleteKey === pKey && <div className="dchat-profile-form dchat-profile-form--danger" role="alertdialog" aria-label={t('engineSettings.confirmDeleteTitle', { name: displayName })}>
                   <div className="dchat-profile-field">

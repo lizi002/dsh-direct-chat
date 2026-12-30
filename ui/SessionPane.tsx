@@ -16,11 +16,11 @@ import {
   engineLabel, liveSessionConfig, sessionConfigAvailability,
 } from './engine-catalog.mts'
 import { configGroups, pendingSteerText, promptDelivery } from './composer-state.mts'
-import { createSession, getGitBranches, openEvents, prepareSession, sessionAction } from './chat-api.mts'
+import { createSession, getGitBranches, mutateEngineProfile, openEvents, prepareSession, sessionAction, uploadSessionAttachment } from './chat-api.mts'
 import { autoPrepareKey, createAutoPrepareController } from './auto-prepare.mts'
 import { applyEvent, applySessionConfigResponse, createReplyStream, permissionId, projectActivity } from './session-events.mts'
 import { stripHandoffEnvelope } from '../server/handoff.mjs'
-import { attachmentIssue, encodeAttachment, hasDraggedFiles } from './attachments.mts'
+import { attachmentIssue, attachmentKind, encodeAttachment, hasDraggedFiles } from './attachments.mts'
 import { useWorkspaceMarkdown } from './workspace-markdown.mts'
 import { AgentSwitchControl, HandoffHistorySection } from './HandoffModal.tsx'
 import { ManualHandoffAction, ManualHandoffMessageMeta, ManualHandoffModal } from './ManualHandoff.tsx'
@@ -33,6 +33,7 @@ import { commandEntries, type MenuEntry } from './composer-commands.mts'
 import { EngineDropdown, EngineLogo } from './EngineHero.tsx'
 import { EngineCapabilitiesModal } from './EngineCapabilities.tsx'
 import { EngineSettings } from './EngineSettings.tsx'
+import { SessionConfigSettings } from './SessionConfigSettings.tsx'
 import { directChatComposerActionsSlot, directChatMessageActionsSlot, directChatToolCardSlot } from './public-slots.ts'
 import { ReviewCommand } from './ReviewCommand.tsx'
 import { codexPromptCommand } from './review-command.mts'
@@ -64,11 +65,13 @@ import type { SessionPaneProps } from './chat-panel.ts'
 import { SessionAccount, ConfigMenu } from './session-config-menus.tsx'
 import { ModelConfigMenu } from './session-model-menu.tsx'
 import { McpStatusDialog, ParallelTasks, useSideQuestion } from './session-dialogs.tsx'
+import { insertQuotedText } from './selection-quote.mts'
+import { SelectionQuotePopover } from './SelectionQuotePopover.tsx'
 import { sideQuestionText } from '../shared/side-question.mts'
 import { QueuedMessages, Attachments, MessageRouteDetails, UserMessage, AssistantMessage } from './session-messages.tsx'
 import { PermissionCard } from './session-permission.tsx'
 import { ElicitationCard } from './session-elicitation.tsx'
-import { ChatSendApproval, ChatSendGrantNotice } from './ChatSend.tsx'
+import { ChatSendCollaborationBar, ChatSendRequestList } from './ChatSend.tsx'
 
 const noAgents: never[] = []
 const noTools: never[] = []
@@ -82,7 +85,7 @@ function useTranscriptPolicy(settings: SessionPaneProps['performanceSettings']) 
   return useMemo(() => transcriptPolicy(value), [value])
 }
 type Prompt = { text: string; delivery?: string }
-type PromptInput = Prompt | ((media?: Capabilities) => Promise<Prompt>)
+type PromptInput = Prompt | ((media?: Capabilities, targetSessionId?: string) => Promise<Prompt>)
 type Action = 'prepare' | 'configure' | 'cancel' | 'prompt' | 'queue' | 'account' | 'fork'
 type TurnResponse = { action: 'approve' | 'elicit'; request: object; inFlight: boolean }
 type ActionInput = PromptInput | { action?: string; id?: string; text?: string; value?: string; option?: string;
@@ -141,7 +144,8 @@ const configCatalogErrors = new Set(['config_mcp_binding_conflict', 'config_reso
 export function SessionPane({ queueDock, questionComposer, composerControls, onAgentSummary, onRuntimeSummary, target, navigation, startNative, instantHandoff, openDirect, openNative, performanceSettings, submissionSettings, onSession, renderFactorySlot, renderSlot, workspaceSource, engine, engines, engineStatus, engineSource, reloadEngines, diffController, configId, selectDraftConfig, canAutoOpenPlan = false, t }: SessionPaneProps) {
   const blank = !target.id
   const instantState = useSyncExternalStore(instantHandoff.subscribe, instantHandoff.getSnapshot)
-  const [accountSettingsOpen, setAccountSettingsOpen] = useState(false)
+  const [settingsModal, setSettingsModal] = useState<'accounts' | 'configs' | null>(null)
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [capabilitiesOpen, setCapabilitiesOpen] = useState(false)
   const cwd = target.cwd ?? ''
   const groupId = blank ? target.groupId : undefined
@@ -243,7 +247,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const busyEnter = useSyncExternalStore(subscribeSubmission, readSubmission, readSubmission)
   const [mobileOptionsOpen, setMobileOptionsOpen] = useState(false)
   const optionsRowId = useId()
-  const sessionConfigPickerRef = useRef<HTMLSelectElement>(null)
+  const accountTriggerRef = useRef<HTMLButtonElement>(null)
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
   const [parallelOpen, setParallelOpen] = useState(false)
   const allMessages = session?.messages ?? noAgents
@@ -275,8 +279,15 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   useLayoutEffect(() => {
     const el = input.current
     if (!el || globalThis.CSS?.supports?.('field-sizing', 'content')) return
-    el.style.height = 'auto'
-    el.style.height = `${el.scrollHeight}px`
+    const resize = () => {
+      el.style.height = 'auto'
+      el.style.height = `${el.scrollHeight}px`
+    }
+    resize()
+    if (typeof ResizeObserver !== 'function' || !el.parentElement) return
+    const observer = new ResizeObserver(resize)
+    observer.observe(el.parentElement)
+    return () => observer.disconnect()
   }, [displayedDraft, blank])
   const fileInput = useRef<HTMLInputElement>(null)
   const reviewInput = useRef<(format: Parameters<typeof appendReviewQuote>[1]) => boolean>(() => false)
@@ -395,7 +406,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
         setFeed(previous => applySessionConfigResponse(previous, session, result))
         return true
       }
-      const payload = typeof data === 'function' ? await data(savedModel?.capabilities) : data ?? {}
+      const payload = typeof data === 'function' ? await data(savedModel?.capabilities, id) : data ?? {}
       if (session) {
         if (action === 'prompt' && 'delivery' in payload && payload.delivery === 'steer') {
           setSteerEcho({ id, text: payload.text, start: session.messages.length })
@@ -507,7 +518,12 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const commandTitle = commandKey && t(commandKey)
   const stagedTitle = commandTitle === commandKey ? null : commandTitle
   const hasDraft = Boolean(draft.trim()) || attachments.length > 0 || Boolean(stagedCommand)
-  const side = useSideQuestion(id, t)
+  const followUpSide = useCallback(() => {
+    setStagedCommand('btw')
+    setDraft('')
+    input.current?.focus({ preventScroll: true })
+  }, [setDraft, setStagedCommand])
+  const side = useSideQuestion(id, t, followUpSide)
   const canAskSide = !blank && !nativeConflict && !readOnly && currentCapabilities?.sideQuestion === true
   const effectiveText = stagedCommand ? `/${stagedCommand}${draft.trim() ? ` ${draft.trim()}` : ''}` : draft.trim() ? draft : ''
   const question = sideQuestionText(effectiveText)
@@ -529,7 +545,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   }
   const stage = async (files: File[]) => {
     if (!files.length || pending === 'prompt') return
-    const invalid = attachmentIssue([...attachments.map(item => item.file), ...files])
+    const invalid = attachmentIssue([...attachments.map(item => item.file), ...files], capabilities)
     if (invalid) { setError(t(invalid)); return }
     let media = capabilities
     if (id && ready && !busy && !pending && !readOnly && !session?.composerReady && files.some(file=>/^(image|audio)\//.test(file.type))) {
@@ -546,7 +562,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
       } finally { setPending(null) }
     }
     const current = composer.getSnapshot().attachments
-    const issue = attachmentIssue([...current.map(item => item.file), ...files]) || (!modelSave.current && imageIssue(files, media))
+    const issue = attachmentIssue([...current.map(item => item.file), ...files], media) || (!modelSave.current && imageIssue(files, media))
     if (issue) { setError(t(issue)); return }
     setError('')
     const nextId = Math.max(-1,...current.map(item => item.id)) + 1
@@ -564,7 +580,9 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
       try {
         const savedModel = modelSave.current && await modelSave.current
         const options = savedModel?.options ?? configOptions
-        const payload = typeof data === 'function' ? await data(savedModel?.capabilities) : data
+        const payload = typeof data === 'function'
+          ? (sessionId: string) => data(savedModel?.capabilities, sessionId)
+          : data
         const boundProfileId = session?.account?.id ?? profileId
         const dshModel = boundProfileId?.startsWith('dsh:')
           ? options.find(option => option.category === 'model')?.currentValue : undefined
@@ -648,12 +666,21 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
       : null
     if (optimistic) setPromptEcho(optimistic)
     try {
-      await submitPrompt(async (media = capabilities) => {
+      await submitPrompt(async (media = capabilities, targetSessionId = id) => {
         const payload = { text: effectiveText, delivery, clientRequestId: echo?.requestId }
         if (!files.length) return payload
-        const issue = attachmentIssue(files) || imageIssue(files, media)
+        const issue = attachmentIssue(files, media) || imageIssue(files, media)
         if (issue) throw new Error(t(issue))
-        return { ...payload, attachments: await Promise.all(files.map(file => encodeAttachment(file, media))) }
+        return {
+          ...payload,
+          attachments: await Promise.all(files.map(async file => {
+            if (attachmentKind(file, media) === 'file' && targetSessionId) {
+              const uploaded = await uploadSessionAttachment(targetSessionId, file)
+              return { type: 'file' as const, uploadId: uploaded.uploadId, name: uploaded.name, mimeType: uploaded.mimeType }
+            }
+            return encodeAttachment(file, media)
+          })),
+        }
       })
     } finally {
       if (optimistic) setPromptEcho(current => current === optimistic ? null : current)
@@ -696,6 +723,29 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const otherOptions = configOptions.filter(option => option !== sessionModel && option !== effort && option !== speed && option !== titleModel)
   const changeConfig = (id: string, value: string) => perform('configure', { id, value })
   const dshProvider = displayedAccount?.id?.startsWith('dsh:')
+  const dshAccountProfile = dshProvider ? engineInfo?.profiles?.find(item => item.id === displayedAccount?.id) : undefined
+  const dshRoutePolicy = dshAccountProfile?.routePolicy === 'direct' || dshAccountProfile?.routePolicy === 'converted'
+    ? dshAccountProfile.routePolicy : undefined
+  const dshRouteBlocked = dshAccountProfile?.routeBlocked === true
+  const changeDshRoute = async (routePolicy: 'auto' | 'direct' | 'converted') => {
+    if (!currentEngine || !displayedAccount?.id || !dshProvider || configDisabled) return false
+    setError('')
+    try {
+      const clearExtra = routePolicy === 'auto' || dshRouteBlocked
+      await mutateEngineProfile(currentEngine, {
+        action: 'update',
+        profileId: displayedAccount.id,
+        routePolicy,
+        ...(clearExtra ? { baseUrl: '', authStyle: 'default' } : {}),
+      })
+      await engineSource.refreshAfterChange()
+      if (id && capabilities.refreshModels) void sessionAction(id, 'refresh-models', { force: false }).catch(() => {})
+      return true
+    } catch (error) {
+      setError(requestError(error).message || t('request.failed'))
+      return false
+    }
+  }
   const changeModel = async (optionId: string, value: string) => {
     if (!dshProvider) return changeConfig(optionId, value)
     if (!id || !ready || pending || busy || modelSave.current) return false
@@ -755,37 +805,37 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     connectionError, openFailure, composerReady, engineDisabled, engineInstalled, hasModelOptions,
     sessionAccountId, sessionConfigId,
   ])
-  const sessionConfigLabel = t('composer.sessionConfig')
   const liveConfig = liveSessionConfig(engines, blank ? null : session)
   const selectedConfigId = blank ? configId : session?.configId ?? 'default'
   const configChoices = blank
     ? sessionConfigs.map(choice => ({ ...choice, ...sessionConfigAvailability(choice, draftEngineInfo?.id) }))
     : liveConfig.choices
   const namedConfigDisabled = blank ? Boolean(pending) || busy : configDisabled || !liveConfig.canSwitch
-  const showConfigPicker = configChoices.length > 0 || selectedConfigId !== 'default'
-  const sessionConfigPicker = showConfigPicker &&
-    <select ref={sessionConfigPickerRef} className="dchat-option-trigger" aria-label={sessionConfigLabel} title={sessionConfigLabel}
-      style={{ fontSize: 'inherit', maxWidth: 'min(100%, 160px)', minHeight: 28, border: 0, borderRadius: 6 }}
-      value={selectedConfigId} disabled={namedConfigDisabled} onChange={event => {
-        const next = event.target.value
-        if (namedConfigDisabled || next === selectedConfigId) return
-        if (next !== 'default' && !configChoices.some(choice => choice.id === next && choice.selectable)) return
-        if (blank) {
-          setError('')
-          selectDraftConfig(target.engine, cwd, next)
-        } else void perform('config', { configId: next })
-      }}>
-      {selectedConfigId !== 'default' && !configChoices.some(choice => choice.id === selectedConfigId) &&
-        <option value={selectedConfigId} disabled>{t('composer.sessionConfigUnavailable', { name: selectedConfigId })}</option>}
-      <option value="default">{t('composer.sessionConfigDefault')}</option>
-      {configChoices.map(({ id, name, unavailable, selectable }) => <option key={id} value={id} disabled={!selectable}>
-        {unavailable ? t('composer.sessionConfigUnavailable', { name }) : name}
-      </option>)}
-    </select>
+  const hasAnyConfigs = useMemo(() => engines.some(item => item.profiles?.some(profile => (profile.sessionConfigs?.length ?? 0) > 0)), [engines])
+  const sessionConfigControl = {
+    selectedId: selectedConfigId,
+    choices: configChoices,
+    hasAnyConfigs,
+    disabled: namedConfigDisabled,
+    change: (next: string) => {
+      if (namedConfigDisabled || next === selectedConfigId) return
+      if (next !== 'default' && !configChoices.some(choice => choice.id === next && choice.selectable)) return
+      if (blank) {
+        setError('')
+        selectDraftConfig(target.engine, cwd, next)
+      } else void perform('config', { configId: next })
+    },
+    manage: () => setSettingsModal('configs'),
+  }
   const canStartParallel = !blank && capabilities.parallel === true
   const commands = session?.updates?.some(item => item.update?.sessionUpdate === 'available_commands_update')
     ? activity.commands : projectActivity(preparation?.session?.updates ?? []).commands
   const entries = commandEntries(commands).filter(item => item.name.toLowerCase() !== 'btw')
+  if (id && engineInfo && ['agy','claude','codex'].includes(engineInfo.id) &&
+      engineInfo.profiles?.some(item=>item.id===sessionAccountId && item.kind==='isolated') &&
+      !entries.some(item=>item.name==='mcp')) {
+    entries.push({id:'cli:mcp',name:'mcp',label:'/mcp',description:t('composer.mcpTitle'),hint:''})
+  }
   if (canAskSide) entries.unshift({ id: 'cli:btw', name: 'btw', label: '/btw', description: t('btw.description'), hint: '' })
   const modeOption = otherOptions.find(option => option.category === 'mode')
   const planMode = planModeInfo(modeOption)
@@ -925,6 +975,25 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     return perform('cancel')
   }
   const stopCurrentTurn = useCallback((sessionId: string, jobId: string) => stopRef.current(sessionId, jobId), [])
+
+  const openMcp = useCallback(() => setCommandDialog('mcp'), [])
+  const currentAccountLabel = displayedAccount?.label || displayedAccount?.account
+  const currentConfigName = selectedConfigId !== 'default'
+    ? configChoices.find(choice => choice.id === selectedConfigId)?.name
+    : undefined
+  const currentPeerCount = chatSend?.peers?.length ?? 0
+  useEffect(() => {
+    if (!blank && id && session) {
+      onSession({
+        id, engine: session.engine, cwd: session.cwd, title: session.title,
+        parentId: session.parentId, handoffFrom: session.handoffFrom, handoffContext: session.handoffContext,
+        accountLabel: currentAccountLabel, configName: currentConfigName,
+        peerCount: currentPeerCount, openMcp,
+      })
+    }
+  }, [blank, id, session?.engine, session?.cwd, session?.title, session?.parentId,
+    session?.handoffFrom, session?.handoffContext, currentAccountLabel, currentConfigName,
+    currentPeerCount, openMcp, onSession])
 
   useEffect(() => {
     if (!blank && id) onAgentSummary({ id, agents, ready, error: connectionError })
@@ -1208,10 +1277,10 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
         <span>{t(engineStatus === 'ready' ? 'engine.empty' : engineStatus === 'error' ? 'engine.failed' : 'engine.loading')}</span>
         {engineStatus === 'error' && <Button size="sm" onClick={() => void reloadEngines()}>{t('engine.retry')}</Button>}
       </div>}
-      {id && (chatSend?.request || chatSend?.grant) && <div className="dchat-approvals dchat-chat-send-approvals" key={id}>
-        {chatSend.grant && <ChatSendGrantNotice key={`grant:${chatSend.grant.id}`} sourceSessionId={id} grant={chatSend.grant}
-          engines={engines} ready={ready} t={t} />}
-        {chatSend.request && <ChatSendApproval key={`request:${chatSend.request.id}`} sourceSessionId={id} request={chatSend.request}
+      {id && ((chatSend?.requests?.length ?? 0) > 0 || (chatSend?.peers?.length ?? 0) > 0) && <div className="dchat-approvals dchat-chat-send-approvals" key={id}>
+        {(chatSend?.peers?.length ?? 0) > 0 && <ChatSendCollaborationBar sourceSessionId={id} peers={chatSend?.peers ?? []}
+          engines={engines} ready={ready} sourceBusy={busy} openDirect={openDirect} openNative={openNative} t={t} />}
+        {(chatSend?.requests?.length ?? 0) > 0 && <ChatSendRequestList sourceSessionId={id} requests={chatSend?.requests ?? []}
           engines={engines} ready={ready} t={t} />}
       </div>}
       {!readOnly && (session?.permissions?.length ?? 0) > 0 && <div className="dchat-approvals">
@@ -1268,16 +1337,16 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
         targetLabel={engineLabel(engines, engine ?? '')} engineSource={engineSource} t={t}
         chooseAnother={() => {
           setMobileOptionsOpen(true)
-          requestAnimationFrame(() => sessionConfigPickerRef.current?.focus())
+          setAccountMenuOpen(true)
+          requestAnimationFrame(() => accountTriggerRef.current?.focus())
         }} /> : (() => {
           const alertText = draftConfigBlocked ? t('session_config_unsupported') : error || sendError || (sessionError && !openFailure ? sessionError : '') || (invalidEvent ? t('stream.invalid') : '')
           if (!alertText || (nativeConflict && alertText === 'Native history has diverged')) return null
           return <p role="alert" className="dchat-error">{alertText}</p>
         })()}
-      {id && <NativeConflictBanner key={`conflict-${id}`} id={id} active={nativeConflict} busy={busy || Boolean(pending)}
-        readOnly={readOnly} refreshHistory={navigation.refreshHistory}
+      {id && <NativeConflictBanner key={`conflict-${id}`} id={id} active={nativeConflict} conflictInfo={session?.nativeConflictInfo}
+        busy={busy || Boolean(pending)} readOnly={readOnly} refreshHistory={navigation.refreshHistory}
         onResolved={() => { setError(''); composer.clearError() }} t={t} />}
-      {needsEngine && sessionConfigPicker}
       {(connectionError || openFailure) && <div className="dchat-connection dchat-error" role="alert">
         <span>{connectionError || openFailure}</span>
         <Button size="sm" onClick={() => {
@@ -1306,6 +1375,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
         fallback={<QueuedMessages queue={queue} canSteer={canSteer} disabled={!ready || Boolean(pending)}
           activeSteerIds={session?.steering && 'ids' in session.steering ? session.steering.ids : undefined}
           change={(action, queuedId) => perform('queue', { action, id: queuedId })} t={t} />} />}
+      {side.card}
       <div className={inputLayout.root + ' dchat-input-bar'}>
       {!needsEngine && !readOnly && (() => {
         const hideComposerForReview = (session?.elicitations?.length ?? 0) > 0 || agyPendingArtifacts.length > 0
@@ -1427,7 +1497,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
               event.target.value = ''
             }} />
             {commandPicker.plus}
-            {(otherOptions.length > 0 || displayedAccount || sessionConfigPicker) && <button type="button" className="dchat-mobile-options"
+            {(otherOptions.length > 0 || displayedAccount) && <button type="button" className="dchat-mobile-options"
               aria-label={t('composer.sessionOptions')} aria-controls={optionsRowId} aria-expanded={mobileOptionsOpen}
               onClick={() => setMobileOptionsOpen(value => !value)}>
               <IconSlidersTwoOutlineRegular size={18} />
@@ -1454,8 +1524,10 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
             {displayedAccount && <SessionAccount engine={currentEngine} account={displayedAccount}
               disabled={blank ? Boolean(pending) || busy : configDisabled || readOnly}
               change={id => blank ? selectDraftProfile(engine, id) : perform('account', { profileId: id })}
-              manage={() => setAccountSettingsOpen(true)} t={t} />}
-            {sessionConfigPicker}
+              manage={() => setSettingsModal('accounts')}
+              sessionConfig={sessionConfigControl}
+              open={accountMenuOpen} onOpenChange={setAccountMenuOpen}
+              triggerRef={accountTriggerRef} t={t} />}
           </div>
           <div className={inputLayout.trailing + ' dchat-composer-trailing'}>
             {currentEngine && (
@@ -1500,6 +1572,8 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
               insertText: text => setDraft(current => current + text),
             })}
             {model || effort || speed ? <ModelConfigMenu key={JSON.stringify([id,currentEngine,displayedAccount?.id,selectedConfigId])} titleModel={titleModel} engine={currentEngine} dshProvider={dshProvider}
+              dshRoutePolicy={dshRoutePolicy} dshRouteBlocked={dshRouteBlocked}
+              changeDshRoute={dshProvider && ['claude','codex','agy'].includes(currentEngine ?? '') ? changeDshRoute : undefined}
               refreshModels={id && capabilities.refreshModels ? force => sessionAction(id,'refresh-models',{force}) : undefined}
               controls={controls} model={model} effort={effort} speed={speed} commands={teamCommands}
               chooseCommand={commandPicker.stageNative} change={changeModel} triggerRef={modelTriggerRef}
@@ -1541,11 +1615,11 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
       </form>
       })()}
       <div className={inputLayout.dock + ' dchat-session-footer'}>
-        {!blank && readOnly && sessionConfigPicker}
         {(needsEngine || readOnly) && displayedAccount && <SessionAccount engine={currentEngine} account={displayedAccount}
           disabled={blank ? Boolean(pending) || busy : configDisabled || readOnly}
           change={id => blank ? selectDraftProfile(engine, id) : perform('account', { profileId: id })}
-          manage={() => setAccountSettingsOpen(true)} t={t} />}
+          manage={() => setSettingsModal('accounts')}
+          sessionConfig={sessionConfigControl} t={t} />}
         <SessionStatus sessionId={id} engine={currentEngine ?? ''} profileId={session?.account?.id} busy={busy} engineCapabilities={currentCapabilities}
           engineReady={session?.engineReady === true}
           messages={session?.messages} model={model?.currentValue}
@@ -1554,7 +1628,11 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
       </div>
       </div>
     </div>
-    {side.dialog}
+    <SelectionQuotePopover containerRef={transcriptContent} disabled={blank || readOnly || needsEngine}
+      onQuote={text => {
+        setDraft(insertQuotedText(composer.getSnapshot().text, text))
+        input.current?.focus({ preventScroll: true })
+      }} t={t} />
     {commandDialog === 'review' && <ReviewCommand t={t}
       replaceDraft={Boolean(stagedCommand || (draft.trim() && !'/review'.startsWith(draft.trim().toLowerCase())))}
       close={() => setCommandDialog(null)} stage={text => {
@@ -1574,13 +1652,18 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
         <Button variant="outline" data-modal-autofocus onClick={() => setCommandDialog(null)}>{t('cancel')}</Button>
         <Button variant="primary" onClick={() => { setCommandDialog(null); void executeImmediateCommand('/compact') }}>{t('composer.stageCommand')}</Button>
       </>} />}
-    {commandDialog === 'mcp' && <McpStatusDialog id={id} close={() => setCommandDialog(null)} t={t} />}
+    {commandDialog === 'mcp' && <McpStatusDialog key={JSON.stringify([id,sessionAccountId])} id={id} onChanged={()=>void engineSource.refreshAfterChange()} close={() => setCommandDialog(null)} t={t} />}
     {!readOnly && parallelOpen && <ParallelTasks id={id} ready={ready && canStartParallel}
       launched={() => navigation.refreshHistory?.()} close={() => setParallelOpen(false)} t={t} />}
-    {accountSettingsOpen && <Modal open title={t('engine.manageAccountsTitle')} closeLabel={t('close')}
+    {settingsModal === 'accounts' && <Modal open title={t('engine.manageAccountsTitle')} closeLabel={t('close')}
       className="dchat-account-modal" contentClassName="dchat-account-modal-body"
-      onClose={() => setAccountSettingsOpen(false)}>
+      onClose={() => setSettingsModal(null)}>
       <EngineSettings engineSource={engineSource} focusedEngine={currentEngine} t={t} />
+    </Modal>}
+    {settingsModal === 'configs' && <Modal open title={t('composer.sessionConfig')} closeLabel={t('close')}
+      className="dchat-account-modal" contentClassName="dchat-account-modal-body"
+      onClose={() => setSettingsModal(null)}>
+      <SessionConfigSettings active engineSource={engineSource} t={t} />
     </Modal>}
     {capabilitiesOpen && engineInfo?.features && (
       <EngineCapabilitiesModal

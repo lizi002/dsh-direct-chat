@@ -1,3 +1,4 @@
+import { compareSemver } from '../engines/common/cli-admin-common.mjs'
 import type { RegisteredEngine } from '../engines/registry-types.mjs'
 import { reject } from './http.mjs'
 import { profileEnvironment } from './profile-environment.mjs'
@@ -34,17 +35,6 @@ type Dependencies = {
   profileAuthStatus(provider: Provider, profileId: string, env?: NodeJS.ProcessEnv): Result<AuthStatus | undefined>
   profileLoginCommand(provider: Provider, env?: NodeJS.ProcessEnv): string
   closeIdleAfterUpdate(engineId: string): number
-}
-
-function compareSemver(a: string, b: string) {
-  const parse = (value: string) => /(\d+\.\d+\.\d+)/.exec(value)?.[1].split('.').map(Number)
-  const pa = parse(a)
-  const pb = parse(b)
-  if (!pa || !pb) return 0
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1
-  }
-  return 0
 }
 
 export function createEngineAdmin({
@@ -131,12 +121,17 @@ export function createEngineAdmin({
     try {
       const res = await provider.updateCli({ signal })
       const busySessions = closeIdleAfterUpdate(id)
+      const nextVersion = res?.version || prev.version
+      const nextLatest = prev.latestVersion && nextVersion && compareSemver(nextVersion, prev.latestVersion) < 0
+        ? prev.latestVersion
+        : (nextVersion || prev.latestVersion)
+      const updateAvailable = Boolean(nextVersion && nextLatest && compareSemver(nextVersion, nextLatest) < 0)
       const next: Status = {
         ...prev,
         updating: false,
-        version: res?.version || prev.version,
-        latestVersion: res?.version || prev.latestVersion,
-        updateAvailable: false,
+        version: nextVersion,
+        latestVersion: nextLatest,
+        updateAvailable,
         restartRequired: busySessions > 0 || Boolean(res?.restartSuggested),
         busySessions,
         lastOutput: res?.output,
@@ -147,7 +142,27 @@ export function createEngineAdmin({
     } catch (error) {
       const message = error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
         ? error.message : undefined
-      engineAdmin.set(id, { ...prev, updating: false, error: message || 'Update failed' })
+      let refreshed: CliInfo | undefined
+      if (typeof provider.cliInfo === 'function') {
+        try {
+          const { defaultProfileId: configuredProfileId } = engineProfiles(id)
+          const defaultProfileId = nativeDefaultProfileId(id, configuredProfileId)
+          const env = resolveProfileEnv(id, defaultProfileId)
+          refreshed = await provider.cliInfo({ signal, env })
+        } catch {}
+      }
+      const nextVersion = refreshed?.version || prev.version
+      const nextLatest = refreshed?.latestVersion || prev.latestVersion
+      const updateAvailable = Boolean(nextVersion && nextLatest && compareSemver(nextVersion, nextLatest) < 0)
+      engineAdmin.set(id, {
+        ...prev,
+        ...(refreshed?.version ? { version: refreshed.version, installed: true } : {}),
+        ...(refreshed?.latestVersion ? { latestVersion: refreshed.latestVersion } : {}),
+        updateAvailable,
+        updating: false,
+        error: message || 'Update failed',
+        checkedAt: Date.now(),
+      })
       throw error
     }
   }

@@ -1,18 +1,19 @@
 import { useEffect, useId, useState } from 'react'
 import { Button, Checkbox, IconChevronDownOutlineRegular, Input, Modal, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
-import { mcpEngines } from '../shared/session-config-mcp.mjs'
-import { configError, isBinding, mcpBinding, mcpOwners, requestConfigs,
+import { mcpEngines, type McpEngine } from '../shared/session-config-mcp.mjs'
+import { configError, defaultMcpBinding, isBinding, mcpBinding, mcpCopyTargets, mcpOwners, requestConfigs, showMcpBindingControl,
   type Binding, type Config, type ConfigChange, type ConfigSnapshot, type Draft } from './session-config-settings.mts'
 import type { createEngineCatalog } from './engine-catalog.mts'
 
 const fields = ['skills', 'mcpServers'] as const
+const engineShortLabel: Record<McpEngine, string> = { claude: 'Claude', codex: 'Codex', agy: 'AGY' }
 const blankConfig: Draft = { name: '', skills: [], mcpServers: [], mcpBindings: {} }
 type Props = {
   active?: boolean
   engineSource: Pick<ReturnType<typeof createEngineCatalog>, 'getSnapshot' | 'refreshAfterChange'>
   t(key: string, params?: Record<string, string>): string
 }
-type Notice = { key: string; error?: boolean; status?: number }
+type Notice = { key: string; params?: Record<string, string>; error?: boolean; status?: number }
 
 export function SessionConfigSettings({ active = true, engineSource, t }: Props) {
   const nameId = useId()
@@ -50,15 +51,13 @@ export function SessionConfigSettings({ active = true, engineSource, t }: Props)
       if (!current || !snapshot) return current
       const next = { ...current, [field]: checked ? [...current[field], name] : current[field].filter(item => item !== name) }
       if (field === 'mcpServers' && checked && !Object.hasOwn(current.mcpBindings, name)) {
-        const owners = mcpOwners(snapshot, name)
-        const origin = mcpEngines.find(engine => owners.includes(engine))
-        if (origin) next.mcpBindings = { ...current.mcpBindings, [name]: origin }
+        next.mcpBindings = { ...current.mcpBindings, [name]: defaultMcpBinding() }
       }
       return next
     })
   }
 
-  const mutate = async (payload: ConfigChange) => {
+  const mutate = async (payload: Exclude<ConfigChange, { action: 'copy-mcp' }>) => {
     if (busy || !snapshot || snapshot.configs.some(config => config.id === payload.id && config.readOnly)) return
     const saving = payload.action === 'save'
     setBusy(true)
@@ -82,6 +81,27 @@ export function SessionConfigSettings({ active = true, engineSource, t }: Props)
     }
   }
 
+  const installMcp = async (name: string, from: McpEngine, to: McpEngine) => {
+    if (busy || !snapshot) return
+    setBusy(true)
+    setNotice(null)
+    try {
+      const next = await requestConfigs({ action: 'copy-mcp', name, from, to })
+      setSnapshot(next)
+      try {
+        await engineSource.refreshAfterChange()
+        if (engineSource.getSnapshot().status === 'error') throw new Error('Engine catalog refresh failed')
+        setNotice({ key: 'mcpCopied', params: { name, engine: engineShortLabel[to] } })
+      } catch {
+        setNotice({ key: 'refreshFailed', error: true })
+      }
+    } catch (error) {
+      setNotice(configError(error, 'mcp_copy_failed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const save = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!draft) return
@@ -94,7 +114,7 @@ export function SessionConfigSettings({ active = true, engineSource, t }: Props)
   const feedback = notice && <p role={notice.error ? 'alert' : 'status'}
     className={notice.error ? 'dchat-settings-notice dchat-archive-error' : 'dchat-settings-notice'}
     data-tone={notice.error ? 'error' : 'info'}>
-    {t(`sessionConfigs.${notice.key}`)}{notice.status ? ` (HTTP ${notice.status})` : ''}
+    {t(`sessionConfigs.${notice.key}`, notice.params)}{notice.status ? ` (HTTP ${notice.status})` : ''}
   </p>
 
   return <div className="dchat-settings-stack">
@@ -130,24 +150,39 @@ export function SessionConfigSettings({ active = true, engineSource, t }: Props)
                   className="dchat-archive-engine" onChange={selected => toggle(field, name, selected)} />
                 if (!isMcp) return checkbox
                 const owners = mcpOwners(snapshot, name)
+                const copyTargets = mcpCopyTargets(snapshot, name)
                 const binding = mcpBinding(draft, name)
+                const showBindingSelect = showMcpBindingControl(binding, owners)
                 return <div key={name} className="dchat-mcp-check-item dchat-config-mcp-row" data-checked={checked || undefined}>
-                  {checkbox}
-                  {checked && <span className="dchat-select-wrap dchat-config-mcp-select">
-                    <select
-                      aria-label={t('sessionConfigs.mcpBindingLabel', { name })} value={binding} disabled={busy}
-                      onChange={event => {
-                        const value = event.target.value
-                        if (isBinding(value)) setDraft(current => current && ({ ...current, mcpBindings: { ...current.mcpBindings, [name]: value } }))
-                      }}>
-                      {mcpEngines.filter(origin => owners.includes(origin) || origin === binding).map(origin =>
-                        <option key={origin} value={origin} disabled={!owners.includes(origin)}>
-                          {owners.includes(origin) ? bindingLabel(origin) : t('sessionConfigs.unavailable', { name: bindingLabel(origin) })}
-                        </option>)}
-                      <option value="engine">{bindingLabel('engine')}</option>
-                    </select>
-                    <IconChevronDownOutlineRegular size={12} className="dchat-select-chevron" aria-hidden="true" />
-                  </span>}
+                  <div className="dchat-config-mcp-main">
+                    {checkbox}
+                    {owners.length > 0 && <span className="dchat-config-engine-badges" aria-label={t('sessionConfigs.mcpInstalledIn', { engines: owners.map(e => engineShortLabel[e]).join(', ') })}>
+                      {owners.map(owner => <Tag key={owner} tone="neutral" className="dchat-config-engine-tag">{engineShortLabel[owner]}</Tag>)}
+                    </span>}
+                  </div>
+                  {(copyTargets.length > 0 || (checked && showBindingSelect)) && <div className="dchat-config-mcp-actions">
+                    {copyTargets.map(({ to, from }) => <Button key={to} type="button" size="sm" variant="outline"
+                      className="dchat-config-install-btn" disabled={busy}
+                      title={t('sessionConfigs.mcpInstallTitle', { name, from: engineShortLabel[from], to: engineShortLabel[to] })}
+                      onClick={() => void installMcp(name, from, to)}>
+                      +{engineShortLabel[to]}
+                    </Button>)}
+                    {checked && showBindingSelect && <span className="dchat-select-wrap dchat-config-mcp-select">
+                      <select
+                        aria-label={t('sessionConfigs.mcpBindingLabel', { name })} value={binding} disabled={busy}
+                        onChange={event => {
+                          const value = event.target.value
+                          if (isBinding(value)) setDraft(current => current && ({ ...current, mcpBindings: { ...current.mcpBindings, [name]: value } }))
+                        }}>
+                        {mcpEngines.filter(origin => owners.includes(origin) || origin === binding).map(origin =>
+                          <option key={origin} value={origin} disabled={!owners.includes(origin)}>
+                            {owners.includes(origin) ? bindingLabel(origin) : t('sessionConfigs.unavailable', { name: bindingLabel(origin) })}
+                          </option>)}
+                        <option value="engine">{bindingLabel('engine')}</option>
+                      </select>
+                      <IconChevronDownOutlineRegular size={12} className="dchat-select-chevron" aria-hidden="true" />
+                    </span>}
+                  </div>}
                 </div>
               })}
             </div> : <p>{t('sessionConfigs.none')}</p>}
@@ -161,6 +196,7 @@ export function SessionConfigSettings({ active = true, engineSource, t }: Props)
         </div>
       </form>
     ) : <>
+      <p className="dchat-archive-meta dchat-config-intro">{t('sessionConfigs.intro')}</p>
       <div className="dchat-settings-subbar">
         <Button variant="primary" size="sm" disabled={busy} onClick={() => { setNotice(null); setDraft(blankConfig) }}>{t('sessionConfigs.add')}</Button>
       </div>
@@ -177,11 +213,28 @@ export function SessionConfigSettings({ active = true, engineSource, t }: Props)
                 return <div key={field} className="dchat-config-meta-row">
                   <span className="dchat-config-meta-label">{t(`sessionConfigs.${field}`)}</span>
                   {entries.length > 0 ? <div className="dchat-config-tags">
-                    {entries.map(name => <Tag key={name} tone="neutral">
-                      {field === 'mcpServers'
-                        ? t('sessionConfigs.mcpBindingSummary', { name, binding: bindingLabel(mcpBinding(config, name)) })
-                        : name}
-                    </Tag>)}
+                    {entries.map(name => {
+                      if (field !== 'mcpServers') return <Tag key={name} tone="neutral">{name}</Tag>
+                      const owners = mcpOwners(snapshot, name)
+                      const copyTargets = mcpCopyTargets(snapshot, name)
+                      const binding = mcpBinding(config, name)
+                      const showBinding = showMcpBindingControl(binding, owners)
+                      const summary = t('sessionConfigs.mcpBindingSummary', { name, binding: bindingLabel(binding) })
+                      const ownersText = owners.map(owner => engineShortLabel[owner]).join(' · ')
+                      return <span key={name} className="dchat-config-mcp-pill">
+                        <Tag tone="neutral">
+                          <span title={ownersText ? `${summary} — ${ownersText}` : summary}>
+                            {showBinding ? summary : name}{ownersText ? ` · ${ownersText}` : ''}
+                          </span>
+                        </Tag>
+                        {!config.readOnly && copyTargets.map(({ to, from }) => <Button key={to} type="button" size="sm" variant="outline"
+                          className="dchat-config-install-btn" disabled={busy}
+                          title={t('sessionConfigs.mcpInstallTitle', { name, from: engineShortLabel[from], to: engineShortLabel[to] })}
+                          onClick={() => void installMcp(name, from, to)}>
+                          +{engineShortLabel[to]}
+                        </Button>)}
+                      </span>
+                    })}
                   </div> : <span className="dchat-config-meta-empty">{t('sessionConfigs.none')}</span>}
                 </div>
               })}
