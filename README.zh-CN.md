@@ -47,7 +47,7 @@ git clone https://github.com/lizi002/dsh-direct-chat.git direct-chat
 
 | 平台 | 验证状态 |
 | --- | --- |
-| Linux（`dsh 0.4.0-rc.1` – `0.4.0-rc.2`） | 服务端/UI 构建、严格 TS 检查、全量单测（1,834 项：1,821 通过 / 13 跳过 / 0 失败）与 Playwright 浏览器测试（36/36 通过）通过 |
+| Linux（`dsh 0.4.0-rc.1` – `0.4.0-rc.2`） | 服务端/UI 构建、严格 TS 检查、全量单测（1,836 项：1,823 通过 / 13 跳过 / 0 失败）与 Playwright 浏览器测试（36/36 通过）通过 |
 | Windows | 已通过隔离试装与本机模拟服务验证（[Windows 试装指南](docs/windows-preview.zh-CN.md)），桌面窗口待验 |
 | macOS | 待实机验证 |
 

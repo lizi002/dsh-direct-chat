@@ -47,7 +47,7 @@ Register or link `direct-chat` (or install a local `.tgz` package via `dsh plugi
 
 | Platform | Verification Status |
 | --- | --- |
-| Linux (`dsh 0.4.0-rc.1` – `0.4.0-rc.2`) | Server/UI build, strict TS checks, full automated test suite (1,834 tests: 1,821 pass / 13 skipped / 0 fail), and Playwright browser specs (36/36 pass) verified |
+| Linux (`dsh 0.4.0-rc.1` – `0.4.0-rc.2`) | Server/UI build, strict TS checks, full automated test suite (1,836 tests: 1,823 pass / 13 skipped / 0 fail), and Playwright browser specs (36/36 pass) verified |
 | Windows | Isolated preview verified with mock/local providers ([Windows preview](docs/windows-preview.zh-CN.md)); desktop window pending |
 | macOS | Pending hardware verification |
 

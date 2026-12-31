@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  configError, defaultMcpBinding, describeSessionConfigOptions, mcpBinding, mcpCopyTargets, mcpOwners,
-  parseConfigSnapshot, requestConfigs, resolveSessionConfigBlockedReason, resolveSessionConfigDisplayName,
-  sessionConfigButtonLabel, showMcpBindingControl,
+  configError, defaultMcpBinding, describeSessionConfigOptions, filterConfigOptions, mcpBinding, mcpCopyTargets,
+  mcpOwners, mcpPartialOwners, parseConfigSnapshot, requestConfigs, resolveSessionConfigBlockedReason,
+  resolveSessionConfigDisplayName, sessionConfigButtonLabel, showMcpBindingControl, sliceConfigPreview,
 } from './session-config-settings.mts'
 
 const config = { id: 'a', name: 'A', readOnly: false, skills: [], mcpServers: ['shared'] }
@@ -131,4 +131,32 @@ test('describeSessionConfigOptions always includes built-in default and preserve
   assert.deepEqual(emptyDefault, [
     { id: '__cfg__:default', configId: 'default', kind: 'default', name: '', active: true, disabled: true },
   ])
+})
+
+test('mcpPartialOwners stays silent when all engines are installed or snapshot is legacy', () => {
+  const full = parseConfigSnapshot({
+    ...legacy,
+    mcpOrigins: {
+      all: ['codex', 'claude', 'agy'],
+      some: ['codex', 'claude'],
+      one: ['agy'],
+      none: [],
+    },
+  })
+  assert.deepEqual(mcpPartialOwners(full, 'all'), [])
+  assert.deepEqual(mcpPartialOwners(full, 'some'), ['claude', 'codex'])
+  assert.deepEqual(mcpPartialOwners(full, 'one'), ['agy'])
+  assert.deepEqual(mcpPartialOwners(full, 'none'), [])
+  assert.deepEqual(mcpPartialOwners(parseConfigSnapshot(legacy), 'shared'), [])
+})
+
+test('sliceConfigPreview bounds card previews and filterConfigOptions matches case-insensitively', () => {
+  const list = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
+  assert.deepEqual(sliceConfigPreview(list.slice(0, 5), false), { visible: ['a', 'b', 'c', 'd', 'e'], hiddenCount: 0 })
+  assert.deepEqual(sliceConfigPreview(list, false), { visible: ['a', 'b', 'c', 'd', 'e'], hiddenCount: 2 })
+  assert.deepEqual(sliceConfigPreview(list, true), { visible: list, hiddenCount: 0 })
+
+  assert.deepEqual(filterConfigOptions(['UI-Check', 'docs', 'review'], ''), ['UI-Check', 'docs', 'review'])
+  assert.deepEqual(filterConfigOptions(['UI-Check', 'docs', 'review'], '  ui '), ['UI-Check'])
+  assert.deepEqual(filterConfigOptions(['UI-Check', 'docs', 'review'], 'zzz'), [])
 })

@@ -80,9 +80,33 @@ export function mcpCopyTargets(snapshot: ConfigSnapshot, name: string): { to: Mc
   })
 }
 
+export const SESSION_CONFIG_PREVIEW_LIMIT = 5
+export const SESSION_CONFIG_SKILL_SEARCH_THRESHOLD = 8
+
 export function mcpOwners(snapshot: ConfigSnapshot, name: string): McpEngine[] {
   if (!snapshot.mcpOrigins) return snapshot.mcpServers.includes(name) ? ['claude'] : []
   return Object.hasOwn(snapshot.mcpOrigins, name) ? snapshot.mcpOrigins[name] : []
+}
+
+export function mcpPartialOwners(snapshot: ConfigSnapshot, name: string): readonly McpEngine[] {
+  if (!snapshot.mcpOrigins) return []
+  const owners = mcpOwners(snapshot, name)
+  if (owners.length === 0 || mcpEngines.every(engine => owners.includes(engine))) return []
+  return mcpEngines.filter(engine => owners.includes(engine))
+}
+
+export function sliceConfigPreview<T>(
+  items: readonly T[],
+  expanded: boolean,
+  limit = SESSION_CONFIG_PREVIEW_LIMIT,
+): { visible: readonly T[]; hiddenCount: number } {
+  if (expanded || items.length <= limit) return { visible: items, hiddenCount: 0 }
+  return { visible: items.slice(0, limit), hiddenCount: items.length - limit }
+}
+
+export function filterConfigOptions(options: readonly string[], query: string): readonly string[] {
+  const needle = query.trim().toLowerCase()
+  return needle ? options.filter(name => name.toLowerCase().includes(needle)) : options
 }
 
 export function mcpBinding({ mcpBindings }: Config | Draft, name: string): Binding {

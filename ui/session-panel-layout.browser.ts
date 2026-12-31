@@ -1324,12 +1324,20 @@ test('SessionConfigSettings pins built-in native default card, applies configs i
       return route.fulfill({
         contentType: 'application/json',
         body: JSON.stringify({
-          skills: ['ui-check'],
-          mcpServers: ['gitea'],
-          mcpOrigins: { gitea: ['claude'] },
+          skills: Array.from({ length: 10 }, (_, i) => `skill-${String(i + 1).padStart(2, '0')}`),
+          mcpServers: ['gitea', 'only-claude'],
+          mcpOrigins: { gitea: ['claude', 'agy', 'codex'], 'only-claude': ['claude'] },
+          mcpCopySources: { 'only-claude': { agy: 'claude', codex: 'claude' } },
           configs: [
-            { id: 'cfg-1', name: 'Fast Review', readOnly: false, skills: ['ui-check'], mcpServers: [] },
-            { id: 'cfg-2', name: 'Missing MCP', readOnly: false, skills: [], mcpServers: ['gitea'], mcpBindings: { gitea: 'claude' } },
+            {
+              id: 'cfg-1',
+              name: 'Fast Review',
+              readOnly: false,
+              skills: Array.from({ length: 8 }, (_, i) => `skill-${String(i + 1).padStart(2, '0')}`),
+              mcpServers: ['gitea', 'only-claude'],
+              mcpBindings: { gitea: 'engine', 'only-claude': 'claude' },
+            },
+            { id: 'cfg-2', name: 'Missing MCP', readOnly: false, skills: [], mcpServers: ['only-claude'], mcpBindings: { 'only-claude': 'claude' } },
           ],
         }),
       })
@@ -1351,12 +1359,46 @@ test('SessionConfigSettings pins built-in native default card, applies configs i
   assert.equal(await cfg1.getByRole('button', { name: '编辑', exact: true }).count(), 1)
   assert.equal(await cfg1.getByRole('button', { name: '删除', exact: true }).count(), 1)
   assert.equal(await cfg2.getByRole('button', { name: '使用', exact: true }).isDisabled(), true)
+  // Healthy all-engine MCP stays silent; partial MCP shows quiet scope; cards hide +Engine install buttons.
+  assert.equal(await cfg1.locator('[data-config-mcp="gitea"]').innerText(), 'gitea')
+  assert.match(await cfg1.locator('[data-config-mcp="only-claude"]').innerText(), /only-claude/)
+  assert.match(await cfg1.locator('[data-config-mcp="only-claude"]').innerText(), /仅 Claude/)
+  assert.equal(await cfg1.getByRole('button', { name: '+AGY' }).count(), 0)
+  assert.equal(await cfg1.getByRole('button', { name: '+Codex' }).count(), 0)
+  // Skills row folds after 5 items and toggles cleanly.
+  const skillRow = cfg1.locator('[data-config-field="skills"]')
+  assert.equal(await skillRow.locator('.dchat-config-item-tag').count(), 5)
+  await skillRow.getByRole('button', { name: '展开其余 3 项' }).click()
+  assert.equal(await skillRow.locator('.dchat-config-item-tag').count(), 8)
+  await skillRow.getByRole('button', { name: '收起' }).click()
+  assert.equal(await skillRow.locator('.dchat-config-item-tag').count(), 5)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
 
   await cfg1.getByRole('button', { name: '使用', exact: true }).click()
   assert.match(await cfg1.innerText(), /当前使用/)
   await defaultCard.getByRole('button', { name: '使用', exact: true }).click()
   assert.match(await defaultCard.innerText(), /当前使用/)
+
+  // Editor: searchable bounded skill grid + select-all + silent healthy MCP row + partial MCP install actions.
+  await cfg1.getByRole('button', { name: '编辑', exact: true }).click()
+  const search = page.getByRole('searchbox', { name: '搜索 Skill…' })
+  await search.waitFor()
+  await search.fill('09')
+  const skillBox = page.locator('.dchat-config-skill-grid')
+  assert.equal(await skillBox.getByRole('checkbox').count(), 1)
+  assert.equal(await skillBox.getByRole('checkbox', { name: 'skill-09' }).isChecked(), false)
+  await page.getByRole('group', { name: 'Skills' }).getByRole('button', { name: '全选' }).click()
+  assert.equal(await skillBox.getByRole('checkbox', { name: 'skill-09' }).isChecked(), true)
+  await search.fill('')
+  assert.match(await page.getByRole('group', { name: 'Skills' }).locator('.dchat-config-count').innerText(), /9\/10/)
+  const giteaRow = page.locator('.dchat-config-mcp-row').filter({ has: page.getByRole('checkbox', { name: 'gitea' }) })
+  const onlyClaudeRow = page.locator('.dchat-config-mcp-row').filter({ has: page.getByRole('checkbox', { name: 'only-claude' }) })
+  assert.doesNotMatch(await giteaRow.innerText(), /仅 /)
+  assert.equal(await giteaRow.getByRole('button', { name: '+AGY' }).count(), 0)
+  assert.match(await onlyClaudeRow.innerText(), /仅 Claude/)
+  assert.equal(await onlyClaudeRow.getByRole('button', { name: '+AGY' }).count(), 1)
+  assert.equal(await onlyClaudeRow.getByRole('button', { name: '+Codex' }).count(), 1)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
 
   const recorded = await page.evaluate(() => (window as unknown as {
     __cfgEvents: { changes: string[]; applied: number }

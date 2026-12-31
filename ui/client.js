@@ -5333,9 +5333,25 @@ function mcpCopyTargets(snapshot2, name) {
     return from ? [{ to, from }] : [];
   });
 }
+var SESSION_CONFIG_PREVIEW_LIMIT = 5;
+var SESSION_CONFIG_SKILL_SEARCH_THRESHOLD = 8;
 function mcpOwners(snapshot2, name) {
   if (!snapshot2.mcpOrigins) return snapshot2.mcpServers.includes(name) ? ["claude"] : [];
   return Object.hasOwn(snapshot2.mcpOrigins, name) ? snapshot2.mcpOrigins[name] : [];
+}
+function mcpPartialOwners(snapshot2, name) {
+  if (!snapshot2.mcpOrigins) return [];
+  const owners = mcpOwners(snapshot2, name);
+  if (owners.length === 0 || mcpEngines.every((engine) => owners.includes(engine))) return [];
+  return mcpEngines.filter((engine) => owners.includes(engine));
+}
+function sliceConfigPreview(items, expanded, limit = SESSION_CONFIG_PREVIEW_LIMIT) {
+  if (expanded || items.length <= limit) return { visible: items, hiddenCount: 0 };
+  return { visible: items.slice(0, limit), hiddenCount: items.length - limit };
+}
+function filterConfigOptions(options, query) {
+  const needle = query.trim().toLowerCase();
+  return needle ? options.filter((name) => name.toLowerCase().includes(needle)) : options;
 }
 function mcpBinding({ mcpBindings }, name) {
   return mcpBindings && Object.hasOwn(mcpBindings, name) ? mcpBindings[name] : "claude";
@@ -5441,6 +5457,8 @@ function SessionConfigSettings({ active = true, sessionConfig, onApplied, engine
   const [pendingDelete, setPendingDelete] = (0, import_react12.useState)(null);
   const [busy, setBusy] = (0, import_react12.useState)(false);
   const [notice, setNotice] = (0, import_react12.useState)(null);
+  const [expandedFields, setExpandedFields] = (0, import_react12.useState)({});
+  const [skillQuery, setSkillQuery] = (0, import_react12.useState)("");
   (0, import_react12.useEffect)(() => {
     const controller = new AbortController();
     requestConfigs(void 0, controller.signal).then((next) => {
@@ -5453,6 +5471,7 @@ function SessionConfigSettings({ active = true, sessionConfig, onApplied, engine
   const openDraft = (config) => {
     if (config.readOnly) return;
     setNotice(null);
+    setSkillQuery("");
     setDraft({ ...config, mcpBindings: Object.fromEntries(config.mcpServers.map((name) => [name, mcpBinding(config, name)])) });
   };
   const dismissDelete = () => {
@@ -5470,6 +5489,22 @@ function SessionConfigSettings({ active = true, sessionConfig, onApplied, engine
       return next;
     });
   };
+  const setFieldSelection = (field, targetNames, selected) => {
+    setDraft((current) => {
+      if (!current || !snapshot2) return current;
+      if (selected) {
+        const nextItems = [.../* @__PURE__ */ new Set([...current[field], ...targetNames])];
+        if (field !== "mcpServers") return { ...current, [field]: nextItems };
+        const nextBindings = { ...current.mcpBindings };
+        for (const name of targetNames) {
+          if (!Object.hasOwn(nextBindings, name)) nextBindings[name] = defaultMcpBinding();
+        }
+        return { ...current, [field]: nextItems, mcpBindings: nextBindings };
+      }
+      const drop = new Set(targetNames);
+      return { ...current, [field]: current[field].filter((item) => !drop.has(item)) };
+    });
+  };
   const mutate = async (payload) => {
     if (busy || !snapshot2 || snapshot2.configs.some((config) => config.id === payload.id && config.readOnly)) return;
     const saving = payload.action === "save";
@@ -5478,6 +5513,7 @@ function SessionConfigSettings({ active = true, sessionConfig, onApplied, engine
     try {
       const next = await requestConfigs(payload);
       setSnapshot(next);
+      setSkillQuery("");
       setDraft(null);
       setPendingDelete(null);
       try {
@@ -5560,37 +5596,77 @@ function SessionConfigSettings({ active = true, sessionConfig, onApplied, engine
         const available = snapshot2[field];
         const options = [.../* @__PURE__ */ new Set([...available, ...draft[field]])];
         const isMcp = field === "mcpServers";
+        const showSkillSearch = !isMcp && options.length > SESSION_CONFIG_SKILL_SEARCH_THRESHOLD;
+        const visibleOptions = isMcp ? options : filterConfigOptions(options, skillQuery);
+        const allVisibleChecked = visibleOptions.length > 0 && visibleOptions.every((name) => draft[field].includes(name));
+        const anyVisibleChecked = visibleOptions.some((name) => draft[field].includes(name));
+        const showBulkActions = isMcp ? visibleOptions.length > 1 : visibleOptions.length > 0;
         return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-profile-field", role: "group", "aria-label": t(`sessionConfigs.${field}`), children: [
           /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-field-head", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dchat-profile-field-label", children: t(`sessionConfigs.${field}`) }),
-            options.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { className: "dchat-config-count", children: [
-              draft[field].length,
-              "/",
-              options.length
+            /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { className: "dchat-config-field-title", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dchat-profile-field-label", children: t(`sessionConfigs.${field}`) }),
+              options.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { className: "dchat-config-count", children: [
+                draft[field].length,
+                "/",
+                options.length
+              ] })
+            ] }),
+            showBulkActions && /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { className: "dchat-config-field-actions", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
+                "button",
+                {
+                  type: "button",
+                  className: "dchat-config-text-btn",
+                  disabled: busy || allVisibleChecked,
+                  onClick: () => setFieldSelection(field, visibleOptions, true),
+                  children: t("sessionConfigs.selectAll")
+                }
+              ),
+              /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
+                "button",
+                {
+                  type: "button",
+                  className: "dchat-config-text-btn",
+                  disabled: busy || !anyVisibleChecked,
+                  onClick: () => setFieldSelection(field, visibleOptions, false),
+                  children: t("sessionConfigs.clearSelection")
+                }
+              )
             ] })
           ] }),
-          options.length ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: isMcp ? "dchat-config-mcp-list" : "dchat-shared-checkboxes", children: options.map((name) => {
+          showSkillSearch && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
+            import_dsh_client_ui_primitives12.Input,
+            {
+              type: "search",
+              className: "dchat-config-search",
+              value: skillQuery,
+              disabled: busy,
+              placeholder: t("sessionConfigs.filterSkills"),
+              "aria-label": t("sessionConfigs.filterSkills"),
+              onChange: (event2) => setSkillQuery(event2.target.value)
+            }
+          ),
+          options.length ? isMcp ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-config-mcp-list", children: options.map((name) => {
             const checked = draft[field].includes(name);
-            const checkbox = /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
-              import_dsh_client_ui_primitives12.Checkbox,
-              {
-                disabled: busy,
-                checked,
-                label: available.includes(name) ? name : t("sessionConfigs.unavailable", { name }),
-                className: "dchat-archive-engine",
-                onChange: (selected) => toggle(field, name, selected)
-              },
-              name
-            );
-            if (!isMcp) return checkbox;
             const owners = mcpOwners(snapshot2, name);
+            const partial = mcpPartialOwners(snapshot2, name);
             const copyTargets = mcpCopyTargets(snapshot2, name);
             const binding = mcpBinding(draft, name);
             const showBindingSelect = showMcpBindingControl(binding, owners);
+            const ownersTitle = owners.length > 0 ? t("sessionConfigs.mcpInstalledIn", { engines: owners.map((e) => engineShortLabel[e]).join(" \xB7 ") }) : void 0;
             return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-mcp-check-item dchat-config-mcp-row", "data-checked": checked || void 0, children: [
-              /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-mcp-main", children: [
-                checkbox,
-                owners.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dchat-config-engine-badges", "aria-label": t("sessionConfigs.mcpInstalledIn", { engines: owners.map((e) => engineShortLabel[e]).join(", ") }), children: owners.map((owner) => /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", className: "dchat-config-engine-tag", children: engineShortLabel[owner] }, owner)) })
+              /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-mcp-main", title: ownersTitle, children: [
+                /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
+                  import_dsh_client_ui_primitives12.Checkbox,
+                  {
+                    disabled: busy,
+                    checked,
+                    label: available.includes(name) ? name : t("sessionConfigs.unavailable", { name }),
+                    className: "dchat-archive-engine",
+                    onChange: (selected) => toggle(field, name, selected)
+                  }
+                ),
+                partial.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dchat-config-mcp-scope-pill", "aria-label": ownersTitle, children: t("sessionConfigs.mcpOnlyIn", { engines: partial.map((e) => engineShortLabel[e]).join("/") }) })
               ] }),
               (copyTargets.length > 0 || checked && showBindingSelect) && /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-mcp-actions", children: [
                 copyTargets.map(({ to, from }) => /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(
@@ -5631,12 +5707,23 @@ function SessionConfigSettings({ active = true, sessionConfig, onApplied, engine
                 ] })
               ] })
             ] }, name);
-          }) }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { children: t("sessionConfigs.none") })
+          }) }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-config-skill-box", children: visibleOptions.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-config-skill-grid", children: visibleOptions.map((name) => /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
+            import_dsh_client_ui_primitives12.Checkbox,
+            {
+              disabled: busy,
+              checked: draft[field].includes(name),
+              label: available.includes(name) ? name : t("sessionConfigs.unavailable", { name }),
+              className: "dchat-archive-engine dchat-config-skill-check",
+              onChange: (selected) => toggle(field, name, selected)
+            },
+            name
+          )) }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { className: "dchat-config-filter-empty", children: t("sessionConfigs.noMatchingSkills") }) }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { children: t("sessionConfigs.none") })
         ] }, field);
       }),
       /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-editor-actions", children: [
         /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Button, { type: "submit", variant: "primary", size: "sm", disabled: busy || !draft.name.trim(), children: t(busy ? "sharedAssets.saving" : "sharedAssets.saveBtn") }),
         /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Button, { variant: "outline", size: "sm", disabled: busy, onClick: () => {
+          setSkillQuery("");
           setDraft(null);
           setNotice(null);
         }, children: t("cancel") })
@@ -5646,6 +5733,7 @@ function SessionConfigSettings({ active = true, sessionConfig, onApplied, engine
         /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { className: "dchat-config-subtitle", children: t("sessionConfigs.intro") }),
         /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(import_dsh_client_ui_primitives12.Button, { variant: "primary", size: "sm", disabled: busy, onClick: () => {
           setNotice(null);
+          setSkillQuery("");
           setDraft(blankConfig);
         }, children: [
           /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.IconPlusOutlineRegular, { size: 14, "aria-hidden": "true" }),
@@ -5747,40 +5835,47 @@ function SessionConfigSettings({ active = true, sessionConfig, onApplied, engine
             ] }),
             nonEmptyFields.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-config-meta-list", children: nonEmptyFields.map((field) => {
               const entries2 = config[field];
-              return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-meta-row", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dchat-config-meta-label", children: t(`sessionConfigs.${field}`) }),
-                /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-config-tags", children: entries2.map((name) => {
-                  if (field !== "mcpServers") return /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", children: name }, name);
-                  const owners = mcpOwners(snapshot2, name);
-                  const copyTargets = mcpCopyTargets(snapshot2, name);
-                  const binding = mcpBinding(config, name);
-                  const showBinding = showMcpBindingControl(binding, owners);
-                  const summary = t("sessionConfigs.mcpBindingSummary", { name, binding: bindingLabel(binding) });
-                  const ownersText = owners.map((owner) => engineShortLabel[owner]).join(" \xB7 ");
-                  return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { className: "dchat-config-mcp-pill", children: [
-                    /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", children: /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { title: ownersText ? `${summary} \u2014 ${ownersText}` : summary, children: [
-                      showBinding ? summary : name,
-                      ownersText ? ` \xB7 ${ownersText}` : ""
-                    ] }) }),
-                    !config.readOnly && copyTargets.map(({ to, from }) => /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(
-                      import_dsh_client_ui_primitives12.Button,
-                      {
-                        type: "button",
-                        size: "sm",
-                        variant: "outline",
-                        className: "dchat-config-install-btn",
-                        disabled: busy,
-                        title: t("sessionConfigs.mcpInstallTitle", { name, from: engineShortLabel[from], to: engineShortLabel[to] }),
-                        onClick: () => void installMcp(name, from, to),
-                        children: [
-                          "+",
-                          engineShortLabel[to]
-                        ]
-                      },
-                      to
-                    ))
-                  ] }, name);
-                }) })
+              const expandKey = `${config.id}:${field}`;
+              const expanded = Boolean(expandedFields[expandKey]);
+              const { visible, hiddenCount } = sliceConfigPreview(entries2, expanded);
+              const fieldLabel = field === "mcpServers" ? t("sessionConfigs.mcpShort") : t("sessionConfigs.skills");
+              return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-meta-row", "data-config-field": field, children: [
+                /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dchat-config-meta-label", children: fieldLabel }),
+                /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-tags", children: [
+                  visible.map((name) => {
+                    if (field !== "mcpServers") {
+                      return /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", className: "dchat-config-item-tag", children: name }, name);
+                    }
+                    const owners = mcpOwners(snapshot2, name);
+                    const partial = mcpPartialOwners(snapshot2, name);
+                    const binding = mcpBinding(config, name);
+                    const showBinding = showMcpBindingControl(binding, owners);
+                    const primary = showBinding ? t("sessionConfigs.mcpBindingSummary", { name, binding: bindingLabel(binding) }) : name;
+                    const title = owners.length > 0 ? `${primary} \u2014 ${t("sessionConfigs.mcpInstalledIn", { engines: owners.map((e) => engineShortLabel[e]).join(" \xB7 ") })}` : primary;
+                    return /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", className: "dchat-config-item-tag", "data-config-mcp": name, children: /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { className: "dchat-config-mcp-tag-inner", title, children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { children: primary }),
+                      partial.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dchat-config-mcp-scope", children: t("sessionConfigs.mcpOnlyIn", { engines: partial.map((e) => engineShortLabel[e]).join("/") }) })
+                    ] }) }, name);
+                  }),
+                  hiddenCount > 0 ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dchat-config-more-btn",
+                      "aria-label": t("sessionConfigs.showMoreAria", { count: String(hiddenCount) }),
+                      onClick: () => setExpandedFields((prev) => ({ ...prev, [expandKey]: true })),
+                      children: t("sessionConfigs.showMore", { count: String(hiddenCount) })
+                    }
+                  ) : entries2.length > SESSION_CONFIG_PREVIEW_LIMIT && expanded ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
+                    "button",
+                    {
+                      type: "button",
+                      className: "dchat-config-more-btn",
+                      onClick: () => setExpandedFields((prev) => ({ ...prev, [expandKey]: false })),
+                      children: t("sessionConfigs.showLess")
+                    }
+                  ) : null
+                ] })
               ] }, field);
             }) }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { className: "dchat-config-empty-preset", children: t("sessionConfigs.emptyPreset") })
           ] }, config.id);
@@ -7352,6 +7447,15 @@ var directChatSettingsCopy = {
     "sessionConfigs.mcp_source_missing": "The source MCP server could not be found. Refresh and try again.",
     "sessionConfigs.mcp_copy_failed": "Could not safely read or update the target CLI MCP config.",
     "sessionConfigs.mcp_copy_invalid": "Invalid MCP install request.",
+    "sessionConfigs.mcpShort": "MCP",
+    "sessionConfigs.mcpOnlyIn": "{engines} only",
+    "sessionConfigs.showMore": "+{count}",
+    "sessionConfigs.showMoreAria": "Show {count} more",
+    "sessionConfigs.showLess": "Less",
+    "sessionConfigs.selectAll": "Select all",
+    "sessionConfigs.clearSelection": "Clear",
+    "sessionConfigs.filterSkills": "Filter skills\u2026",
+    "sessionConfigs.noMatchingSkills": "No matching skills.",
     "sessionConfigs.builtin": "Built-in",
     "sessionConfigs.current": "Active",
     "sessionConfigs.use": "Use",
@@ -7416,6 +7520,15 @@ var directChatSettingsCopy = {
     "sessionConfigs.mcp_source_missing": "\u6765\u6E90 CLI \u4E2D\u5DF2\u627E\u4E0D\u5230\u8BE5 MCP\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002",
     "sessionConfigs.mcp_copy_failed": "\u65E0\u6CD5\u5B89\u5168\u8BFB\u53D6\u6216\u5199\u5165\u76EE\u6807 CLI \u7684 MCP \u914D\u7F6E\u6587\u4EF6\u3002",
     "sessionConfigs.mcp_copy_invalid": "\u65E0\u6548\u7684 MCP \u5B89\u88C5\u8BF7\u6C42\u3002",
+    "sessionConfigs.mcpShort": "MCP",
+    "sessionConfigs.mcpOnlyIn": "\u4EC5 {engines}",
+    "sessionConfigs.showMore": "+{count}",
+    "sessionConfigs.showMoreAria": "\u5C55\u5F00\u5176\u4F59 {count} \u9879",
+    "sessionConfigs.showLess": "\u6536\u8D77",
+    "sessionConfigs.selectAll": "\u5168\u9009",
+    "sessionConfigs.clearSelection": "\u6E05\u7A7A",
+    "sessionConfigs.filterSkills": "\u641C\u7D22 Skill\u2026",
+    "sessionConfigs.noMatchingSkills": "\u6CA1\u6709\u5339\u914D\u7684 Skill\u3002",
     "sessionConfigs.builtin": "\u5185\u7F6E",
     "sessionConfigs.current": "\u5F53\u524D\u4F7F\u7528",
     "sessionConfigs.use": "\u4F7F\u7528",
@@ -48263,7 +48376,7 @@ summary.dchat-profile-group-label:hover {
 
 .dchat-config-meta-label {
   flex: none;
-  min-width: 56px;
+  min-width: 44px;
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
   font-size: 12px;
 }
@@ -48276,14 +48389,138 @@ summary.dchat-profile-group-label:hover {
 .dchat-config-tags {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
   min-width: 0;
+}
+
+.dchat-config-item-tag {
+  max-width: 100%;
+}
+
+.dchat-config-mcp-tag-inner {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dchat-config-mcp-scope {
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.dchat-config-mcp-scope-pill {
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  font-size: 11.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.dchat-config-more-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .dchat-config-more-btn:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
 }
 
 .dchat-config-field-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.dchat-config-field-title {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.dchat-config-field-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+}
+
+.dchat-config-text-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .dchat-config-text-btn:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.dchat-config-text-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.dchat-config-search {
+  width: 100%;
+}
+
+.dchat-config-skill-box {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md, 8px);
+  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base));
+}
+
+.dchat-config-skill-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px 12px;
+  align-items: center;
+  min-width: 0;
+}
+
+.dchat-config-skill-check {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dchat-config-filter-empty {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  font-size: 12px;
 }
 
 .dchat-config-count {
@@ -48302,6 +48539,8 @@ summary.dchat-profile-group-label:hover {
   gap: 6px;
   width: 100%;
   min-width: 0;
+  max-height: 240px;
+  overflow-y: auto;
 }
 
 .dchat-config-mcp-row {
