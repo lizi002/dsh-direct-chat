@@ -68,9 +68,11 @@ function createSessionWorkspaceHttp(services) {
     const range = req.headers.range;
     if (action === "download") return sendDownload(res, record.cwd, path, { privateRoot: mediaRoot, range, headersOnly });
     if (action === "download-dir") {
+      const skipPreflight = headersOnly && query.get("probe") === "exists";
       return withSignal(res, (signal) => sendDirectoryDownload(res, record.cwd, path ?? "", {
         privateRoot: mediaRoot,
         headersOnly,
+        skipPreflight,
         signal
       }));
     }

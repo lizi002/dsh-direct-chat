@@ -102,6 +102,7 @@ async function sendDirectoryDownload(response, cwd, requestedPath = "", {
   privateRoot,
   allowAbsolute = false,
   headersOnly = false,
+  skipPreflight = false,
   signal,
   maxFiles = DEFAULT_MAX_FILES,
   maxTotalBytes = DEFAULT_MAX_TOTAL_BYTES,
@@ -130,6 +131,11 @@ async function sendDirectoryDownload(response, cwd, requestedPath = "", {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff"
   };
+  if (headersOnly && skipPreflight) {
+    response.writeHead(200, headers);
+    response.end();
+    return;
+  }
   let preflightFiles = 0;
   let preflightBytes = 0;
   async function preflight(dirAbs, depth) {

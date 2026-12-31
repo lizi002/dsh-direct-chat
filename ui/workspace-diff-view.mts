@@ -52,6 +52,7 @@ export function createWorkspaceDiffController(storage?:StorageSource) {
       return () => listeners.delete(listener)
     },
     toggle() { toggle('changes') },
+    openChanges() { setVisibility({ ...snapshot, view: 'changes', open: true, file: null }) },
     openGuide() { setVisibility({ ...snapshot, view: 'guide', open: true, file: null }) },
     toggleFiles() {
       directoryRequest = null

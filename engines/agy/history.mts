@@ -9,7 +9,7 @@ import { messageClock, nativeUuid, openNativeDatabase } from '../../server/nativ
 import { unwrapAgyUserText } from './user-text.mjs'
 import { jsonLines } from '../../server/json-lines.mjs'
 import { metricCount, recentTranscript, recentTranscriptLines, summedUsage, totalInput, turnMetrics } from '../../server/persisted-metrics.mjs'
-import { agyCommandExecution, agySearchPreview, agyToolActivity, agyToolTitle, agyTranscriptCommandResult, extractAgyPlanEntries, extractAgyPlanMarkdown, type AgyPlanEntry } from '../../server/agy-tool-activity.mjs'
+import { agyBackgroundTaskCompletion, agyBackgroundTaskId, agyBackgroundTasksStoppedAll, agyCommandExecution, agySearchPreview, agyToolActivity, agyToolTitle, agyTranscriptCommandResult, extractAgyPlanEntries, extractAgyPlanMarkdown, type AgyPlanEntry } from '../../server/agy-tool-activity.mjs'
 import { completeExecution } from '../../server/command-execution.mjs'
 import { agyAnnotations } from './archive.mjs'
 import { combinedTurnUsage, turnUsage } from '../common/turn-usage.mjs'
@@ -38,7 +38,7 @@ type FtsChunk = Partial<Record<`${'user' | 'agent'}_${'body' | 'step_byte_offset
 type TranscriptTool = ReturnType<typeof agyToolActivity> & {
   toolCallId: unknown
   title: unknown
-  status: 'completed' | 'failed' | 'in_progress'
+  status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'in_progress'
   execution?: ReturnType<typeof completeExecution>
   read?: NonNullable<ReturnType<typeof agySearchPreview>>['read']
   search?: NonNullable<ReturnType<typeof agySearchPreview>>['search']
@@ -227,6 +227,7 @@ async function transcriptFileMessages(logFile: string) {
     let pendingSteps: TranscriptStep[] = []
     let nextToolId = 0
     let toolBatch: { stepIndex: unknown; tools: TranscriptTool[]; meta: { name: string; args: Row }[]; results: Row[] } | undefined
+    const backgroundTools = new Map<string, TranscriptTool>()
     const usageTracker = agyUsageTracker()
     const flushToolResults = () => {
       const batch = toolBatch
@@ -239,7 +240,11 @@ async function transcriptFileMessages(logFile: string) {
           const execution = agyTranscriptCommandResult(result.content)
           if (execution) tool.execution = completeExecution(tool.execution, execution)
           if (result.status === 'ERROR' || execution?.exitCode) tool.status = 'failed'
-          else if (result.status === 'RUNNING') tool.status = 'in_progress'
+          else if (result.status === 'RUNNING') {
+            tool.status = 'in_progress'
+            const taskId = agyBackgroundTaskId(result.content)
+            if (taskId) backgroundTools.set(taskId, tool)
+          }
         } else if (tool.kind === 'search') {
           const info = batch.meta[index]
           const preview = info && agySearchPreview(info.name, info.args, result.content)
@@ -283,7 +288,23 @@ async function transcriptFileMessages(logFile: string) {
         continue
       }
       flushToolResults()
-      if (step?.type === 'USER_INPUT') {
+      if (step?.type === 'SYSTEM_MESSAGE') {
+        const completed = agyBackgroundTaskCompletion(step.content)
+        if (completed) {
+          const tool = backgroundTools.get(completed.taskId)
+          if (tool) {
+            if (completed.execution) tool.execution = completeExecution(tool.execution, completed.execution)
+            tool.status = completed.status
+            backgroundTools.delete(completed.taskId)
+          }
+        } else {
+          const stoppedAll = agyBackgroundTasksStoppedAll(step.content)
+          if (stoppedAll && backgroundTools.size) {
+            for (const tool of backgroundTools.values()) tool.status = stoppedAll
+            backgroundTools.clear()
+          }
+        }
+      } else if (step?.type === 'USER_INPUT') {
         flushTo()
         const text = unwrapAgyUserText(step.content)
         if (text) {

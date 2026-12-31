@@ -32,7 +32,7 @@ test('fork tail skips settled display-only rows but never crosses an unsettled o
 })
 
 test('preserves transcript versions, active statuses, capability order and display rules', () => {
-  assert.deepEqual(['agy', 'codex', 'claude', 'other'].map(transcriptVersion), [12, 12, 10, 10])
+  assert.deepEqual(['agy', 'codex', 'claude', 'other'].map(transcriptVersion), [13, 12, 10, 10])
   assert.deepEqual(['queued', 'running', 'waiting', 'completed', undefined].map(activeTask), [true, true, true, false, false])
   assert.deepEqual(['pending', 'in_progress', 'interrupted'].map(isPendingToolStatus), [true, true, false])
   const usage = { update: { sessionUpdate: 'usage_update', used: 5 }, fixture: 'usage' }
@@ -254,4 +254,40 @@ test('Agy command fallback cannot borrow terminal evidence already claimed by a 
   const native = { ...assistant('reply'), tools: [source] }
   restoreCommandExecutions([user('input'), saved], [user('input'), native], 'agy')
   assert.deepEqual(saved.tools, [live, source])
+})
+
+test('restoreCommandExecutions settles pending AGY tool-N rows with final output or terminal stop status', () => {
+  const saved: TranscriptMessage[] = [
+    user('Run tasks'),
+    {
+      ...assistant('done'),
+      tools: [
+        { toolCallId: 'tool-0', title: 'ok cmd', kind: 'execute', status: 'in_progress', execution: { command: 'ok', output: 'partial log' } },
+        { toolCallId: 'tool-1', title: 'fail cmd', kind: 'execute', status: 'in_progress', execution: { command: 'fail', output: 'partial fail' } },
+        { toolCallId: 'tool-2', title: 'cancel cmd', kind: 'execute', status: 'in_progress', execution: { command: 'cancel', output: 'partial cancel' } },
+        { toolCallId: 'tool-3', title: 'restart cmd', kind: 'execute', status: 'in_progress', execution: { command: 'restart', output: 'partial restart' } },
+      ],
+    },
+  ]
+  const native: TranscriptMessage[] = [
+    user('Run tasks'),
+    {
+      ...assistant('done'),
+      tools: [
+        { toolCallId: 'tool-0', title: 'ok cmd', kind: 'execute', status: 'completed', execution: { command: 'ok', output: 'final ok output', exitCode: 0 } },
+        { toolCallId: 'tool-1', title: 'fail cmd', kind: 'execute', status: 'failed', execution: { command: 'fail', output: 'final fail output', exitCode: 2 } },
+        { toolCallId: 'tool-2', title: 'cancel cmd', kind: 'execute', status: 'cancelled' },
+        { toolCallId: 'tool-3', title: 'restart cmd', kind: 'execute', status: 'interrupted' },
+      ],
+    },
+  ]
+  restoreCommandExecutions(saved, native, 'agy')
+  const tools = saved[1].tools ?? []
+  assert.deepEqual(tools.map(t => t.status), ['completed', 'failed', 'cancelled', 'interrupted'])
+  assert.equal(tools[0].execution?.output, 'final ok output')
+  assert.equal(tools[0].execution?.exitCode, 0)
+  assert.equal(tools[1].execution?.output, 'final fail output')
+  assert.equal(tools[1].execution?.exitCode, 2)
+  assert.equal(tools[2].execution?.output, 'partial cancel')
+  assert.equal(tools[3].execution?.output, 'partial restart')
 })

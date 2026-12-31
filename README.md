@@ -12,8 +12,8 @@ Turn [DeepSeek Harness (`dsh`)](https://github.com/deepseek-ai/deepseek-harness)
    - Automatic recovery for crash-truncated tails, explicit **Adopt CLI history** conflict resolution, native archive sync for Codex/AGY, and DSH-local hiding for Claude Code.
 2. **Shared DSH Models & Cross-Agent Collaboration**
    - Route built-in CLIs or authorized ACP plugins through DSH model providers (**Auto / Direct / Compatibility**), and switch models, accounts, or effort/speed tiers without duplicating workspaces.
-   - Hand off full conversations (with optional source-model summary), send specific replies across sessions (busy targets refuse cleanly instead of interrupting), `@` mention up to 3 sessions for read-only context, and run `/btw` side questions.
-   - Full workspace rightbar (file tree, code/Markdown/PDF/spreadsheet/media previews, Git diff review, embedded PTY terminal), Git worktree isolation, unified quota monitoring, and cross-session approval companion (`SessionPet`).
+   - Hand off full conversations (with optional source-model summary), send specific replies across sessions (busy targets refuse cleanly instead of interrupting), maintain persisted cross-session collaboration bars with opt-in single-shot auto-return for CLI targets, `@` mention up to 3 sessions for read-only context, and run streaming `/btw` Quick Ask drawers.
+   - Native-aligned Session Panel (workspace environment & edit shortcut, multi-folder & unavailability detection, Git branch/worktree & local diff summary, inline session config menu with built-in Native default and direct-apply management modal, MCP shortcut, inline collaboration actions, and expandable background jobs), full workspace rightbar (file tree, code/Markdown/PDF/spreadsheet/media previews, Git diff review, embedded PTY terminal), Git worktree isolation, unified quota monitoring, and cross-session approval companion (`SessionPet`).
 3. **Open Agent Platform (`dsh-direct-chat/acp` + UI Slots)**
    - Built-in `claude`, `codex`, and `agy` engines register as independently toggleable sub-plugins through the Cordis `directChat` service.
    - Add any **Agent Client Protocol (ACP)** CLI as a minimal external DSH plugin via `dsh-direct-chat/acp` (with optional `skillsDir` for named Session Configs) — no edits to Direct Chat required.
@@ -47,14 +47,14 @@ Register or link `direct-chat` (or install a local `.tgz` package via `dsh plugi
 
 | Platform | Verification Status |
 | --- | --- |
-| Linux (`dsh 0.3.0-rc.5`) | Server/UI build, strict TS checks, targeted tests, and isolated browser smokes verified |
+| Linux (`dsh 0.4.0-rc.1` – `0.4.0-rc.2`) | Server/UI build, strict TS checks, full automated test suite (1,834 tests: 1,821 pass / 13 skipped / 0 fail), and Playwright browser specs (36/36 pass) verified |
 | Windows | Isolated preview verified with mock/local providers ([Windows preview](docs/windows-preview.zh-CN.md)); desktop window pending |
 | macOS | Pending hardware verification |
 
 ## Engineering & Security Highlights
 
 - **Strict TypeScript**: zero handwritten JavaScript runtime files across server, engines, UI, tests, and build scripts (`npm run check`).
-- **Automated Verification**: 1,690+ unit and contract tests running in ~30 seconds, plus reproducible server and UI builds (`ui/client.js`).
+- **Automated Verification**: 1,830+ unit and contract tests plus Playwright browser specs, alongside reproducible server and UI builds (`ui/client.js`).
 - **Transactional SQLite Storage**: automatic verified migration from legacy JSON with conflict preservation (see [upgrading](docs/upgrading.md) and [session data ownership](docs/session-data-ownership.zh-CN.md)).
 - **Explicit Boundaries**: owner-only `connection.admit` enforcement, workspace path checks, no secret answers persisted to history, private one-shot login terminals, and explicit opt-in before external plugins can access DSH providers.
 

@@ -194,6 +194,16 @@ test('native /api/direct-chat/native/download-dir serves directories confined to
   assert.equal(byWorkspace.status, 200)
   assert.ok('docs/guide.md' in unzipSync(new Uint8Array(byWorkspace.data)))
 
+  // Existence probe on HEAD returns 200 for valid workspace and 403 outside workspace; GET ignores probe=exists.
+  const probeOk = await call('HEAD', '/api/direct-chat/native/download-dir?workspaceId=ws-native-1&probe=exists')
+  assert.equal(probeOk.status, 200)
+  assert.equal(probeOk.data.length, 0)
+  const probeEscaped = await call('HEAD', `/api/direct-chat/native/download-dir?sessionId=sess-native-1&path=${encodeURIComponent('/tmp')}&probe=exists`)
+  assert.equal(probeEscaped.status, 403)
+  const getWithProbe = await call('GET', '/api/direct-chat/native/download-dir?workspaceId=ws-native-1&probe=exists')
+  assert.equal(getWithProbe.status, 200)
+  assert.ok('docs/guide.md' in unzipSync(new Uint8Array(getWithProbe.data)))
+
   const byLive = await call('GET', '/api/direct-chat/native/download-dir?sessionId=live')
   assert.equal(byLive.status, 200)
   assert.ok('docs/guide.md' in unzipSync(new Uint8Array(byLive.data)))
@@ -241,4 +251,42 @@ test('sendDirectoryDownload rejects archive limit violations with 413 before sen
     assert.equal(response.status, 200)
     if (!headersOnly) assert.equal(Buffer.from(unzipSync(new Uint8Array(response.data))['three.txt']).toString(), '123')
   }
+})
+
+test('sendDirectoryDownload skipPreflight checks directory validity without scanning children', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dchat-zip-probe-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const workspace = join(root, 'workspace')
+  const privateDir = join(workspace, 'private')
+  const outside = join(root, 'outside')
+  await mkdir(join(workspace, 'a', 'b'), { recursive: true })
+  await mkdir(privateDir, { recursive: true })
+  await mkdir(outside, { recursive: true })
+  await writeFile(join(workspace, 'a', 'b', 'one.txt'), '12345')
+  await writeFile(join(workspace, 'a', 'two.txt'), '12')
+  await writeFile(join(workspace, 'three.txt'), '123')
+
+  const ok = makeResponse()
+  await sendDirectoryDownload(ok, workspace, '', {
+    privateRoot: privateDir, headersOnly: true, skipPreflight: true, maxFiles: 1, maxTotalBytes: 1, maxDepth: 0,
+  })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.data.length, 0)
+
+  await assert.rejects(
+    sendDirectoryDownload(makeResponse(), workspace, 'missing', { privateRoot: privateDir, headersOnly: true, skipPreflight: true }),
+    { status: 404 },
+  )
+  await assert.rejects(
+    sendDirectoryDownload(makeResponse(), workspace, 'three.txt', { privateRoot: privateDir, headersOnly: true, skipPreflight: true }),
+    { status: 404 },
+  )
+  await assert.rejects(
+    sendDirectoryDownload(makeResponse(), workspace, '../outside', { privateRoot: privateDir, headersOnly: true, skipPreflight: true }),
+    { status: 403 },
+  )
+  await assert.rejects(
+    sendDirectoryDownload(makeResponse(), workspace, 'private', { privateRoot: privateDir, headersOnly: true, skipPreflight: true }),
+    { status: 403 },
+  )
 })

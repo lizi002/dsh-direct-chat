@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { compileFunction } from 'node:vm'
@@ -110,17 +111,22 @@ test('agentActivityItems maps statuses, timed running agents, and goto actions',
 
   assert.equal(items[0].status, 'running')
   assert.equal(items[0].time, 12345)
+  assert.equal(items[0].weight, undefined)
   assert.equal(items[0].action?.kind, 'goto')
   if (items[0].action?.kind === 'goto') items[0].action.onClick()
   assert.deepEqual(opened, ['child-1'])
   assert.equal(items[1].status, 'done')
+  assert.equal(items[1].weight, 0)
   assert.equal(items[1].time, null)
   assert.equal(items[2].status, 'waiting')
+  assert.equal(items[2].weight, undefined)
   assert.equal(items[3].status, 'canceled')
+  assert.equal(items[3].weight, 0)
   assert.equal(items[4].status, 'failed')
+  assert.equal(items[4].weight, 0)
 })
 
-test('jobActivityItems maps background jobs with expand action and exit code', () => {
+test('jobActivityItems maps background jobs with expand action, weights, and exit code', () => {
   const items = jobActivityItems({
     id: 's1',
     ready: true,
@@ -131,16 +137,24 @@ test('jobActivityItems maps background jobs with expand action and exit code', (
     tools: [
       { toolCallId: 'j1', status: 'in_progress', execution: { command: 'npm test', background: true, stdout: 'ok' } },
       { toolCallId: 'j2', status: 'completed', execution: { command: 'ls', exitCode: 0 } },
+      { toolCallId: 'j3', status: 'failed', execution: { command: 'exit 2', exitCode: 2 } },
     ],
   }, fakeDescribe, zhT)
 
-  assert.equal(items.length, 2)
+  assert.equal(items.length, 3)
   assert.equal(items[0].id, 'job:j1')
   assert.equal(items[0].status, 'running')
+  assert.equal(items[0].weight, undefined)
   assert.equal(items[0].text, 'npm test')
   assert.equal(items[0].action?.kind, 'expand')
+  assert.equal(items[0].details?.statusText, undefined)
   assert.equal(items[1].status, 'done')
+  assert.equal(items[1].weight, 0)
   assert.equal(items[1].time, '退出码 0')
+  assert.equal(items[1].details?.statusText, undefined)
+  assert.equal(items[2].status, 'failed')
+  assert.equal(items[2].weight, 0)
+  assert.equal(items[2].details?.statusText, '退出码 2')
 })
 
 test('createDirectSessionPanelController updates island counts and keeps environment first when reordering', () => {
@@ -186,4 +200,20 @@ test('createSessionPanelTranslator resolves zh and en native sessionPanel string
   assert.equal(createSessionPanelTranslator(zhT)('activity.badge.total', { count: 3 }), '共 3 项')
   assert.equal(createSessionPanelTranslator(enT)('panel.name'), 'Session panel')
   assert.equal(createSessionPanelTranslator(enT)('activity.badge.total', { count: 3 }), '3 total')
+})
+
+test('session-panel.css pins transcript scrollbar and aligns composer/chrome/aside with end inset', () => {
+  const css = readFileSync(fileURLToPath(new URL('./session-panel.css', import.meta.url)), 'utf8')
+  assert.match(css, /\.dchat:not\(\[data-blank\]\)\s+\.dchat-scroll-body\s*\{[^}]*padding-inline-end:\s*0\s*;/s)
+  assert.match(css, /\.dchat:not\(\[data-blank\]\)\s+\.dchat-transcript\s*\{[^}]*padding-inline-end:\s*var\(--dsh-chat-end-inset,\s*0px\)/s)
+  assert.match(css, /\.dchat:not\(\[data-blank\]\)\s+\.dchat-input-region\[data-composer-seat\]\s*\{[^}]*--dsh-chat-end-inset:\s*inherit;[^}]*padding-inline-end:\s*calc\(var\(--dsh-chat-end-inset,\s*0px\)\s*\+\s*var\(--dchat-scrollbar-gutter,\s*0px\)\)/s)
+  assert.match(css, /\.dchat-panel-frame\s*>\s*\[data-chat-aside\]\s*\{[^}]*right:\s*var\(--dchat-scrollbar-gutter,\s*0px\);[^}]*inset-inline-end:\s*var\(--dchat-scrollbar-gutter,\s*0px\);[^}]*margin-inline-end:\s*0;/s)
+  assert.match(css, /\.dchat-transcript-chrome\s*\{[^}]*inset-inline-end:\s*calc\(var\(--dsh-chat-end-inset,\s*0px\)\s*\+\s*var\(--dchat-scrollbar-gutter,\s*0px\)\)/s)
+})
+
+test('DirectSessionPanel and PanelView are keyed by sessionId so dock probes rebind on session switch', () => {
+  const directChat = readFileSync(fileURLToPath(new URL('./DirectChat.tsx', import.meta.url)), 'utf8')
+  const sessionPanel = readFileSync(fileURLToPath(new URL('./SessionPanel.tsx', import.meta.url)), 'utf8')
+  assert.match(directChat, /<DirectSessionPanel\s+key=\{target\.id\}\s+sessionId=\{target\.id\}/)
+  assert.match(sessionPanel, /<PanelView\s+key=\{sessionId\}\s+sessionId=\{brandedId\}/)
 })

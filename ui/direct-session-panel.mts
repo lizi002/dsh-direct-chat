@@ -89,6 +89,7 @@ export function agentActivityItems(
       status,
       text: agent.name || agent.id,
       time: startedAt,
+      weight: status === 'running' || status === 'waiting' ? undefined : 0,
       action: targetId ? { kind: 'goto', onClick: () => openChild(targetId) } : undefined,
       details: {
         title: agent.name || agent.id,
@@ -122,15 +123,20 @@ export function jobActivityItems(
       location,
     ].filter((line): line is string => Boolean(line))
     const stop = runtimeSummary ? stopForRunningJob(runtimeSummary, tool) : undefined
+    const statusText = typeof exitCode === 'number' && Number.isSafeInteger(exitCode) && exitCode !== 0
+      ? t('activity.exitCode', { code: exitCode })
+      : undefined
     return {
       id: jobItemId(tool, index),
       status,
       text: label,
       time,
+      weight: status === 'running' ? undefined : 0,
       action: { kind: 'expand' },
       onStop: stop,
       details: {
         title: null,
+        statusText,
         description: description.length ? description : undefined,
       },
     }

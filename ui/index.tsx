@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/dsh-api-workspace-files/client'
 import type {} from '@deepseek-ai/dsh-client-input-trigger/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-modules/client'
+import type { EnvironmentResource, WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { ChatViewSlotProps, ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ChatSettings } from '@deepseek-ai/dsh-client-ui-chat'
 import type { ConversationSettings } from '@deepseek-ai/dsh-client-ui-conversation'
@@ -409,7 +410,12 @@ export function apply(ctx: Context) {
       [directChatToolCardSlot]: { kind: 'list', scope: 'root' },
       [directChatComposerActionsSlot]: { kind: 'list', scope: 'root', inline: true },
     },
-    inject: () => ({ ...sessionPetProps(), navigation, startNative, instantHandoff, workspaceSource, diffController, renderRightbar, queueDock, questionComposer, composerControls, bloomSwitcher,
+    inject: () => ({ ...sessionPetProps(), navigation, startNative, instantHandoff, workspaceSource,
+      hostHome: ctx.get('remote')?.$host.home, environmentsSource: ctx.workspaces.environments,
+      unavailableDirectoriesSource: ctx.workspaces.unavailableDirectories,
+      checkFolders: (resources: readonly EnvironmentResource[]) => { void ctx.workspaces.checkResources(resources) },
+      editWorkspace: (workspaceId: WorkspaceId) => { ctx.uiWorkspace.editProject(workspaceId) },
+      diffController, renderRightbar, queueDock, questionComposer, composerControls, bloomSwitcher,
       performanceSettings: ctx.get('configForms')?.get<ChatSettings>('ui-chat'),
       submissionSettings: ctx.get('configForms')?.get<ConversationSettings>('ui-conversation') }),
   }, props => <EngineSettingsHost><DirectChat {...props} t={t} /></EngineSettingsHost>))

@@ -1,8 +1,12 @@
 import { useEffect, useId, useState } from 'react'
-import { Button, Checkbox, IconChevronDownOutlineRegular, Input, Modal, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  Button, Checkbox, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconEditOutlineRegular,
+  IconPlusOutlineRegular, IconTrashOutlineRegular, Input, Modal, Tag,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import { mcpEngines, type McpEngine } from '../shared/session-config-mcp.mjs'
 import { configError, defaultMcpBinding, isBinding, mcpBinding, mcpCopyTargets, mcpOwners, requestConfigs, showMcpBindingControl,
   type Binding, type Config, type ConfigChange, type ConfigSnapshot, type Draft } from './session-config-settings.mts'
+import type { SessionConfigMenuControl } from './session-config-menus.tsx'
 import type { createEngineCatalog } from './engine-catalog.mts'
 
 const fields = ['skills', 'mcpServers'] as const
@@ -10,12 +14,14 @@ const engineShortLabel: Record<McpEngine, string> = { claude: 'Claude', codex: '
 const blankConfig: Draft = { name: '', skills: [], mcpServers: [], mcpBindings: {} }
 type Props = {
   active?: boolean
+  sessionConfig?: SessionConfigMenuControl
+  onApplied?(): void
   engineSource: Pick<ReturnType<typeof createEngineCatalog>, 'getSnapshot' | 'refreshAfterChange'>
   t(key: string, params?: Record<string, string>): string
 }
 type Notice = { key: string; params?: Record<string, string>; error?: boolean; status?: number }
 
-export function SessionConfigSettings({ active = true, engineSource, t }: Props) {
+export function SessionConfigSettings({ active = true, sessionConfig, onApplied, engineSource, t }: Props) {
   const nameId = useId()
   const [snapshot, setSnapshot] = useState<ConfigSnapshot | null>(null)
   const [loadAttempt, setLoadAttempt] = useState(0)
@@ -124,7 +130,7 @@ export function SessionConfigSettings({ active = true, engineSource, t }: Props)
         {t('archiveSettings.retry')}
       </Button>
     </div> : <p role="status">{t('sessionConfigs.loading')}</p>) : draft ? (
-      <form className="dchat-archive-row dchat-engine-row" onSubmit={save} aria-busy={busy}>
+      <form className={sessionConfig ? 'dchat-config-editor dchat-config-editor--modal' : 'dchat-config-editor'} onSubmit={save} aria-busy={busy}>
         <div className="dchat-detail-topbar">
           <strong className="dchat-detail-title">{t(draft.id === undefined ? 'sessionConfigs.add' : 'sessionConfigs.editTitle')}</strong>
         </div>
@@ -196,62 +202,175 @@ export function SessionConfigSettings({ active = true, engineSource, t }: Props)
         </div>
       </form>
     ) : <>
-      <p className="dchat-archive-meta dchat-config-intro">{t('sessionConfigs.intro')}</p>
-      <div className="dchat-settings-subbar">
-        <Button variant="primary" size="sm" disabled={busy} onClick={() => { setNotice(null); setDraft(blankConfig) }}>{t('sessionConfigs.add')}</Button>
+      <div className="dchat-config-topbar">
+        <p className="dchat-config-subtitle">{t('sessionConfigs.intro')}</p>
+        <Button variant="primary" size="sm" disabled={busy} onClick={() => { setNotice(null); setDraft(blankConfig) }}>
+          <IconPlusOutlineRegular size={14} aria-hidden="true" />
+          <span>{t('sessionConfigs.add')}</span>
+        </Button>
       </div>
-      {snapshot.configs.length ? <ul className="dchat-archive-rows">
-        {snapshot.configs.map(config => <li className="dchat-archive-row dchat-config-card" key={config.id}>
-          <div className="dchat-archive-detail">
-            <div className="dchat-profile-title-row">
-              <strong className="dchat-archive-title" title={config.name}>{config.name}</strong>
-              {config.readOnly && <Tag tone="neutral">{t('sessionConfigs.readOnly')}</Tag>}
-            </div>
-            <div className="dchat-config-meta-list">
-              {fields.map(field => {
-                const entries = config[field]
-                return <div key={field} className="dchat-config-meta-row">
-                  <span className="dchat-config-meta-label">{t(`sessionConfigs.${field}`)}</span>
-                  {entries.length > 0 ? <div className="dchat-config-tags">
-                    {entries.map(name => {
-                      if (field !== 'mcpServers') return <Tag key={name} tone="neutral">{name}</Tag>
-                      const owners = mcpOwners(snapshot, name)
-                      const copyTargets = mcpCopyTargets(snapshot, name)
-                      const binding = mcpBinding(config, name)
-                      const showBinding = showMcpBindingControl(binding, owners)
-                      const summary = t('sessionConfigs.mcpBindingSummary', { name, binding: bindingLabel(binding) })
-                      const ownersText = owners.map(owner => engineShortLabel[owner]).join(' · ')
-                      return <span key={name} className="dchat-config-mcp-pill">
-                        <Tag tone="neutral">
-                          <span title={ownersText ? `${summary} — ${ownersText}` : summary}>
-                            {showBinding ? summary : name}{ownersText ? ` · ${ownersText}` : ''}
-                          </span>
-                        </Tag>
-                        {!config.readOnly && copyTargets.map(({ to, from }) => <Button key={to} type="button" size="sm" variant="outline"
-                          className="dchat-config-install-btn" disabled={busy}
-                          title={t('sessionConfigs.mcpInstallTitle', { name, from: engineShortLabel[from], to: engineShortLabel[to] })}
-                          onClick={() => void installMcp(name, from, to)}>
-                          +{engineShortLabel[to]}
-                        </Button>)}
-                      </span>
-                    })}
-                  </div> : <span className="dchat-config-meta-empty">{t('sessionConfigs.none')}</span>}
+      {sessionConfig?.blockedReason && sessionConfig.blockedReason !== 'empty' && (
+        <p role="status" className="dchat-config-session-hint">
+          {t(`sessionConfigs.sessionBlocked.${sessionConfig.blockedReason}`)}
+        </p>
+      )}
+      <ul className="dchat-config-list">
+        {(() => {
+          const isDefaultActive = sessionConfig?.selectedId === 'default'
+          return (
+            <li className="dchat-config-card dchat-config-card--default" data-config-card="default" data-selected={isDefaultActive ? '' : undefined}>
+              <div className="dchat-config-card-head">
+                <div className="dchat-config-card-title-group">
+                  <strong className="dchat-config-card-title">{t('composer.sessionConfigDefault')}</strong>
+                  <Tag tone="neutral">{t('sessionConfigs.builtin')}</Tag>
+                  {isDefaultActive && (
+                    <span className="dchat-config-active-pill">
+                      <IconCheckOutlineRegular size={12} aria-hidden="true" />
+                      {t('sessionConfigs.current')}
+                    </span>
+                  )}
                 </div>
-              })}
-            </div>
-          </div>
-          <div className="dchat-archive-actions">
-            <Button variant="outline" size="sm" disabled={busy || config.readOnly} onClick={() => openDraft(config)}>
-              {t('sessionConfigs.edit')}
-            </Button>
-            <Button variant="outline" size="sm" className={config.readOnly ? undefined : 'dchat-profile-danger'}
-              disabled={busy || config.readOnly}
-              onClick={() => { setNotice(null); setPendingDelete(config) }}>
-              {t('archiveSettings.delete')}
-            </Button>
-          </div>
-        </li>)}
-      </ul> : <p>{t('sessionConfigs.empty')}</p>}
+                {sessionConfig && !isDefaultActive && (
+                  <div className="dchat-config-card-actions">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={busy || sessionConfig.disabled}
+                      onClick={() => {
+                        sessionConfig.change('default')
+                        onApplied?.()
+                      }}
+                    >
+                      {t('sessionConfigs.use')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+              <p className="dchat-config-default-desc">{t('sessionConfigs.defaultDesc')}</p>
+            </li>
+          )
+        })()}
+        {snapshot.configs.map(config => {
+          const sessionChoice = sessionConfig?.choices.find(choice => choice.id === config.id)
+          const isCurrent = sessionConfig?.selectedId === config.id
+          const missingList = sessionChoice?.missingMcpServers?.length ? sessionChoice.missingMcpServers.join(', ') : ''
+          const nonEmptyFields = fields.filter(field => config[field].length > 0)
+          return (
+            <li className="dchat-config-card" key={config.id} data-config-card={config.id} data-selected={isCurrent ? '' : undefined}>
+              <div className="dchat-config-card-head">
+                <div className="dchat-config-card-title-group">
+                  <strong className="dchat-config-card-title" title={config.name}>{config.name}</strong>
+                  {isCurrent && (
+                    <span className="dchat-config-active-pill">
+                      <IconCheckOutlineRegular size={12} aria-hidden="true" />
+                      {t('sessionConfigs.current')}
+                    </span>
+                  )}
+                  {config.readOnly && <Tag tone="neutral">{t('sessionConfigs.readOnly')}</Tag>}
+                  {sessionChoice?.unavailable && (
+                    <Tag tone="neutral">
+                      {missingList
+                        ? t('composer.sessionConfigMissingTag', { missing: missingList })
+                        : t('sessionConfigs.unavailable', { name: config.name })}
+                    </Tag>
+                  )}
+                  {!sessionChoice?.unavailable && missingList && (
+                    <Tag tone="neutral">{t('composer.sessionConfigMissingTag', { missing: missingList })}</Tag>
+                  )}
+                </div>
+                <div className="dchat-config-card-actions">
+                  {sessionConfig && !isCurrent && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="dchat-config-use-btn"
+                      disabled={busy || sessionConfig.disabled || !sessionChoice?.selectable}
+                      title={!sessionChoice ? t('composer.sessionConfigUnsupportedSource') : undefined}
+                      onClick={() => {
+                        sessionConfig.change(config.id)
+                        onApplied?.()
+                      }}
+                    >
+                      {t('sessionConfigs.use')}
+                    </Button>
+                  )}
+                  <button
+                    type="button"
+                    className="dchat-config-icon-btn"
+                    aria-label={t('sessionConfigs.edit')}
+                    title={t('sessionConfigs.edit')}
+                    disabled={busy || config.readOnly}
+                    onClick={() => openDraft(config)}
+                  >
+                    <IconEditOutlineRegular size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="dchat-config-icon-btn dchat-config-icon-btn--danger"
+                    aria-label={t('archiveSettings.delete')}
+                    title={t('archiveSettings.delete')}
+                    disabled={busy || config.readOnly}
+                    onClick={() => { setNotice(null); setPendingDelete(config) }}
+                  >
+                    <IconTrashOutlineRegular size={14} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+              {nonEmptyFields.length > 0 ? (
+                <div className="dchat-config-meta-list">
+                  {nonEmptyFields.map(field => {
+                    const entries = config[field]
+                    return (
+                      <div key={field} className="dchat-config-meta-row">
+                        <span className="dchat-config-meta-label">{t(`sessionConfigs.${field}`)}</span>
+                        <div className="dchat-config-tags">
+                          {entries.map(name => {
+                            if (field !== 'mcpServers') return <Tag key={name} tone="neutral">{name}</Tag>
+                            const owners = mcpOwners(snapshot, name)
+                            const copyTargets = mcpCopyTargets(snapshot, name)
+                            const binding = mcpBinding(config, name)
+                            const showBinding = showMcpBindingControl(binding, owners)
+                            const summary = t('sessionConfigs.mcpBindingSummary', { name, binding: bindingLabel(binding) })
+                            const ownersText = owners.map(owner => engineShortLabel[owner]).join(' · ')
+                            return (
+                              <span key={name} className="dchat-config-mcp-pill">
+                                <Tag tone="neutral">
+                                  <span title={ownersText ? `${summary} — ${ownersText}` : summary}>
+                                    {showBinding ? summary : name}{ownersText ? ` · ${ownersText}` : ''}
+                                  </span>
+                                </Tag>
+                                {!config.readOnly && copyTargets.map(({ to, from }) => (
+                                  <Button
+                                    key={to}
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="dchat-config-install-btn"
+                                    disabled={busy}
+                                    title={t('sessionConfigs.mcpInstallTitle', { name, from: engineShortLabel[from], to: engineShortLabel[to] })}
+                                    onClick={() => void installMcp(name, from, to)}
+                                  >
+                                    +{engineShortLabel[to]}
+                                  </Button>
+                                ))}
+                              </span>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : (
+                <p className="dchat-config-empty-preset">{t('sessionConfigs.emptyPreset')}</p>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {snapshot.configs.length === 0 && (
+        <p className="dchat-config-empty-hint">{t('sessionConfigs.emptyHint')}</p>
+      )}
     </>}
     {active && pendingDelete && <Modal open
       title={t('sessionConfigs.deleteTitle')}

@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { messageTextIssue } from '../shared/message-text.mjs'
 import { mentionedSessions, selectedSession } from '../shared/session-mention.mjs'
 import { readSelection, recentContext, type ReadTarget, type RecentText } from './chat-read.mjs'
 import type { ChatOperation } from './chat-tool.mjs'
 import { normalizeCwdKey } from '../shared/workspace-path.mjs'
-import { isObject, reject } from './http.mjs'
+import { isObject, reject, requestError } from './http.mjs'
 import type { Adapter, LiveSession, Turn } from './live-session.mjs'
 import type { ChatDelivery, NativeChatSource } from './message-delivery.mjs'
 import { changeKey, isChild } from './session-identity.mjs'
@@ -25,17 +26,18 @@ export type ChatSendPeer = {
   cwd:string
   state:ChatSendPeerState
   canReturn:boolean
+  autoReturn?:boolean
   lastSentAt:number
 }
 export type ChatSendPreview = {id:string; text:string; engine:string; title:string; pinned?:boolean; targets:ChatSendTarget[]}
 export type ChatSendStatusItem = ChatSendPreview & {sourceSessionId:string; sourceTitle?:string; textTruncated?:boolean}
 type TargetSnapshot = {profileId?:string; configId?:string; remoteId?:string}
-type PeerEntry = {
+type KnownReply = {deliveryId:string; key:string}
+type PersistedPeer = {
   id:string
   sourceId:string
   sourceEngine:string
   sourceCwd:string
-  session?:LiveSession
   targetId:string
   title:string
   engine:string
@@ -43,7 +45,12 @@ type PeerEntry = {
   lastDeliveryId?:string
   lastSentAt:number
   returnedReplyKey?:string
-  knownReply?:{deliveryId:string; key:string}
+  knownReply?:KnownReply
+  autoReturn?:boolean
+  autoReturnedDeliveryId?:string
+  autoReturnSkippedKey?:string
+}
+type PeerEntry = PersistedPeer & {
   lastState?:ChatSendPeerState
   lastCanReturn?:boolean
 }
@@ -71,19 +78,93 @@ type Services = {
   changed(s:LiveSession):void
   nativeChanged?():void
   deliver(input:ChatDelivery):Promise<{deliveryId:string}>
+  peersFile?:string
   signal?:AbortSignal
 }
 const MAX_PENDING_PER_SOURCE = 8
 const MAX_MULTI_SENDS_PER_TURN = 3
+const MAX_PERSISTED_PEERS = 200
 const MAX_RETURN_CHARS = 12_000
 const PET_INLINE_MAX_CHARS = 280
 const PET_INLINE_MAX_LINES = 5
+const AUTO_RETURN_ERROR_RE = /^(?:API Error:|Error:\s*(?:Request failed|Network|Timeout|ECONN|ETIMEDOUT|4\d\d|5\d\d)|Overloaded|Rate limit)/i
 const invalid = () => reject(400,'Invalid send request')
 const expired = () => reject(409,'This send request has expired')
 const busy = () => Object.assign(reject(409,'The destination is busy. Message not sent.'),{code:'handoff_target_busy'})
 const quotaExceeded = () => Object.assign(reject(409,'Send limit reached for this turn. Nothing sent.'),{code:'chat_send_quota_exceeded'})
 const normalize = (s:string) => s.trim().toLowerCase()
 const validText = (s:unknown): s is string => typeof s === 'string' && s.length <= 64*1024 && !messageTextIssue(s)
+const isNativeSource = (sourceId:string) => sourceId.startsWith('native:')
+const isErrorReplyText = (text:string) => AUTO_RETURN_ERROR_RE.test(text.trimStart())
+
+function isKnownReply(value:unknown): value is KnownReply {
+  return isObject(value) && typeof value.deliveryId === 'string' && typeof value.key === 'string'
+}
+
+function isPersistedPeer(value:unknown): value is PersistedPeer {
+  return isObject(value)
+    && typeof value.id === 'string' && Boolean(value.id)
+    && typeof value.sourceId === 'string' && Boolean(value.sourceId)
+    && typeof value.sourceEngine === 'string'
+    && typeof value.sourceCwd === 'string'
+    && typeof value.targetId === 'string' && Boolean(value.targetId)
+    && typeof value.title === 'string'
+    && typeof value.engine === 'string'
+    && typeof value.cwd === 'string'
+    && typeof value.lastSentAt === 'number' && Number.isFinite(value.lastSentAt)
+    && (value.lastDeliveryId === undefined || typeof value.lastDeliveryId === 'string')
+    && (value.returnedReplyKey === undefined || typeof value.returnedReplyKey === 'string')
+    && (value.knownReply === undefined || isKnownReply(value.knownReply))
+    && (value.autoReturn === undefined || typeof value.autoReturn === 'boolean')
+    && (value.autoReturnedDeliveryId === undefined || typeof value.autoReturnedDeliveryId === 'string')
+    && (value.autoReturnSkippedKey === undefined || typeof value.autoReturnSkippedKey === 'string')
+}
+
+function loadPersistedPeers(file:string | undefined): PeerEntry[] {
+  if (!file) return []
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(isPersistedPeer)
+      .sort((a, b) => b.lastSentAt - a.lastSentAt)
+      .slice(0, MAX_PERSISTED_PEERS)
+      .map(entry => ({ ...entry }))
+  } catch {
+    return []
+  }
+}
+
+function savePersistedPeers(file:string | undefined, peers:Map<string,Map<string,PeerEntry>>) {
+  if (!file) return
+  try {
+    const rows: PersistedPeer[] = []
+    for (const map of peers.values()) {
+      for (const entry of map.values()) {
+        rows.push({
+          id: entry.id,
+          sourceId: entry.sourceId,
+          sourceEngine: entry.sourceEngine,
+          sourceCwd: entry.sourceCwd,
+          targetId: entry.targetId,
+          title: entry.title,
+          engine: entry.engine,
+          cwd: entry.cwd,
+          lastSentAt: entry.lastSentAt,
+          ...(entry.lastDeliveryId !== undefined ? { lastDeliveryId: entry.lastDeliveryId } : {}),
+          ...(entry.returnedReplyKey !== undefined ? { returnedReplyKey: entry.returnedReplyKey } : {}),
+          ...(entry.knownReply !== undefined ? { knownReply: entry.knownReply } : {}),
+          ...(entry.autoReturn ? { autoReturn: true } : {}),
+          ...(entry.autoReturnedDeliveryId !== undefined ? { autoReturnedDeliveryId: entry.autoReturnedDeliveryId } : {}),
+          ...(entry.autoReturnSkippedKey !== undefined ? { autoReturnSkippedKey: entry.autoReturnSkippedKey } : {}),
+        })
+      }
+    }
+    rows.sort((a, b) => b.lastSentAt - a.lastSentAt)
+    const tmp = file + '.tmp'
+    writeFileSync(tmp, JSON.stringify(rows.slice(0, MAX_PERSISTED_PEERS)), { mode: 0o600 })
+    renameSync(tmp, file)
+  } catch {}
+}
 
 function boundedReturnText(raw:string) {
   if (raw.length <= MAX_RETURN_CHARS) return raw
@@ -158,10 +239,36 @@ function query(args:unknown,userText:string,linkedIds?:ReadonlySet<string>) {
   }
 }
 
-export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,changed,nativeChanged,deliver,signal:hostSignal}: Services) {
+export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,changed,nativeChanged,deliver,peersFile,signal:hostSignal}: Services) {
   const used = new WeakMap<Turn,Set<string>>()
   const pending = new Map<string,Map<string,PendingRequest>>()
   const peers = new Map<string,Map<string,PeerEntry>>()
+  const autoReturning = new Set<string>()
+  const persistPeers = () => savePersistedPeers(peersFile, peers)
+  for (const entry of loadPersistedPeers(peersFile)) {
+    let map = peers.get(entry.sourceId)
+    if (!map) {
+      map = new Map()
+      peers.set(entry.sourceId, map)
+    }
+    map.set(entry.targetId, entry)
+  }
+
+  function liveSource(entry:PeerEntry): LiveSession | undefined {
+    if (isNativeSource(entry.sourceId)) return undefined
+    const s = sessions.get(entry.sourceId)
+    if (!s || s.record.engine !== entry.sourceEngine || s.record.cwd !== entry.sourceCwd ||
+        s.closing || s.record.archived || isChild(s.record)) return undefined
+    return s
+  }
+  function notifySource(entry:PeerEntry) {
+    if (isNativeSource(entry.sourceId)) {
+      nativeChanged?.()
+      return
+    }
+    const src = liveSource(entry)
+    if (src) changed(src)
+  }
 
   function removeEntry(entry:PendingRequest) {
     entry.cleanup?.()
@@ -224,6 +331,11 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       }
     }
     const title = (entry.engine !== 'native' ? sessions.get(entry.targetId)?.record.title : undefined) || entry.title
+    const autoReturn = entry.autoReturn === true
+      && entry.engine !== 'native'
+      && Boolean(entry.lastDeliveryId)
+      && entry.autoReturnedDeliveryId !== entry.lastDeliveryId
+      && (entry.returnedReplyKey === undefined || entry.knownReply?.key !== entry.returnedReplyKey)
     return {
       id: entry.id,
       targetId: entry.targetId,
@@ -232,6 +344,7 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       cwd: entry.cwd,
       state,
       canReturn,
+      ...(autoReturn ? { autoReturn: true } : {}),
       lastSentAt: entry.lastSentAt,
     }
   }
@@ -239,9 +352,9 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
     sourceId:string
     sourceEngine:string
     sourceCwd:string
-    session?:LiveSession
     target:ChatSendTarget
     deliveryId:string
+    autoReturn?:boolean
   }) {
     let map = peers.get(input.sourceId)
     if (!map) {
@@ -254,7 +367,6 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       sourceId: input.sourceId,
       sourceEngine: input.sourceEngine,
       sourceCwd: input.sourceCwd,
-      session: input.session,
       targetId: input.target.id,
       title: input.target.title,
       engine: input.target.engine,
@@ -263,17 +375,20 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       lastSentAt: Date.now(),
       returnedReplyKey: undefined,
       knownReply: undefined,
+      autoReturn: input.autoReturn === true && input.target.engine !== 'native' ? true : undefined,
+      autoReturnedDeliveryId: undefined,
+      autoReturnSkippedKey: undefined,
     }
     const snap = peerSnapshot(entry)
     entry.lastState = snap.state
     entry.lastCanReturn = snap.canReturn
     map.set(input.target.id, entry)
+    persistPeers()
   }
   function linkReadPeer(input:{
     sourceId:string
     sourceEngine:string
     sourceCwd:string
-    session?:LiveSession
     target:ChatSendTarget
   }) {
     if (peers.get(input.sourceId)?.has(input.target.id)) return false
@@ -287,7 +402,6 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       sourceId: input.sourceId,
       sourceEngine: input.sourceEngine,
       sourceCwd: input.sourceCwd,
-      session: input.session,
       targetId: input.target.id,
       title: input.target.title,
       engine: input.target.engine,
@@ -300,6 +414,7 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
     entry.lastState = snap.state
     entry.lastCanReturn = snap.canReturn
     map.set(input.target.id, entry)
+    persistPeers()
     return true
   }
   function toStatusItem(entry:PendingRequest): ChatSendStatusItem {
@@ -333,7 +448,7 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       targets: liveTargets(entry.preview.targets),
     }))
     const peerList = [...(peers.get(s.record.id)?.values() ?? [])]
-      .filter(entry => entry.session === s)
+      .filter(entry => entry.sourceEngine === s.record.engine && entry.sourceCwd === s.record.cwd)
       .map(peerSnapshot)
     return requests.length || peerList.length
       ? {...(requests.length ? {requests} : {}), ...(peerList.length ? {peers:peerList} : {})}
@@ -362,20 +477,20 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       if (!peerMap) throw expired()
       const refId = typeof data.peerId === 'string' ? data.peerId : data.grantId
       const matched = [...peerMap.entries()].find(([,entry]) => entry.id === refId)
-      if (!matched || (matched[1].session && matched[1].session !== s)) throw expired()
+      if (!matched || (!isNativeSource(id) && (!s || matched[1].sourceEngine !== s.record.engine || matched[1].sourceCwd !== s.record.cwd))) throw expired()
       peerMap.delete(matched[0])
       if (!peerMap.size) peers.delete(id)
-      if (matched[1].session) changed(matched[1].session)
-      else nativeChanged?.()
+      persistPeers()
+      notifySource(matched[1])
       return
     }
     if (data.action === 'return') {
       const peerMap = peers.get(id)
       const peer = peerMap && [...peerMap.values()].find(entry => entry.id === data.peerId)
-      if (!peer || (peer.session && peer.session !== s)) throw expired()
-      if (peer.session && (sessions.get(id) !== peer.session || peer.session.closing || peer.session.record.archived || isBusy(peer.session))) {
-        throw peer.session && isBusy(peer.session) ? busy() : expired()
-      }
+      if (!peer) throw expired()
+      const sourceSession = isNativeSource(id) ? undefined : liveSource(peer)
+      if (!isNativeSource(id) && !sourceSession) throw expired()
+      if (sourceSession && isBusy(sourceSession)) throw busy()
       const to = sessions.get(peer.targetId)
       if (!to || to.closing || to.record.archived || isChild(to.record)) throw expired()
       if (isBusy(to)) throw busy()
@@ -383,16 +498,16 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
         const pendingLoads: Promise<void>[] = []
         const targetLoad = load(to.record)
         if (targetLoad) pendingLoads.push(targetLoad)
-        if (peer.session) {
-          const sourceLoad = load(peer.session.record)
+        if (sourceSession) {
+          const sourceLoad = load(sourceSession.record)
           if (sourceLoad) pendingLoads.push(sourceLoad)
         }
         if (pendingLoads.length) await Promise.all(pendingLoads)
       }
       if (peers.get(id)?.get(peer.targetId) !== peer || sessions.get(peer.targetId) !== to ||
           to.closing || to.record.archived || isChild(to.record) ||
-          (peer.session && (sessions.get(id) !== peer.session || peer.session.closing || peer.session.record.archived))) throw expired()
-      if (isBusy(to) || (peer.session && isBusy(peer.session))) throw busy()
+          (!isNativeSource(id) && (!sourceSession || liveSource(peer) !== sourceSession))) throw expired()
+      if (isBusy(to) || (sourceSession && isBusy(sourceSession))) throw busy()
       const targetMessages = loadedMessages(to.record)
       const reply = targetMessages && peer.lastDeliveryId ? latestReplyForDelivery(targetMessages, peer.lastDeliveryId) : undefined
       if (!reply || reply.key === peer.returnedReplyKey) throw expired()
@@ -406,15 +521,16 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
           if (sessions.get(peer.targetId) !== to || to.closing || to.record.archived || isChild(to.record) ||
               isBusy(to) || !liveMessages || liveMessages[reply.index]?.text !== reply.rawText ||
               peers.get(id)?.get(peer.targetId) !== peer ||
-              (peer.session && (sessions.get(id) !== peer.session || peer.session.closing || peer.session.record.archived))) throw expired()
+              (!isNativeSource(id) && (!sourceSession || liveSource(peer) !== sourceSession))) throw expired()
         },
       })
       peer.returnedReplyKey = reply.key
+      peer.autoReturn = false
       const snap = peerSnapshot(peer)
       peer.lastState = snap.state
       peer.lastCanReturn = snap.canReturn
-      if (peer.session) changed(peer.session)
-      else nativeChanged?.()
+      persistPeers()
+      notifySource(peer)
       return
     }
     const entry = typeof data.requestId === 'string' ? pending.get(id)?.get(data.requestId) : undefined
@@ -426,6 +542,7 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       return
     }
     if (data.action !== 'send') throw invalid()
+    if (data.autoReturn !== undefined && typeof data.autoReturn !== 'boolean') throw invalid()
     const target = entry.preview.targets.find(t => t.id === data.targetSessionId)
     if (!target || !validText(data.text) || Object.hasOwn(data, 'remember')) throw invalid()
     const verifyTargetBinding = () => {
@@ -466,9 +583,9 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
         sourceId: entry.sourceId,
         sourceEngine,
         sourceCwd,
-        session: entry.session,
         target,
         deliveryId: receipt.deliveryId,
+        autoReturn: data.autoReturn === true && target.engine !== 'native',
       })
       notify()
     } catch (error) {
@@ -504,7 +621,8 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
     const targetBusyNow = !!row.busy || !!target && isBusy(target)
     if (sourceMeta && linkReadPeer({
       sourceId,
-      ...sourceMeta,
+      sourceEngine: sourceMeta.sourceEngine,
+      sourceCwd: sourceMeta.sourceCwd,
       target: {id:row.id, engine:row.engine, cwd:row.cwd, title:row.title || row.engine, busy:targetBusyNow},
     })) {
       if (sourceMeta.session) changed(sourceMeta.session)
@@ -666,8 +784,75 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
     const ids = linkedTargetIds(sourceId)
     return ids.size > 0 && Boolean(selectedSession([...ids], targetId))
   }
+  function triggerAutoReturn(entry:PeerEntry) {
+    if (hostSignal?.aborted) return
+    if (entry.autoReturn !== true || entry.engine === 'native' || !entry.lastDeliveryId) return
+    if (entry.autoReturnedDeliveryId === entry.lastDeliveryId) return
+    const to = sessions.get(entry.targetId)
+    if (!to || to.closing || to.record.archived || isChild(to.record) || isBusy(to)) return
+    if (to.record.lastError && to.unreadError) return
+    const sourceSession = isNativeSource(entry.sourceId) ? undefined : liveSource(entry)
+    if (isNativeSource(entry.sourceId)) {
+      if (nativeBusy?.(entry.sourceId.slice('native:'.length))) return
+    } else if (!sourceSession || isBusy(sourceSession)) return
+    const messages = loadedMessages(to.record)
+    if (!messages) return
+    const reply = latestReplyForDelivery(messages, entry.lastDeliveryId)
+    if (!reply || reply.key === entry.returnedReplyKey) return
+    if (messages[reply.index]?.interrupted === true) return
+    if (entry.autoReturnSkippedKey === reply.key) return
+    if (isErrorReplyText(reply.rawText)) {
+      entry.autoReturnSkippedKey = reply.key
+      persistPeers()
+      return
+    }
+    const deliveryId = entry.lastDeliveryId
+    const key = `${entry.sourceId}\0${entry.targetId}\0${deliveryId}`
+    if (autoReturning.has(key)) return
+    autoReturning.add(key)
+    entry.autoReturnedDeliveryId = deliveryId
+    persistPeers()
+    void (async () => {
+      try {
+        await deliver({
+          source: {kind:'direct', id:to.record.id, index:reply.index},
+          target: {id:entry.sourceId, engine:entry.sourceEngine, cwd:entry.sourceCwd},
+          text: reply.text,
+          requestId: randomUUID(),
+          check() {
+            const liveMessages = loadedMessages(to.record)
+            if (hostSignal?.aborted || sessions.get(entry.targetId) !== to || to.closing || to.record.archived || isChild(to.record) ||
+                isBusy(to) || !liveMessages || liveMessages[reply.index]?.text !== reply.rawText ||
+                liveMessages[reply.index]?.interrupted === true ||
+                peers.get(entry.sourceId)?.get(entry.targetId) !== entry ||
+                (!isNativeSource(entry.sourceId) && (!sourceSession || liveSource(entry) !== sourceSession))) throw expired()
+          },
+        })
+        if (peers.get(entry.sourceId)?.get(entry.targetId) === entry && entry.lastDeliveryId === deliveryId) {
+          entry.returnedReplyKey = reply.key
+          entry.autoReturn = false
+          const snap = peerSnapshot(entry)
+          entry.lastState = snap.state
+          entry.lastCanReturn = snap.canReturn
+          persistPeers()
+          notifySource(entry)
+        }
+      } catch (error) {
+        if (peers.get(entry.sourceId)?.get(entry.targetId) === entry && entry.lastDeliveryId === deliveryId) {
+          if (requestError(error).code === 'handoff_target_busy') {
+            entry.autoReturnedDeliveryId = undefined
+          }
+          persistPeers()
+          notifySource(entry)
+        }
+      } finally {
+        autoReturning.delete(key)
+      }
+    })()
+  }
   function syncTargets(): LiveSession[] {
     const updated = new Set<LiveSession>()
+    let persistNeeded = false
     for (const bucket of pending.values()) {
       for (const entry of bucket.values()) {
         if (!entry.session || !entry.session.clients.size) continue
@@ -685,19 +870,25 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
     }
     for (const map of peers.values()) {
       for (const entry of map.values()) {
+        const prevKnownKey = entry.knownReply?.key
         const snap = peerSnapshot(entry)
+        if (entry.knownReply?.key !== prevKnownKey) persistNeeded = true
         const changedState = snap.state !== entry.lastState || snap.canReturn !== entry.lastCanReturn
         entry.lastState = snap.state
         entry.lastCanReturn = snap.canReturn
-        if (entry.session && entry.session.clients.size > 0 && changedState) {
-          updated.add(entry.session)
+        const src = liveSource(entry)
+        if (src && src.clients.size > 0 && changedState) {
+          updated.add(src)
         }
+        triggerAutoReturn(entry)
       }
     }
+    if (persistNeeded) persistPeers()
     return [...updated]
   }
   function forget(sessionId:string) {
     let notifyNative = false
+    let peersChanged = false
     const notifyDirect = new Set<LiveSession>()
     const bucket = pending.get(sessionId)
     if (bucket?.size) {
@@ -708,18 +899,22 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       }
     }
     if (peers.delete(sessionId)) {
+      peersChanged = true
       const s = sessions.get(sessionId)
       if (s) notifyDirect.add(s)
-      else if (sessionId.startsWith('native:')) notifyNative = true
+      else if (isNativeSource(sessionId)) notifyNative = true
     }
     for (const [sourceId, map] of [...peers.entries()]) {
       const removed = map.get(sessionId)
       if (!removed) continue
+      peersChanged = true
       map.delete(sessionId)
       if (!map.size) peers.delete(sourceId)
-      if (removed.session) notifyDirect.add(removed.session)
-      else notifyNative = true
+      const src = liveSource(removed)
+      if (src) notifyDirect.add(src)
+      else if (isNativeSource(sourceId)) notifyNative = true
     }
+    if (peersChanged) persistPeers()
     for (const s of notifyDirect) changed(s)
     if (notifyNative) nativeChanged?.()
   }

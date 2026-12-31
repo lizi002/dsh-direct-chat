@@ -698,7 +698,7 @@ test('authenticated sessions persist replies, serialize prompts and restore the 
     native.setRows(rows)
     assert.deepEqual((await viewer.call('GET','/'+id)).data.messages,rows)
     const persisted: {transcriptVersion: number; messages: Message[]}=JSON.parse(savedSession(join(dir,'direct-chat'),id))
-    assert.equal(persisted.transcriptVersion,12)
+    assert.equal(persisted.transcriptVersion,13)
     assert.deepEqual(persisted.messages,rows)
     native.setTitle(undefined)
   })

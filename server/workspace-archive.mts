@@ -16,6 +16,7 @@ type ArchiveOptions = {
   privateRoot?: string
   allowAbsolute?: boolean
   headersOnly?: boolean
+  skipPreflight?: boolean
   signal?: AbortSignal
   maxFiles?: number
   maxTotalBytes?: number
@@ -98,6 +99,7 @@ export async function sendDirectoryDownload(response: ArchiveResponse, cwd: stri
   privateRoot,
   allowAbsolute = false,
   headersOnly = false,
+  skipPreflight = false,
   signal,
   maxFiles = DEFAULT_MAX_FILES,
   maxTotalBytes = DEFAULT_MAX_TOTAL_BYTES,
@@ -126,6 +128,12 @@ export async function sendDirectoryDownload(response: ArchiveResponse, cwd: stri
     'Content-Disposition': contentDispositionFilename(zipName),
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+  }
+
+  if (headersOnly && skipPreflight) {
+    response.writeHead(200, headers)
+    response.end()
+    return
   }
 
   // Preflight the archive limits so ordinary limit errors can return an explicit 413

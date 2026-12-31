@@ -64,6 +64,7 @@ test('createWorkspaceWorktree creates an isolated worktree and branch from the c
   const info = await gitBranchInfo(dir)
   assert.equal(info.isGit, true)
   assert.equal(info.current, 'main')
+  assert.equal(info.isWorktree, false)
   assert.ok(info.commit)
   assert.deepEqual(info.branches, ['feature', 'main'])
 
@@ -76,5 +77,6 @@ test('createWorkspaceWorktree creates an isolated worktree and branch from the c
 
   const wtInfo = await gitBranchInfo(created.path)
   assert.equal(wtInfo.isGit, true)
+  assert.equal(wtInfo.isWorktree, true)
   assert.equal(wtInfo.current, created.branch)
 })

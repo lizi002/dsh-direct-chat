@@ -5351,6 +5351,57 @@ function sessionConfigButtonLabel(accountLabel, selectedId, choices) {
   const name = choices?.find((choice) => choice.id === selectedId)?.name ?? selectedId;
   return `${accountLabel} \xB7 ${name}`;
 }
+function resolveSessionConfigBlockedReason(input) {
+  if (input.blank) {
+    if (input.pending || input.busy) return "busy";
+    if (input.choices.length === 0 && input.selectedId === "default") return input.hasAnyConfigs ? "unsupported" : "empty";
+    return void 0;
+  }
+  if (input.archived || input.readOnly) return "readOnly";
+  if (input.busy || input.pending) return "busy";
+  if (input.choices.length === 0 && input.selectedId === "default") return input.hasAnyConfigs ? "unsupported" : "empty";
+  if (!input.canSwitchLive) return "history";
+  return void 0;
+}
+function resolveSessionConfigDisplayName(selectedId, choices) {
+  if (!selectedId || selectedId === "default") return void 0;
+  return choices.find((choice) => choice.id === selectedId)?.name ?? selectedId;
+}
+function describeSessionConfigOptions(input) {
+  const options = [];
+  if (input.selectedId !== "default" && !input.choices.some((choice) => choice.id === input.selectedId)) {
+    options.push({
+      id: "__cfg__:" + input.selectedId,
+      configId: input.selectedId,
+      kind: "missing-selected",
+      name: input.selectedId,
+      active: true,
+      disabled: true,
+      unavailable: true
+    });
+  }
+  options.push({
+    id: "__cfg__:default",
+    configId: "default",
+    kind: "default",
+    name: "",
+    active: input.selectedId === "default",
+    disabled: input.disabled || input.choices.length === 0 && input.selectedId === "default"
+  });
+  for (const choice of input.choices) {
+    options.push({
+      id: "__cfg__:" + choice.id,
+      configId: choice.id,
+      kind: "choice",
+      name: choice.name,
+      active: input.selectedId === choice.id,
+      disabled: input.disabled || !choice.selectable,
+      ...choice.unavailable !== void 0 ? { unavailable: choice.unavailable } : {},
+      ...choice.missingMcpServers !== void 0 ? { missingMcpServers: choice.missingMcpServers } : {}
+    });
+  }
+  return options;
+}
 var ConfigRequestError = class extends Error {
   status;
   noticeKey;
@@ -5382,7 +5433,7 @@ var import_jsx_runtime12 = require("react/jsx-runtime");
 var fields2 = ["skills", "mcpServers"];
 var engineShortLabel = { claude: "Claude", codex: "Codex", agy: "AGY" };
 var blankConfig = { name: "", skills: [], mcpServers: [], mcpBindings: {} };
-function SessionConfigSettings({ active = true, engineSource, t }) {
+function SessionConfigSettings({ active = true, sessionConfig, onApplied, engineSource, t }) {
   const nameId = (0, import_react12.useId)();
   const [snapshot2, setSnapshot] = (0, import_react12.useState)(null);
   const [loadAttempt, setLoadAttempt] = (0, import_react12.useState)(0);
@@ -5487,7 +5538,7 @@ function SessionConfigSettings({ active = true, engineSource, t }) {
     !snapshot2 ? notice ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-editor-actions", children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Button, { variant: "outline", size: "sm", onClick: () => {
       setNotice(null);
       setLoadAttempt((attempt) => attempt + 1);
-    }, children: t("archiveSettings.retry") }) }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { role: "status", children: t("sessionConfigs.loading") }) : draft ? /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("form", { className: "dchat-archive-row dchat-engine-row", onSubmit: save, "aria-busy": busy, children: [
+    }, children: t("archiveSettings.retry") }) }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { role: "status", children: t("sessionConfigs.loading") }) : draft ? /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("form", { className: sessionConfig ? "dchat-config-editor dchat-config-editor--modal" : "dchat-config-editor", onSubmit: save, "aria-busy": busy, children: [
       /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-detail-topbar", children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("strong", { className: "dchat-detail-title", children: t(draft.id === void 0 ? "sessionConfigs.add" : "sessionConfigs.editTitle") }) }),
       /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-profile-field", children: [
         /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("label", { htmlFor: nameId, className: "dchat-profile-field-label", children: t("sessionConfigs.name") }),
@@ -5591,74 +5642,151 @@ function SessionConfigSettings({ active = true, engineSource, t }) {
         }, children: t("cancel") })
       ] })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(import_jsx_runtime12.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { className: "dchat-archive-meta dchat-config-intro", children: t("sessionConfigs.intro") }),
-      /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-settings-subbar", children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Button, { variant: "primary", size: "sm", disabled: busy, onClick: () => {
-        setNotice(null);
-        setDraft(blankConfig);
-      }, children: t("sessionConfigs.add") }) }),
-      snapshot2.configs.length ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("ul", { className: "dchat-archive-rows", children: snapshot2.configs.map((config) => /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("li", { className: "dchat-archive-row dchat-config-card", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-archive-detail", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-profile-title-row", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("strong", { className: "dchat-archive-title", title: config.name, children: config.name }),
-            config.readOnly && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", children: t("sessionConfigs.readOnly") })
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-config-meta-list", children: fields2.map((field) => {
-            const entries2 = config[field];
-            return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-meta-row", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dchat-config-meta-label", children: t(`sessionConfigs.${field}`) }),
-              entries2.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-config-tags", children: entries2.map((name) => {
-                if (field !== "mcpServers") return /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", children: name }, name);
-                const owners = mcpOwners(snapshot2, name);
-                const copyTargets = mcpCopyTargets(snapshot2, name);
-                const binding = mcpBinding(config, name);
-                const showBinding = showMcpBindingControl(binding, owners);
-                const summary = t("sessionConfigs.mcpBindingSummary", { name, binding: bindingLabel(binding) });
-                const ownersText = owners.map((owner) => engineShortLabel[owner]).join(" \xB7 ");
-                return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { className: "dchat-config-mcp-pill", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", children: /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { title: ownersText ? `${summary} \u2014 ${ownersText}` : summary, children: [
-                    showBinding ? summary : name,
-                    ownersText ? ` \xB7 ${ownersText}` : ""
-                  ] }) }),
-                  !config.readOnly && copyTargets.map(({ to, from }) => /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(
-                    import_dsh_client_ui_primitives12.Button,
-                    {
-                      type: "button",
-                      size: "sm",
-                      variant: "outline",
-                      className: "dchat-config-install-btn",
-                      disabled: busy,
-                      title: t("sessionConfigs.mcpInstallTitle", { name, from: engineShortLabel[from], to: engineShortLabel[to] }),
-                      onClick: () => void installMcp(name, from, to),
-                      children: [
-                        "+",
-                        engineShortLabel[to]
-                      ]
-                    },
-                    to
-                  ))
-                ] }, name);
-              }) }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dchat-config-meta-empty", children: t("sessionConfigs.none") })
-            ] }, field);
-          }) })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-archive-actions", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Button, { variant: "outline", size: "sm", disabled: busy || config.readOnly, onClick: () => openDraft(config), children: t("sessionConfigs.edit") }),
-          /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
-            import_dsh_client_ui_primitives12.Button,
-            {
-              variant: "outline",
-              size: "sm",
-              className: config.readOnly ? void 0 : "dchat-profile-danger",
-              disabled: busy || config.readOnly,
-              onClick: () => {
-                setNotice(null);
-                setPendingDelete(config);
-              },
-              children: t("archiveSettings.delete")
-            }
-          )
+      /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-topbar", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { className: "dchat-config-subtitle", children: t("sessionConfigs.intro") }),
+        /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(import_dsh_client_ui_primitives12.Button, { variant: "primary", size: "sm", disabled: busy, onClick: () => {
+          setNotice(null);
+          setDraft(blankConfig);
+        }, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.IconPlusOutlineRegular, { size: 14, "aria-hidden": "true" }),
+          /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { children: t("sessionConfigs.add") })
         ] })
-      ] }, config.id)) }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { children: t("sessionConfigs.empty") })
+      ] }),
+      sessionConfig?.blockedReason && sessionConfig.blockedReason !== "empty" && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { role: "status", className: "dchat-config-session-hint", children: t(`sessionConfigs.sessionBlocked.${sessionConfig.blockedReason}`) }),
+      /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("ul", { className: "dchat-config-list", children: [
+        (() => {
+          const isDefaultActive = sessionConfig?.selectedId === "default";
+          return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("li", { className: "dchat-config-card dchat-config-card--default", "data-config-card": "default", "data-selected": isDefaultActive ? "" : void 0, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-card-head", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-card-title-group", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("strong", { className: "dchat-config-card-title", children: t("composer.sessionConfigDefault") }),
+                /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", children: t("sessionConfigs.builtin") }),
+                isDefaultActive && /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { className: "dchat-config-active-pill", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.IconCheckOutlineRegular, { size: 12, "aria-hidden": "true" }),
+                  t("sessionConfigs.current")
+                ] })
+              ] }),
+              sessionConfig && !isDefaultActive && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-config-card-actions", children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
+                import_dsh_client_ui_primitives12.Button,
+                {
+                  variant: "primary",
+                  size: "sm",
+                  disabled: busy || sessionConfig.disabled,
+                  onClick: () => {
+                    sessionConfig.change("default");
+                    onApplied?.();
+                  },
+                  children: t("sessionConfigs.use")
+                }
+              ) })
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { className: "dchat-config-default-desc", children: t("sessionConfigs.defaultDesc") })
+          ] });
+        })(),
+        snapshot2.configs.map((config) => {
+          const sessionChoice = sessionConfig?.choices.find((choice) => choice.id === config.id);
+          const isCurrent = sessionConfig?.selectedId === config.id;
+          const missingList = sessionChoice?.missingMcpServers?.length ? sessionChoice.missingMcpServers.join(", ") : "";
+          const nonEmptyFields = fields2.filter((field) => config[field].length > 0);
+          return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("li", { className: "dchat-config-card", "data-config-card": config.id, "data-selected": isCurrent ? "" : void 0, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-card-head", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-card-title-group", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("strong", { className: "dchat-config-card-title", title: config.name, children: config.name }),
+                isCurrent && /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { className: "dchat-config-active-pill", children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.IconCheckOutlineRegular, { size: 12, "aria-hidden": "true" }),
+                  t("sessionConfigs.current")
+                ] }),
+                config.readOnly && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", children: t("sessionConfigs.readOnly") }),
+                sessionChoice?.unavailable && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", children: missingList ? t("composer.sessionConfigMissingTag", { missing: missingList }) : t("sessionConfigs.unavailable", { name: config.name }) }),
+                !sessionChoice?.unavailable && missingList && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", children: t("composer.sessionConfigMissingTag", { missing: missingList }) })
+              ] }),
+              /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-card-actions", children: [
+                sessionConfig && !isCurrent && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
+                  import_dsh_client_ui_primitives12.Button,
+                  {
+                    variant: "outline",
+                    size: "sm",
+                    className: "dchat-config-use-btn",
+                    disabled: busy || sessionConfig.disabled || !sessionChoice?.selectable,
+                    title: !sessionChoice ? t("composer.sessionConfigUnsupportedSource") : void 0,
+                    onClick: () => {
+                      sessionConfig.change(config.id);
+                      onApplied?.();
+                    },
+                    children: t("sessionConfigs.use")
+                  }
+                ),
+                /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dchat-config-icon-btn",
+                    "aria-label": t("sessionConfigs.edit"),
+                    title: t("sessionConfigs.edit"),
+                    disabled: busy || config.readOnly,
+                    onClick: () => openDraft(config),
+                    children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.IconEditOutlineRegular, { size: 14, "aria-hidden": "true" })
+                  }
+                ),
+                /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dchat-config-icon-btn dchat-config-icon-btn--danger",
+                    "aria-label": t("archiveSettings.delete"),
+                    title: t("archiveSettings.delete"),
+                    disabled: busy || config.readOnly,
+                    onClick: () => {
+                      setNotice(null);
+                      setPendingDelete(config);
+                    },
+                    children: /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.IconTrashOutlineRegular, { size: 14, "aria-hidden": "true" })
+                  }
+                )
+              ] })
+            ] }),
+            nonEmptyFields.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-config-meta-list", children: nonEmptyFields.map((field) => {
+              const entries2 = config[field];
+              return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("div", { className: "dchat-config-meta-row", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("span", { className: "dchat-config-meta-label", children: t(`sessionConfigs.${field}`) }),
+                /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("div", { className: "dchat-config-tags", children: entries2.map((name) => {
+                  if (field !== "mcpServers") return /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", children: name }, name);
+                  const owners = mcpOwners(snapshot2, name);
+                  const copyTargets = mcpCopyTargets(snapshot2, name);
+                  const binding = mcpBinding(config, name);
+                  const showBinding = showMcpBindingControl(binding, owners);
+                  const summary = t("sessionConfigs.mcpBindingSummary", { name, binding: bindingLabel(binding) });
+                  const ownersText = owners.map((owner) => engineShortLabel[owner]).join(" \xB7 ");
+                  return /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { className: "dchat-config-mcp-pill", children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(import_dsh_client_ui_primitives12.Tag, { tone: "neutral", children: /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)("span", { title: ownersText ? `${summary} \u2014 ${ownersText}` : summary, children: [
+                      showBinding ? summary : name,
+                      ownersText ? ` \xB7 ${ownersText}` : ""
+                    ] }) }),
+                    !config.readOnly && copyTargets.map(({ to, from }) => /* @__PURE__ */ (0, import_jsx_runtime12.jsxs)(
+                      import_dsh_client_ui_primitives12.Button,
+                      {
+                        type: "button",
+                        size: "sm",
+                        variant: "outline",
+                        className: "dchat-config-install-btn",
+                        disabled: busy,
+                        title: t("sessionConfigs.mcpInstallTitle", { name, from: engineShortLabel[from], to: engineShortLabel[to] }),
+                        onClick: () => void installMcp(name, from, to),
+                        children: [
+                          "+",
+                          engineShortLabel[to]
+                        ]
+                      },
+                      to
+                    ))
+                  ] }, name);
+                }) })
+              ] }, field);
+            }) }) : /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { className: "dchat-config-empty-preset", children: t("sessionConfigs.emptyPreset") })
+          ] }, config.id);
+        })
+      ] }),
+      snapshot2.configs.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)("p", { className: "dchat-config-empty-hint", children: t("sessionConfigs.emptyHint") })
     ] }),
     active && pendingDelete && /* @__PURE__ */ (0, import_jsx_runtime12.jsx)(
       import_dsh_client_ui_primitives12.Modal,
@@ -7223,7 +7351,17 @@ var directChatSettingsCopy = {
     "sessionConfigs.mcp_not_portable": "This MCP server uses engine-specific syntax and cannot be copied automatically.",
     "sessionConfigs.mcp_source_missing": "The source MCP server could not be found. Refresh and try again.",
     "sessionConfigs.mcp_copy_failed": "Could not safely read or update the target CLI MCP config.",
-    "sessionConfigs.mcp_copy_invalid": "Invalid MCP install request."
+    "sessionConfigs.mcp_copy_invalid": "Invalid MCP install request.",
+    "sessionConfigs.builtin": "Built-in",
+    "sessionConfigs.current": "Active",
+    "sessionConfigs.use": "Use",
+    "sessionConfigs.defaultDesc": "Follows local CLI native settings, skills, and MCP discovery.",
+    "sessionConfigs.emptyPreset": "No extra user skills or MCP servers (project & built-in tools still apply).",
+    "sessionConfigs.emptyHint": "No custom configurations yet. Click \u201CNew configuration\u201D to create reusable Skills & MCP presets.",
+    "sessionConfigs.sessionBlocked.unsupported": "This connection source uses Native default; you can still manage presets here.",
+    "sessionConfigs.sessionBlocked.busy": "Wait for the current turn to finish before switching this session.",
+    "sessionConfigs.sessionBlocked.readOnly": "This session is read-only or archived and cannot switch configurations.",
+    "sessionConfigs.sessionBlocked.history": "Send or sync a turn with native history before switching configurations."
   },
   zh: {
     "directSettings.nav": "CLI \u76F4\u8FDE",
@@ -7277,7 +7415,17 @@ var directChatSettingsCopy = {
     "sessionConfigs.mcp_not_portable": "\u8BE5 MCP \u4F7F\u7528\u5F15\u64CE\u7279\u6709\u8BED\u6CD5\uFF0C\u65E0\u6CD5\u81EA\u52A8\u65E0\u635F\u590D\u5236\u3002",
     "sessionConfigs.mcp_source_missing": "\u6765\u6E90 CLI \u4E2D\u5DF2\u627E\u4E0D\u5230\u8BE5 MCP\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002",
     "sessionConfigs.mcp_copy_failed": "\u65E0\u6CD5\u5B89\u5168\u8BFB\u53D6\u6216\u5199\u5165\u76EE\u6807 CLI \u7684 MCP \u914D\u7F6E\u6587\u4EF6\u3002",
-    "sessionConfigs.mcp_copy_invalid": "\u65E0\u6548\u7684 MCP \u5B89\u88C5\u8BF7\u6C42\u3002"
+    "sessionConfigs.mcp_copy_invalid": "\u65E0\u6548\u7684 MCP \u5B89\u88C5\u8BF7\u6C42\u3002",
+    "sessionConfigs.builtin": "\u5185\u7F6E",
+    "sessionConfigs.current": "\u5F53\u524D\u4F7F\u7528",
+    "sessionConfigs.use": "\u4F7F\u7528",
+    "sessionConfigs.defaultDesc": "\u8DDF\u968F\u672C\u673A CLI \u539F\u751F\u914D\u7F6E\u3001Skills \u4E0E MCP \u53D1\u73B0\u89C4\u5219\u3002",
+    "sessionConfigs.emptyPreset": "\u672A\u9644\u52A0\u7528\u6237\u7EA7 Skills \u6216 MCP\uFF08\u9879\u76EE\u4E0E\u5185\u7F6E\u5DE5\u5177\u7167\u5E38\u751F\u6548\uFF09\u3002",
+    "sessionConfigs.emptyHint": "\u6682\u65E0\u81EA\u5B9A\u4E49\u914D\u7F6E\uFF0C\u70B9\u51FB\u53F3\u4E0A\u89D2\u300C\u65B0\u5EFA\u914D\u7F6E\u300D\u5373\u53EF\u6309\u573A\u666F\u7EC4\u5408 Skills \u4E0E MCP\u3002",
+    "sessionConfigs.sessionBlocked.unsupported": "\u5F53\u524D\u8FDE\u63A5\u6E90\u4F7F\u7528\u539F\u751F\u9ED8\u8BA4\uFF0C\u6682\u4E0D\u652F\u6301\u5207\u6362\uFF1B\u4ECD\u53EF\u5728\u6B64\u7BA1\u7406\u914D\u7F6E\u6A21\u677F\u3002",
+    "sessionConfigs.sessionBlocked.busy": "\u5F53\u524D\u56DE\u590D\u7ED3\u675F\u540E\uFF0C\u5373\u53EF\u4E3A\u672C\u4F1A\u8BDD\u5207\u6362\u914D\u7F6E\u3002",
+    "sessionConfigs.sessionBlocked.readOnly": "\u5F53\u524D\u4F1A\u8BDD\u4E3A\u53EA\u8BFB\u6216\u5DF2\u5F52\u6863\uFF0C\u65E0\u6CD5\u5207\u6362\u914D\u7F6E\u3002",
+    "sessionConfigs.sessionBlocked.history": "\u9700\u5148\u4FDD\u5B58\u539F\u751F\u5386\u53F2\u4E14\u65E0\u51B2\u7A81\u540E\uFF0C\u624D\u53EF\u5207\u6362\u672C\u4F1A\u8BDD\u914D\u7F6E\u3002"
   }
 };
 function DirectChatSettings({ engineSource, history, navigation, focusedEngine, initialTab = "engines", renderSlot, t }) {
@@ -16756,6 +16904,11 @@ function directoryBaseName(path, fallbackName) {
   }
   return "workspace";
 }
+function directoryProbeUrl(url) {
+  const probe = new URL(url.href);
+  probe.searchParams.set("probe", "exists");
+  return probe;
+}
 function triggerStreamingDownload(url, filename) {
   const anchor = document.createElement("a");
   anchor.href = url.href;
@@ -16812,13 +16965,21 @@ function workspaceEntryMenu({ desktopFiles, fileActions, pathLabel, fileLabel, w
     id: workspaceEntryTarget,
     target: workspaceEntryTarget,
     order: 100,
-    async resolve({ sessionId, entry, absolutePath, openIn }, signal) {
-      const endpoint = entry.directory ? "/download-dir" : "/download";
-      const url = new URL("/api/direct-chat/sessions/" + encodeURIComponent(sessionId) + endpoint, document.baseURI);
-      url.searchParams.set("path", entry.path);
+    async resolve({ sessionId, workspaceId, entry, absolutePath, openIn }, signal) {
+      let url;
+      if (entry.directory && workspaceId) {
+        url = new URL("/api/direct-chat/native/download-dir", document.baseURI);
+        url.searchParams.set("workspaceId", workspaceId);
+        url.searchParams.set("path", absolutePath);
+      } else {
+        const endpoint = entry.directory ? "/download-dir" : "/download";
+        url = new URL("/api/direct-chat/sessions/" + encodeURIComponent(sessionId) + endpoint, document.baseURI);
+        url.searchParams.set("path", entry.path);
+      }
+      const probeUrl = entry.directory ? directoryProbeUrl(url) : url;
       const [desktop, available] = await Promise.all([
         desktopFiles.canOpen().then((result) => result.ok && result.value).catch(() => false),
-        fetch(url, { method: "HEAD", signal, credentials: "same-origin" }).then((res) => res.ok).catch(() => false)
+        fetch(probeUrl, { method: "HEAD", signal, credentials: "same-origin" }).then((res) => res.ok).catch(() => false)
       ]);
       signal.throwIfAborted();
       const manager = document.documentElement.dataset.platform === "darwin" ? "menu.finder" : "menu.reveal";
@@ -16945,7 +17106,7 @@ function nativeDirectoryDownloadMenu({ desktopFiles, fileActions, fileLabel, not
       const url = new URL("/api/direct-chat/native/download-dir", document.baseURI);
       url.searchParams.set("sessionId", sessionId);
       url.searchParams.set("path", path);
-      const available = await fetch(url, { method: "HEAD", signal, credentials: "same-origin" }).then((res) => res.ok).catch(() => false);
+      const available = await fetch(directoryProbeUrl(url), { method: "HEAD", signal, credentials: "same-origin" }).then((res) => res.ok).catch(() => false);
       signal.throwIfAborted();
       const manager = document.documentElement.dataset.platform === "darwin" ? "menu.finder" : "menu.reveal";
       const zipName = directoryBaseName(path) + ".zip";
@@ -16973,7 +17134,7 @@ function nativeWorkspaceDownloadMenu({ desktopFiles, fileActions, fileLabel, not
       const url = new URL("/api/direct-chat/native/download-dir", document.baseURI);
       url.searchParams.set("workspaceId", workspaceId);
       if (path) url.searchParams.set("path", path);
-      const available = await fetch(url, { method: "HEAD", signal, credentials: "same-origin" }).then((res) => res.ok).catch(() => false);
+      const available = await fetch(directoryProbeUrl(url), { method: "HEAD", signal, credentials: "same-origin" }).then((res) => res.ok).catch(() => false);
       signal.throwIfAborted();
       const manager = document.documentElement.dataset.platform === "darwin" ? "menu.finder" : "menu.reveal";
       const zipName = directoryBaseName(path, displayTitle2) + ".zip";
@@ -17614,6 +17775,9 @@ function createWorkspaceDiffController(storage) {
     },
     toggle() {
       toggle("changes");
+    },
+    openChanges() {
+      setVisibility({ ...snapshot2, view: "changes", open: true, file: null });
     },
     openGuide() {
       setVisibility({ ...snapshot2, view: "guide", open: true, file: null });
@@ -26832,6 +26996,20 @@ var import_react52 = require("react");
 var import_dsh_client_ui_primitives28 = require("@deepseek-ai/dsh-client-ui-primitives");
 
 // chat-send.mts
+var AUTO_RETURN_STORAGE_KEY = "dsh-direct-chat.chat-send-auto-return";
+function readAutoReturnPreference() {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(AUTO_RETURN_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function saveAutoReturnPreference(enabled) {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(AUTO_RETURN_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+  }
+}
 function chatSendTarget(targets2, selectedId) {
   const id = selectedId || (targets2.length === 1 ? targets2[0].id : void 0);
   return targets2.find((target) => target.id === id && !target.busy);
@@ -34805,6 +34983,67 @@ function McpBindingConflict({ conflict, originLabel, targetLabel, engineSource, 
 var import_react71 = require("react");
 var import_dsh_client_ui_primitives40 = require("@deepseek-ai/dsh-client-ui-primitives");
 var import_jsx_runtime71 = require("react/jsx-runtime");
+function configRowLabel(text, active, missingTag) {
+  return /* @__PURE__ */ (0, import_jsx_runtime71.jsxs)("span", { className: "dchat-menu-item-row", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime71.jsx)("span", { className: "dchat-menu-item-name", children: text }),
+    missingTag && /* @__PURE__ */ (0, import_jsx_runtime71.jsx)(import_dsh_client_ui_primitives40.Tag, { tone: "neutral", className: "dchat-route-tag", children: missingTag }),
+    active && /* @__PURE__ */ (0, import_jsx_runtime71.jsx)(import_dsh_client_ui_primitives40.IconCheckOutlineRegular, { size: 12, "aria-hidden": "true" })
+  ] });
+}
+function blockedHintText(reason, t) {
+  switch (reason) {
+    case "unsupported":
+      return t("composer.sessionConfigUnsupportedSource");
+    case "empty":
+      return t("sessionPanel.configEmptyHint");
+    case "busy":
+      return t("sessionPanel.configBlockedBusy");
+    case "readOnly":
+      return t("sessionPanel.configBlockedReadOnly");
+    case "history":
+      return t("sessionPanel.configBlockedHistory");
+  }
+}
+function buildSessionConfigMenuEntries(sessionConfig, { canManage = true, includeCheck = false, t }) {
+  const options = describeSessionConfigOptions({
+    selectedId: sessionConfig.selectedId,
+    choices: sessionConfig.choices,
+    disabled: sessionConfig.disabled
+  });
+  const items = options.map((item) => {
+    if (item.kind === "missing-selected") {
+      return {
+        id: item.id,
+        label: configRowLabel(t("composer.sessionConfigUnavailable", { name: item.name }), includeCheck && item.active),
+        disabled: true
+      };
+    }
+    if (item.kind === "default") {
+      return {
+        id: item.id,
+        label: configRowLabel(t("composer.sessionConfigDefault"), includeCheck && item.active),
+        disabled: item.disabled
+      };
+    }
+    const missingList = item.missingMcpServers?.length ? item.missingMcpServers.join(", ") : "";
+    const text = item.unavailable ? missingList ? t("composer.sessionConfigMissing", { name: item.name, missing: missingList }) : t("composer.sessionConfigUnavailable", { name: item.name }) : item.name;
+    const missingTag = !item.unavailable && missingList ? t("composer.sessionConfigMissingTag", { missing: missingList }) : void 0;
+    return {
+      id: item.id,
+      label: configRowLabel(text, includeCheck && item.active, missingTag),
+      disabled: item.disabled
+    };
+  });
+  if (sessionConfig.blockedReason) {
+    items.push({
+      type: "label",
+      id: "__cfg_hint__",
+      text: blockedHintText(sessionConfig.blockedReason, t)
+    });
+  }
+  const footer = canManage && sessionConfig.manage ? [{ id: "__manage_configs__", label: t("composer.manageSessionConfigs"), icon: /* @__PURE__ */ (0, import_jsx_runtime71.jsx)(import_dsh_client_ui_primitives40.IconSettingsOutlineRegular, { size: 14 }) }] : void 0;
+  return { items, footer, selectedMenuId: "__cfg__:" + sessionConfig.selectedId };
+}
 function SessionAccount({
   engine,
   account,
@@ -34866,48 +35105,11 @@ function SessionAccount({
   }
   const footer = [];
   if (hasConfigSection && sessionConfig) {
-    const configRowLabel = (text, active, missingTag) => /* @__PURE__ */ (0, import_jsx_runtime71.jsxs)("span", { className: "dchat-menu-item-row", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime71.jsx)("span", { className: "dchat-menu-item-name", children: text }),
-      missingTag && /* @__PURE__ */ (0, import_jsx_runtime71.jsx)(import_dsh_client_ui_primitives40.Tag, { tone: "neutral", className: "dchat-route-tag", children: missingTag }),
-      active && /* @__PURE__ */ (0, import_jsx_runtime71.jsx)(import_dsh_client_ui_primitives40.IconCheckOutlineRegular, { size: 12, "aria-hidden": "true" })
-    ] });
-    const configEntries = [];
-    if (sessionConfig.choices.length > 0 || sessionConfig.selectedId !== "default") {
-      if (sessionConfig.selectedId !== "default" && !sessionConfig.choices.some((choice) => choice.id === sessionConfig.selectedId)) {
-        configEntries.push({
-          id: "__cfg__:" + sessionConfig.selectedId,
-          label: configRowLabel(t("composer.sessionConfigUnavailable", { name: sessionConfig.selectedId }), true),
-          disabled: true
-        });
-      }
-      configEntries.push({
-        id: "__cfg__:default",
-        label: configRowLabel(t("composer.sessionConfigDefault"), sessionConfig.selectedId === "default"),
-        disabled: sessionConfig.disabled
-      });
-      for (const choice of sessionConfig.choices) {
-        const missingList = choice.missingMcpServers?.length ? choice.missingMcpServers.join(", ") : "";
-        const text = choice.unavailable ? missingList ? t("composer.sessionConfigMissing", { name: choice.name, missing: missingList }) : t("composer.sessionConfigUnavailable", { name: choice.name }) : choice.name;
-        const missingTag = !choice.unavailable && missingList ? t("composer.sessionConfigMissingTag", { missing: missingList }) : void 0;
-        configEntries.push({
-          id: "__cfg__:" + choice.id,
-          label: configRowLabel(text, sessionConfig.selectedId === choice.id, missingTag),
-          disabled: sessionConfig.disabled || !choice.selectable
-        });
-      }
-    } else {
-      configEntries.push({
-        id: "__cfg_unsupported__",
-        label: /* @__PURE__ */ (0, import_jsx_runtime71.jsx)("span", { className: "dchat-menu-item-name", children: t("composer.sessionConfigUnsupportedSource") }),
-        disabled: true
-      });
-    }
-    if (canManageConfigs) {
-      configEntries.push(
-        { type: "separator", id: "cfg-manage-sep" },
-        { id: "__manage_configs__", label: t("composer.manageSessionConfigs"), icon: /* @__PURE__ */ (0, import_jsx_runtime71.jsx)(import_dsh_client_ui_primitives40.IconPlusOutlineRegular, { size: 14 }) }
-      );
-    }
+    const built = buildSessionConfigMenuEntries(sessionConfig, { canManage: canManageConfigs, includeCheck: true, t });
+    const configEntries = [
+      ...built.items,
+      ...built.footer?.length ? [{ type: "separator", id: "cfg-manage-sep" }, ...built.footer] : []
+    ];
     const activeConfigLabel = activeConfigName ?? t("composer.sessionConfigDefault");
     footer.push({
       id: "__cfg_submenu__",
@@ -35812,12 +36014,33 @@ function closeSideQuestion(sessionId) {
 
 // session-dialogs.tsx
 var import_jsx_runtime73 = require("react/jsx-runtime");
+var SIDE_SCROLL_FOLLOW_THRESHOLD = 25;
+function resolveSideQuestionScrollFollow({
+  scrollTop,
+  previousScrollTop,
+  scrollHeight,
+  clientHeight,
+  following
+}) {
+  const distanceFromBottom = Math.max(0, scrollHeight - clientHeight - scrollTop);
+  if (scrollTop < previousScrollTop - 0.5 && distanceFromBottom > 1) return false;
+  if (distanceFromBottom <= SIDE_SCROLL_FOLLOW_THRESHOLD) return true;
+  return following;
+}
 function useSideQuestion(id, t) {
   const subscribe = (0, import_react74.useCallback)((listener) => subscribeSideQuestion(id, listener), [id]);
   const getSnapshot = (0, import_react74.useCallback)(() => getSideQuestion(id), [id]);
   const state = (0, import_react74.useSyncExternalStore)(subscribe, getSnapshot, getSnapshot);
   const inputRef = (0, import_react74.useRef)(null);
   const turnsRef = (0, import_react74.useRef)(null);
+  const followingRef = (0, import_react74.useRef)(true);
+  const lastScrollTopRef = (0, import_react74.useRef)(0);
+  const programmaticTopRef = (0, import_react74.useRef)(null);
+  const scrollContextRef = (0, import_react74.useRef)({
+    id: void 0,
+    visible: false,
+    turnId: void 0
+  });
   const [copiedId, setCopiedId] = (0, import_react74.useState)(null);
   const copyTimer = (0, import_react74.useRef)(void 0);
   const pending2 = Boolean(state?.turns.some((turn) => turn.status === "pending"));
@@ -35834,10 +36057,47 @@ function useSideQuestion(id, t) {
     inputRef.current?.focus({ preventScroll: true });
   }, [id, hasCard, collapsed]);
   (0, import_react74.useLayoutEffect)(() => {
-    if (!hasCard || collapsed) return;
+    const visible = Boolean(hasCard && !collapsed);
+    const prev = scrollContextRef.current;
+    const contextChanged = id !== prev.id || visible !== prev.visible || latestTurn?.id !== prev.turnId;
+    if (contextChanged) {
+      const shouldReset = id !== prev.id || visible && !prev.visible || latestTurn?.id !== prev.turnId;
+      scrollContextRef.current = { id, visible, turnId: latestTurn?.id };
+      if (shouldReset) {
+        followingRef.current = true;
+        lastScrollTopRef.current = 0;
+        programmaticTopRef.current = null;
+      }
+    }
+    if (!visible || !followingRef.current) return;
     const node2 = turnsRef.current;
-    if (node2) node2.scrollTop = node2.scrollHeight;
-  }, [hasCard, collapsed, state?.turns.length, latestTurn?.text, latestTurn?.status]);
+    if (!node2) return;
+    const targetTop = Math.max(0, node2.scrollHeight - node2.clientHeight);
+    if (Math.abs(node2.scrollTop - targetTop) >= 0.5) {
+      node2.scrollTop = targetTop;
+      lastScrollTopRef.current = node2.scrollTop;
+      programmaticTopRef.current = node2.scrollTop;
+    }
+  }, [id, hasCard, collapsed, state?.turns.length, latestTurn?.id, latestTurn?.text, latestTurn?.status]);
+  const handleTurnsScroll = () => {
+    const node2 = turnsRef.current;
+    if (!node2) return;
+    const top = node2.scrollTop;
+    const previousTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = top;
+    if (programmaticTopRef.current !== null && Math.abs(top - programmaticTopRef.current) < 1) {
+      programmaticTopRef.current = null;
+      return;
+    }
+    programmaticTopRef.current = null;
+    followingRef.current = resolveSideQuestionScrollFollow({
+      scrollTop: top,
+      previousScrollTop: previousTop,
+      scrollHeight: node2.scrollHeight,
+      clientHeight: node2.clientHeight,
+      following: followingRef.current
+    });
+  };
   (0, import_react74.useEffect)(() => {
     if (!id || !hasCard) return;
     const onKeyDown = (event2) => {
@@ -35923,7 +36183,7 @@ function useSideQuestion(id, t) {
           ] })
         ] }),
         !state.collapsed && /* @__PURE__ */ (0, import_jsx_runtime73.jsxs)("div", { className: "dchat-side-card-body", children: [
-          state.turns.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime73.jsx)("div", { ref: turnsRef, className: "dchat-side-turns", children: state.turns.map((turn) => /* @__PURE__ */ (0, import_jsx_runtime73.jsxs)("article", { className: "dchat-side-turn", "data-status": turn.status, children: [
+          state.turns.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime73.jsx)("div", { ref: turnsRef, className: "dchat-side-turns", onScroll: handleTurnsScroll, children: state.turns.map((turn) => /* @__PURE__ */ (0, import_jsx_runtime73.jsxs)("article", { className: "dchat-side-turn", "data-status": turn.status, children: [
             /* @__PURE__ */ (0, import_jsx_runtime73.jsxs)("div", { className: "dchat-side-turn-head", children: [
               /* @__PURE__ */ (0, import_jsx_runtime73.jsx)("span", { className: "dchat-side-turn-question", children: turn.question }),
               /* @__PURE__ */ (0, import_jsx_runtime73.jsxs)("div", { className: "dchat-side-turn-actions", children: [
@@ -37259,7 +37519,17 @@ function ChatSendRequestList({ sourceSessionId, requests, engines, ready, t }) {
     setBatchPending(true);
     setBatchError("");
     try {
-      const results = await Promise.allSettled(readyBatch.map(({ request: request3, target, text }) => postChatSend({ sourceSessionId, requestId: request3.id, action: "send", targetSessionId: target.id, text })));
+      const results = await Promise.allSettled(readyBatch.map(({ request: request3, target, text }) => {
+        const autoReturn = drafts.get(request3.id)?.autoReturn ?? readAutoReturnPreference();
+        return postChatSend({
+          sourceSessionId,
+          requestId: request3.id,
+          action: "send",
+          targetSessionId: target.id,
+          text,
+          ...autoReturn && target.engine !== "native" ? { autoReturn: true } : {}
+        });
+      }));
       const failed = results.find((result) => result.status === "rejected");
       if (failed) setBatchError(chatSendErrorMessage(failed.reason, t));
     } finally {
@@ -37310,13 +37580,21 @@ function ChatSendApproval({
   const id = (0, import_react80.useId)();
   const [localText, setLocalText] = (0, import_react80.useState)(request3.text);
   const [localSelectedId, setLocalSelectedId] = (0, import_react80.useState)("");
+  const [localAutoReturn, setLocalAutoReturn] = (0, import_react80.useState)(readAutoReturnPreference);
   const { pending: pending2, error, submit } = useChatSendAction(t);
   const text = draft?.text ?? localText;
   const selectedId = draft?.selectedId ?? localSelectedId;
+  const autoReturn = draft?.autoReturn ?? localAutoReturn;
   const target = chatSendTarget(request3.targets, selectedId);
   const blocked = !ready || pending2;
+  const hasCliTarget = request3.targets.some((row) => row.engine !== "native");
   const setText = (next) => onDraftChange ? onDraftChange({ text: next }) : setLocalText(next);
   const setTarget = (targetId) => onDraftChange ? onDraftChange({ selectedId: targetId }) : setLocalSelectedId(targetId);
+  const setAutoReturn = (next) => {
+    saveAutoReturnPreference(next);
+    if (onDraftChange) onDraftChange({ autoReturn: next });
+    else setLocalAutoReturn(next);
+  };
   return /* @__PURE__ */ (0, import_jsx_runtime79.jsxs)("section", { className: "dchat-approval dchat-chat-send", "data-chat-send": "request", "aria-labelledby": `${id}-heading`, "aria-busy": pending2, children: [
     /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("h3", { id: `${id}-heading`, children: t("chatSend.confirmTitle") }),
     /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("p", { className: "dchat-chat-send-detail", children: t("chatSend.requestedTarget", {
@@ -37367,6 +37645,19 @@ function ChatSendApproval({
       t("manualHandoff.outgoing"),
       /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("textarea", { rows: 3, "data-chat-send-draft": "", value: text, disabled: blocked, onChange: (event2) => setText(event2.target.value) })
     ] }),
+    hasCliTarget && /* @__PURE__ */ (0, import_jsx_runtime79.jsxs)("label", { className: "dchat-chat-send-option", title: t("chatSend.autoReturnHint"), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime79.jsx)(
+        "input",
+        {
+          type: "checkbox",
+          "data-chat-send-auto-return": "",
+          checked: autoReturn,
+          disabled: blocked || target?.engine === "native",
+          onChange: (event2) => setAutoReturn(event2.target.checked)
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("span", { children: t("chatSend.autoReturn") })
+    ] }),
     request3.targets.length === 1 && request3.targets[0].busy && !error && /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("p", { className: "dchat-chat-send-detail", role: "status", children: t("manualHandoff.targetBusy") }),
     error && /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("p", { className: "dchat-error", role: "alert", children: error }),
     /* @__PURE__ */ (0, import_jsx_runtime79.jsxs)("div", { className: "dchat-approval-actions", children: [
@@ -37390,7 +37681,14 @@ function ChatSendApproval({
           disabled: blocked || !target || !text.trim(),
           onClick: () => {
             if (!target || !text.trim()) return;
-            void submit({ sourceSessionId, requestId: request3.id, action: "send", targetSessionId: target.id, text });
+            void submit({
+              sourceSessionId,
+              requestId: request3.id,
+              action: "send",
+              targetSessionId: target.id,
+              text,
+              ...autoReturn && target.engine !== "native" ? { autoReturn: true } : {}
+            });
           },
           children: error ? t("manualHandoff.retry") : t("manualHandoff.confirm")
         }
@@ -37431,7 +37729,8 @@ function ChatSendCollaborationBar({
       /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("span", { className: "dchat-chat-send-bar-label", children: t("chatSend.collaborating") }),
       peers.map((peer) => {
         const label = engineLabel(engines, peer.engine);
-        const status = stateLabel(peer.state);
+        const baseStatus = stateLabel(peer.state);
+        const status = baseStatus && peer.autoReturn && peer.state === "running" ? `${baseStatus} \xB7 ${t("chatSend.autoReturnBadge")}` : baseStatus;
         const busy = busyPeerId === peer.id;
         const dotState = peer.state === "running" ? "ongoing" : peer.state === "done" ? "done" : peer.state === "error" ? "error" : void 0;
         const openTarget = () => {
@@ -38234,26 +38533,44 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
     sessionAccountId,
     sessionConfigId
   ]);
-  const liveConfig = liveSessionConfig(engines, blank ? null : session);
+  const liveConfig = (0, import_react81.useMemo)(() => liveSessionConfig(engines, blank ? null : session), [engines, blank, session]);
   const selectedConfigId = blank ? configId : session?.configId ?? "default";
-  const configChoices = blank ? sessionConfigs.map((choice) => ({ ...choice, ...sessionConfigAvailability(choice, draftEngineInfo?.id) })) : liveConfig.choices;
+  const draftEngineId = draftEngineInfo?.id;
+  const configChoices = (0, import_react81.useMemo)(() => blank ? sessionConfigs.map((choice) => ({ ...choice, ...sessionConfigAvailability(choice, draftEngineId) })) : liveConfig.choices, [blank, sessionConfigs, draftEngineId, liveConfig.choices]);
   const namedConfigDisabled = blank ? Boolean(pending2) || busy : configDisabled || !liveConfig.canSwitch;
   const hasAnyConfigs = (0, import_react81.useMemo)(() => engines.some((item) => item.profiles?.some((profile) => (profile.sessionConfigs?.length ?? 0) > 0)), [engines]);
-  const sessionConfigControl = {
+  const configBlockedReason = resolveSessionConfigBlockedReason({
+    blank,
+    selectedId: selectedConfigId,
+    choices: configChoices,
+    hasAnyConfigs,
+    busy,
+    pending: Boolean(pending2),
+    readOnly,
+    archived: Boolean(session?.archived),
+    canSwitchLive: liveConfig.canSwitch
+  });
+  const changeConfigRef = (0, import_react81.useRef)(() => {
+  });
+  changeConfigRef.current = (next) => {
+    if (namedConfigDisabled || next === selectedConfigId) return;
+    if (next !== "default" && !configChoices.some((choice) => choice.id === next && choice.selectable)) return;
+    if (blank) {
+      setError("");
+      selectDraftConfig(target.engine, cwd, next);
+    } else void perform("config", { configId: next });
+  };
+  const changeSessionConfig = (0, import_react81.useCallback)((next) => changeConfigRef.current(next), []);
+  const openConfig = (0, import_react81.useCallback)(() => setSettingsModal("configs"), []);
+  const sessionConfigControl = (0, import_react81.useMemo)(() => ({
     selectedId: selectedConfigId,
     choices: configChoices,
     hasAnyConfigs,
     disabled: namedConfigDisabled,
-    change: (next) => {
-      if (namedConfigDisabled || next === selectedConfigId) return;
-      if (next !== "default" && !configChoices.some((choice) => choice.id === next && choice.selectable)) return;
-      if (blank) {
-        setError("");
-        selectDraftConfig(target.engine, cwd, next);
-      } else void perform("config", { configId: next });
-    },
-    manage: () => setSettingsModal("configs")
-  };
+    blockedReason: configBlockedReason,
+    change: changeSessionConfig,
+    manage: openConfig
+  }), [selectedConfigId, configChoices, hasAnyConfigs, namedConfigDisabled, configBlockedReason, changeSessionConfig, openConfig]);
   const canStartParallel = !blank && capabilities.parallel === true;
   const commands = session?.updates?.some((item) => item.update?.sessionUpdate === "available_commands_update") ? activity.commands : projectActivity(preparation?.session?.updates ?? []).commands;
   const entries2 = commandEntries(commands).filter((item) => item.name.toLowerCase() !== "btw");
@@ -38464,8 +38781,8 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
   const stopCurrentTurn = (0, import_react81.useCallback)((sessionId, jobId) => stopRef.current(sessionId, jobId), []);
   const openMcp = (0, import_react81.useCallback)(() => setCommandDialog("mcp"), []);
   const currentAccountLabel = displayedAccount?.label || displayedAccount?.account;
-  const currentConfigName = selectedConfigId !== "default" ? configChoices.find((choice) => choice.id === selectedConfigId)?.name : void 0;
-  const currentPeerCount = chatSend?.peers?.length ?? 0;
+  const currentConfigName = resolveSessionConfigDisplayName(selectedConfigId, configChoices);
+  const currentPeers = chatSend?.peers;
   (0, import_react81.useEffect)(() => {
     if (!blank && id && session) {
       onSession({
@@ -38477,8 +38794,11 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
         handoffFrom: session.handoffFrom,
         handoffContext: session.handoffContext,
         accountLabel: currentAccountLabel,
+        configId: selectedConfigId,
         configName: currentConfigName,
-        peerCount: currentPeerCount,
+        sessionConfig: sessionConfigControl,
+        peers: currentPeers,
+        openConfig,
         openMcp
       });
     }
@@ -38492,8 +38812,11 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
     session?.handoffFrom,
     session?.handoffContext,
     currentAccountLabel,
+    selectedConfigId,
     currentConfigName,
-    currentPeerCount,
+    sessionConfigControl,
+    currentPeers,
+    openConfig,
     openMcp,
     onSession
   ]);
@@ -38643,16 +38966,6 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
         hidden: blank,
         "data-has-content": !blank && Boolean(allMessages.length || session?.handoffContext || session?.handoffFrom || activePromptEcho || waitingText || hasLiveActivity || busy || observed) || void 0,
         children: [
-          !blank && turnItems.length >= 2 && /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(
-            TurnNavigator,
-            {
-              items: turnItems,
-              activeTurn: resolvedActiveTurn,
-              busyTurn: null,
-              onNavigate: jumpToTurn,
-              t
-            }
-          ),
           /* @__PURE__ */ (0, import_jsx_runtime80.jsx)("div", { className: "dchat-transcript", "data-conversation-scroll": "", ref: transcript, tabIndex: 0, "aria-label": t("transcript"), onScroll: (event2) => {
             const node2 = event2.currentTarget;
             scrollTranscript(node2);
@@ -38794,7 +39107,19 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
               session?.stopReason === "cancelled" && /* @__PURE__ */ (0, import_jsx_runtime80.jsx)("span", { className: "dchat-status", role: "status", children: t("cancelled") })
             ] })
           ] }) }) }),
-          !blank && !followingTail && /* @__PURE__ */ (0, import_jsx_runtime80.jsx)("div", { className: ChatView_default.toBottomSlot, children: /* @__PURE__ */ (0, import_jsx_runtime80.jsx)("button", { type: "button", className: ChatView_default.toBottom + " dchat-to-bottom", "aria-label": t("transcript.toBottom"), onClick: returnToBottom, children: /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(import_dsh_client_ui_primitives47.IconChevronDownOutlineRegular, {}) }) })
+          !blank && /* @__PURE__ */ (0, import_jsx_runtime80.jsxs)("div", { className: "dchat-transcript-chrome", children: [
+            turnItems.length >= 2 && /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(
+              TurnNavigator,
+              {
+                items: turnItems,
+                activeTurn: resolvedActiveTurn,
+                busyTurn: null,
+                onNavigate: jumpToTurn,
+                t
+              }
+            ),
+            !followingTail && /* @__PURE__ */ (0, import_jsx_runtime80.jsx)("div", { className: ChatView_default.toBottomSlot, children: /* @__PURE__ */ (0, import_jsx_runtime80.jsx)("button", { type: "button", className: ChatView_default.toBottom + " dchat-to-bottom", "aria-label": t("transcript.toBottom"), onClick: returnToBottom, children: /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(import_dsh_client_ui_primitives47.IconChevronDownOutlineRegular, {}) }) })
+          ] })
         ]
       }
     ),
@@ -39576,7 +39901,16 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
         className: "dchat-account-modal",
         contentClassName: "dchat-account-modal-body",
         onClose: () => setSettingsModal(null),
-        children: /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(SessionConfigSettings, { active: true, engineSource, t })
+        children: /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(
+          SessionConfigSettings,
+          {
+            active: true,
+            sessionConfig: sessionConfigControl,
+            onApplied: () => setSettingsModal(null),
+            engineSource,
+            t
+          }
+        )
       }
     ),
     capabilitiesOpen && engineInfo?.features && /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(
@@ -41671,6 +42005,7 @@ function agentActivityItems(agents, openChild, t) {
       status,
       text: agent.name || agent.id,
       time: startedAt,
+      weight: status === "running" || status === "waiting" ? void 0 : 0,
       action: targetId ? { kind: "goto", onClick: () => openChild(targetId) } : void 0,
       details: {
         title: agent.name || agent.id,
@@ -41695,15 +42030,18 @@ function jobActivityItems(runtimeSummary, describeTool2, t) {
       location
     ].filter((line2) => Boolean(line2));
     const stop = runtimeSummary ? stopForRunningJob(runtimeSummary, tool) : void 0;
+    const statusText = typeof exitCode === "number" && Number.isSafeInteger(exitCode) && exitCode !== 0 ? t("activity.exitCode", { code: exitCode }) : void 0;
     return {
       id: jobItemId(tool, index2),
       status,
       text: label,
       time: time2,
+      weight: status === "running" ? void 0 : 0,
       action: { kind: "expand" },
       onStop: stop,
       details: {
         title: null,
+        statusText,
         description: description.length ? description : void 0
       }
     };
@@ -41882,12 +42220,390 @@ function createDirectSessionPanelController() {
 // SessionPanel.tsx
 var import_jsx_runtime86 = require("react/jsx-runtime");
 var noopContextMenu = () => ({ getTriggerProps: () => ({}) });
+var emptyEnvironments2 = [];
+var emptyUnavailableDirectories = /* @__PURE__ */ new Set();
+var subscribeNoop = () => () => {
+};
+var readEmptyEnvironments = () => emptyEnvironments2;
+var readEmptyUnavailableDirectories = () => emptyUnavailableDirectories;
+var ROOT_PATH = /^(?:[/\\]|[A-Za-z]:[/\\])$/;
+var REFRESH_THROTTLE_MS = 1e4;
+var JOB_HOVER_COMMAND_MAX_CHARS = 200;
 var ToggleView = SessionPanelToggle;
 var PanelView = SessionPanel;
-function folderBaseName(cwd) {
-  const trimmed = cwd.replace(/[\\/]+$/, "");
-  const parts = trimmed.split(/[\\/]/);
-  return parts.at(-1) || cwd;
+var fallbackUseWorkspaces = (select) => select({ items: [] });
+var fallbackUseWorkspaceAccess = () => false;
+var fallbackUseRemoteAccess = () => false;
+function folderParts(path, home) {
+  const shown = abbreviateHomePath(path, home);
+  const { directory, name } = pathPartsOf(shown);
+  const parent = ROOT_PATH.test(directory) ? directory : directory.replace(/[/\\]+$/, "");
+  return { shown, name: name || shown, parent };
+}
+function truncateJobCommand(command) {
+  if (command.length <= JOB_HOVER_COMMAND_MAX_CHARS) return command;
+  return `${command.slice(0, JOB_HOVER_COMMAND_MAX_CHARS)}\u2026`;
+}
+function mergeStream(head, tail) {
+  if (head === void 0 && tail === void 0) return void 0;
+  if (tail === void 0) return head;
+  if (head === void 0) return tail;
+  return `${head}
+\u2026
+${tail}`;
+}
+function combineExecutionOutput(execution) {
+  if (!execution) return void 0;
+  const combined = mergeStream(execution.output, execution.outputTail);
+  if (combined !== void 0) return combined;
+  const stdout = mergeStream(execution.stdout, execution.stdoutTail);
+  const stderr = mergeStream(execution.stderr, execution.stderrTail);
+  if (stdout && stderr) return `${stdout}
+${stderr}`;
+  return stdout ?? stderr;
+}
+function buildTerminalLabels(t, panelT) {
+  return {
+    commandLine: (n) => t("sessionPanel.commandLine", { n }),
+    signal: (signal) => String(signal),
+    exitCode: (code) => t("activity.exitCode", { code }),
+    noExitCode: t("sessionPanel.noExitCode"),
+    running: panelT("activity.status.running"),
+    failed: panelT("activity.status.failed"),
+    done: panelT("activity.status.done"),
+    copy: t("copy"),
+    copied: t("copied"),
+    noOutput: t("sessionPanel.noOutput"),
+    collapseAria: panelT("activity.fold.less"),
+    collapse: panelT("activity.fold.less"),
+    expandAria: () => panelT("activity.fold.more"),
+    expand: () => panelT("activity.fold.more")
+  };
+}
+function usePanelWorkspaceInspection({
+  sessionId,
+  cwd,
+  active,
+  busy
+}) {
+  const [state, setState] = (0, import_react86.useState)({ key: "", gitInfo: null, diffSummary: null });
+  const requestRef = (0, import_react86.useRef)(null);
+  const lastRefreshRef = (0, import_react86.useRef)({ key: "", at: 0 });
+  const prevBusyRef = (0, import_react86.useRef)(busy);
+  const key = `${sessionId}\0${cwd ?? ""}`;
+  const refresh = (0, import_react86.useCallback)((force = false) => {
+    if (!active || !cwd) return;
+    const now = Date.now();
+    if (!force && lastRefreshRef.current.key === key && now - lastRefreshRef.current.at < REFRESH_THROTTLE_MS) return;
+    lastRefreshRef.current = { key, at: now };
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    void (async () => {
+      try {
+        const info = await getGitBranches(cwd, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!info?.isGit) {
+          setState({ key, gitInfo: null, diffSummary: null });
+          return;
+        }
+        let diffSummary = null;
+        try {
+          const diff = await readForgeDiff(sessionId, "uncommitted", controller.signal);
+          if (controller.signal.aborted) return;
+          let additions = 0;
+          let deletions = 0;
+          for (const file of diff.files) {
+            additions += file.additions;
+            deletions += file.deletions;
+          }
+          diffSummary = { fileCount: diff.files.length, additions, deletions };
+        } catch {
+          if (controller.signal.aborted) return;
+          diffSummary = null;
+        }
+        setState({ key, gitInfo: info, diffSummary });
+      } catch {
+        if (!controller.signal.aborted) setState({ key, gitInfo: null, diffSummary: null });
+      }
+    })();
+  }, [active, cwd, key, sessionId]);
+  (0, import_react86.useEffect)(() => {
+    if (!active || !cwd) return () => {
+      requestRef.current?.abort();
+    };
+    refresh(true);
+    const onFocus = () => refresh(false);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh(false);
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      requestRef.current?.abort();
+    };
+  }, [active, cwd, refresh]);
+  (0, import_react86.useEffect)(() => {
+    const wasBusy = prevBusyRef.current;
+    prevBusyRef.current = busy;
+    if (wasBusy && !busy && active && cwd) refresh(true);
+  }, [active, busy, cwd, refresh]);
+  if (!cwd || state.key !== key) return { gitInfo: null, diffSummary: null };
+  return { gitInfo: state.gitInfo, diffSummary: state.diffSummary };
+}
+function PanelEnvironmentRow({
+  workspaceId,
+  title,
+  useWorkspaceAccess,
+  editWorkspace,
+  dismissOverlay,
+  panelT,
+  t
+}) {
+  const editable = useWorkspaceAccess(workspaceId, "workspace/rename") && Boolean(editWorkspace);
+  const name = workspaceDisplayTitle(title, t("sessionPanel.defaultWorkspace"));
+  return /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { "data-session-panel-row": "", "data-session-panel-environment": "", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { "data-row-part": "body", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "icon", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconCubeOutlineRegular, { size: 16 }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "content", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.Tooltip, { label: `${panelT("environment.label")}
+${name}`, side: "left", delayMs: 500, children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { tabIndex: 0, children: name }) }) })
+    ] }),
+    editable && editWorkspace && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "menu", className: "dchat-panel-env-action", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.Tooltip, { label: panelT("project.edit"), side: "bottom", align: "end", delayMs: 500, portal: true, children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+      "button",
+      {
+        type: "button",
+        "aria-label": panelT("project.edit"),
+        onClick: () => {
+          dismissOverlay();
+          editWorkspace(workspaceId);
+        },
+        children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconSettingsOutlineRegular, { size: 16 })
+      }
+    ) }) })
+  ] });
+}
+function PanelFolderRow({
+  sessionId,
+  workspaceId,
+  path,
+  home,
+  child,
+  otherCount,
+  unavailable,
+  unavailableOtherCount = 0,
+  expanded,
+  onPress,
+  useContextMenu,
+  renderFactorySlot,
+  browseFiles,
+  panelT,
+  t
+}) {
+  const { getTriggerProps } = useContextMenu();
+  const { shown, name, parent } = folderParts(path, home);
+  const target = {
+    kind: workspaceEntryTarget,
+    value: {
+      sessionId,
+      ...workspaceId ? { workspaceId } : {},
+      absolutePath: path,
+      entry: { directory: true, path: "", name },
+      openIn: () => browseFiles?.()
+    }
+  };
+  const tooltipHead = panelT(
+    child ? unavailable ? "folder.unavailable" : "folder.label" : unavailable ? "project.unavailable" : "project.label"
+  );
+  const hasOthers = Boolean(otherCount && otherCount > 0);
+  const attentionOthers = unavailableOtherCount > 0;
+  const content = /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)(import_jsx_runtime86.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "icon", "aria-hidden": "true", children: unavailable ? /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconWarningTriangleOutlineRegular, { size: 16 }) : /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconFolderCloseRegular, { size: 16 }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "content", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.Tooltip, { label: `${tooltipHead}
+${shown}`, side: "left", delayMs: 500, children: /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { className: "dchat-panel-folder", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { className: "dchat-panel-folder-name", children: name }),
+      unavailable && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { className: "dchat-panel-folder-badge dchat-panel-folder-badge-attention", "data-folder-badge": "unavailable", children: panelT("folder.unavailableTag") }),
+      hasOthers ? /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)(
+        "span",
+        {
+          className: attentionOthers ? "dchat-panel-folder-badge dchat-panel-folder-badge-attention" : "dchat-panel-folder-badge",
+          "data-folder-badge": "count",
+          "data-attention": attentionOthers ? "" : void 0,
+          children: [
+            "+",
+            otherCount
+          ]
+        }
+      ) : !unavailable && parent ? /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { className: "dchat-panel-folder-parent", children: parent }) : null
+    ] }) }) })
+  ] });
+  return /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)(
+    "div",
+    {
+      ...getTriggerProps(target, onPress ? { tabIndex: -1 } : void 0),
+      className: child ? "dchat-panel-folder-child" : void 0,
+      "data-session-panel-row": "",
+      "data-session-panel-folder": child ? "" : void 0,
+      "data-session-panel-project": child ? void 0 : "",
+      "data-unavailable": unavailable ? "" : void 0,
+      children: [
+        onPress ? /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+          "button",
+          {
+            type: "button",
+            "data-row-part": "body",
+            "aria-expanded": hasOthers ? Boolean(expanded) : void 0,
+            onClick: onPress,
+            children: content
+          }
+        ) : /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "body", children: content }),
+        renderFactorySlot && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "menu", children: renderFactorySlot("contextMenu.button", { target, label: t("sessionPanel.folderActions") }) })
+      ]
+    }
+  );
+}
+function PanelConfigRow({
+  configName,
+  sessionConfig,
+  openConfig,
+  dismissOverlay,
+  t
+}) {
+  const [open, setOpen] = (0, import_react86.useState)(false);
+  const rowRef = (0, import_react86.useRef)(null);
+  const buttonRef = (0, import_react86.useRef)(null);
+  const activeLabel = configName || t("composer.sessionConfigDefault");
+  if (sessionConfig) {
+    const { items, footer, selectedMenuId } = buildSessionConfigMenuEntries(sessionConfig, {
+      canManage: Boolean(sessionConfig.manage),
+      includeCheck: false,
+      t
+    });
+    return /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { ref: rowRef, "data-session-panel-row": "", "data-session-panel-config": "", "data-menu-open": open ? "" : void 0, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)(
+        "button",
+        {
+          ref: buttonRef,
+          type: "button",
+          "data-row-part": "body",
+          "aria-label": t("sessionPanel.configAria", { name: activeLabel }),
+          "aria-haspopup": "menu",
+          "aria-expanded": open,
+          onClick: () => setOpen((current) => !current),
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "icon", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconSlidersTwoOutlineRegular, { size: 16 }) }),
+            /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "content", children: t("composer.sessionConfig") })
+          ]
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { "data-row-part": "trailing", className: "dchat-panel-config-trailing", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { className: "dchat-panel-config-value", title: activeLabel, children: activeLabel }),
+        /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconChevronDownOutlineRegular, { size: 12, "aria-hidden": "true" })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+        import_dsh_client_ui_primitives48.Menu,
+        {
+          open,
+          portal: true,
+          dense: true,
+          side: "bottom",
+          align: "end",
+          minWidthFromAnchor: true,
+          className: "dchat-panel-menu-host",
+          listClassName: "dchat-panel-config-menu",
+          anchor: null,
+          anchorRef: rowRef,
+          isExternalTrigger: (node2) => Boolean(rowRef.current?.contains(node2)),
+          returnFocus: () => buttonRef.current,
+          selectedId: selectedMenuId,
+          items,
+          footer,
+          onClose: () => setOpen(false),
+          onSelect: (id) => {
+            setOpen(false);
+            if (id === "__manage_configs__") {
+              dismissOverlay();
+              sessionConfig.manage?.();
+              return;
+            }
+            if (id.startsWith("__cfg__:")) {
+              const next = id.slice("__cfg__:".length);
+              if (!sessionConfig.disabled && next !== sessionConfig.selectedId) {
+                dismissOverlay();
+                sessionConfig.change(next);
+              }
+            }
+          }
+        }
+      )
+    ] });
+  }
+  if (openConfig) {
+    return /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { "data-session-panel-row": "", "data-session-panel-config": "", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)(
+        "button",
+        {
+          type: "button",
+          "data-row-part": "body",
+          "aria-label": t("sessionPanel.openConfig"),
+          onClick: () => {
+            dismissOverlay();
+            openConfig();
+          },
+          children: [
+            /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "icon", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconSlidersTwoOutlineRegular, { size: 16 }) }),
+            /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "content", children: t("composer.sessionConfig") })
+          ]
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { "data-row-part": "trailing", className: "dchat-panel-config-trailing", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { className: "dchat-panel-config-value", title: activeLabel, children: activeLabel }),
+        /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconChevronRightOutlineRegular, { size: 14, "aria-hidden": "true" })
+      ] })
+    ] });
+  }
+  return /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { "data-session-panel-row": "", "data-session-panel-config": "", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { "data-row-part": "body", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "icon", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconSlidersTwoOutlineRegular, { size: 16 }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "content", children: t("composer.sessionConfig") })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "trailing", className: "dchat-panel-config-trailing", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { className: "dchat-panel-config-value", title: activeLabel, children: activeLabel }) })
+  ] });
+}
+function PanelBranchRow({
+  sessionId,
+  workspaceId,
+  gitInfo,
+  home,
+  useContextMenu,
+  renderFactorySlot,
+  browseFiles,
+  t
+}) {
+  const { getTriggerProps } = useContextMenu();
+  const nameRef = (0, import_react86.useRef)(null);
+  const marquee = (0, import_dsh_client_ui_primitives48.useHoverMarquee)(nameRef);
+  const { name, shown } = folderParts(gitInfo.root, home);
+  const branchText = gitInfo.current || (gitInfo.commit ? `${t("sessionPanel.detached")} \xB7 ${gitInfo.commit}` : t("sessionPanel.detached"));
+  const target = {
+    kind: workspaceEntryTarget,
+    value: {
+      sessionId,
+      ...workspaceId ? { workspaceId } : {},
+      absolutePath: gitInfo.root,
+      entry: { directory: true, path: "", name },
+      openIn: () => browseFiles?.()
+    }
+  };
+  return /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { ...getTriggerProps(target), "data-session-panel-row": "", "data-session-panel-branch": "", ...marquee, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { "data-row-part": "body", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "icon", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconGitBranchOutlineRegular, { size: 16 }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "content", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.Tooltip, { label: shown, side: "left", delayMs: 500, children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.MarqueeText, { ref: nameRef, tabIndex: 0, children: branchText }) }) })
+    ] }),
+    gitInfo.isWorktree && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "trailing", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { className: "dchat-panel-branch-note", children: t("sessionPanel.worktree") }) }),
+    renderFactorySlot && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "menu", children: renderFactorySlot("contextMenu.button", { target, label: t("sessionPanel.branchActions") }) })
+  ] });
 }
 function useToggleHooks(controller) {
   const useVisibility = (0, import_react86.useCallback)(
@@ -41940,9 +42656,26 @@ function DirectSessionPanel({
   openChild,
   openDirect,
   openNative,
+  useContextMenu,
+  renderFactorySlot,
+  useWorkspaces,
+  useWorkspaceAccess,
+  useRemoteAccess,
+  hostHome,
+  environmentsSource,
+  unavailableDirectoriesSource,
+  checkFolders,
+  editWorkspace,
+  diffController,
   t
 }) {
   const brandedId = (0, import_react86.useMemo)(() => brandString(sessionId), [sessionId]);
+  const [foldersChosen, setFoldersChosen] = (0, import_react86.useState)(null);
+  const [returningPeerId, setReturningPeerId] = (0, import_react86.useState)(null);
+  const resolvedContextMenu = useContextMenu ?? noopContextMenu;
+  const workspaceHook = useWorkspaces ?? fallbackUseWorkspaces;
+  const workspaceAccessHook = useWorkspaceAccess ?? fallbackUseWorkspaceAccess;
+  const remoteAccessHook = useRemoteAccess ?? fallbackUseRemoteAccess;
   const useVisibility = (0, import_react86.useCallback)(
     (select) => (0, import_react86.useSyncExternalStore)(controller.state.visibility.subscribe, () => select(controller.state.visibility.getSnapshot())),
     [controller]
@@ -41959,6 +42692,57 @@ function DirectSessionPanel({
     (select) => (0, import_react86.useSyncExternalStore)(controller.hub.items.subscribe, () => select(controller.hub.items.getSnapshot())),
     [controller]
   );
+  const dockable = (0, import_react86.useSyncExternalStore)(
+    controller.state.dockable.subscribe,
+    () => controller.state.dockable.getSnapshot().get(brandedId) === true
+  );
+  const panelActive = (0, import_react86.useSyncExternalStore)(
+    controller.state.visibility.subscribe,
+    () => presentationOf(dockable, controller.state.visibility.getSnapshot(), brandedId) !== "hidden"
+  );
+  const environments = (0, import_react86.useSyncExternalStore)(
+    environmentsSource?.subscribe ?? subscribeNoop,
+    environmentsSource?.getSnapshot ?? readEmptyEnvironments
+  );
+  const unavailableDirs = (0, import_react86.useSyncExternalStore)(
+    unavailableDirectoriesSource?.subscribe ?? subscribeNoop,
+    unavailableDirectoriesSource?.getSnapshot ?? readEmptyUnavailableDirectories
+  );
+  const matchedWorkspaceId = workspaceHook((snapshot2) => {
+    const matched = snapshot2.items.find((item) => item.sessionIds.includes(brandedId)) ?? (metadata?.cwd ? snapshot2.items.find((item) => sameCwd(item.path, metadata.cwd)) : void 0) ?? (metadata?.cwd ? snapshot2.items.find((item) => {
+      const resources = environments.find((env) => env.environmentId === item.defaultEnvironmentId)?.resources ?? [];
+      return resources.some((resource) => sameCwd(resource.path, metadata.cwd));
+    }) : void 0);
+    return matched?.workspaceId;
+  });
+  const environmentId = workspaceHook(
+    (snapshot2) => matchedWorkspaceId ? snapshot2.items.find((item) => item.workspaceId === matchedWorkspaceId)?.defaultEnvironmentId : void 0
+  );
+  const workspaceTitle = workspaceHook(
+    (snapshot2) => matchedWorkspaceId ? snapshot2.items.find((item) => item.workspaceId === matchedWorkspaceId)?.title : void 0
+  );
+  const otherFolders = (0, import_react86.useMemo)(() => {
+    if (!metadata?.cwd || !environmentId) return [];
+    const resources = environments.find((env) => env.environmentId === environmentId)?.resources ?? [];
+    return resources.map((resource) => resource.path).filter((path) => !sameCwd(path, metadata.cwd));
+  }, [environmentId, environments, metadata?.cwd]);
+  const folderResources = (0, import_react86.useMemo)(() => metadata?.cwd ? [{ kind: "dir", path: metadata.cwd }, ...otherFolders.map((path) => ({ kind: "dir", path }))] : [], [metadata?.cwd, otherFolders]);
+  const mayCheckFolders = remoteAccessHook("workspace/checkResources");
+  (0, import_react86.useEffect)(() => {
+    if (!panelActive || !mayCheckFolders || !checkFolders || folderResources.length === 0) return;
+    const check = () => checkFolders(folderResources);
+    check();
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  }, [checkFolders, folderResources, mayCheckFolders, panelActive]);
+  const unavailableOtherCount = otherFolders.filter((path) => unavailableDirs.has(path)).length;
+  const foldersExpanded = foldersChosen ?? unavailableOtherCount > 0;
+  const { gitInfo, diffSummary } = usePanelWorkspaceInspection({
+    sessionId,
+    cwd: metadata?.cwd,
+    active: panelActive,
+    busy: Boolean(runtimeSummary?.busy)
+  });
   const watchActivityItems = (0, import_react86.useCallback)((sid) => controller.hub.hold(sid), [controller]);
   const createProbeRef = (0, import_react86.useCallback)(
     (sid, probe) => controller.state.createProbeRef(sid, probe),
@@ -41966,6 +42750,11 @@ function DirectSessionPanel({
   );
   const closeOverlay = (0, import_react86.useCallback)((sid) => controller.state.closeOverlay(sid), [controller]);
   const panelT = (0, import_react86.useMemo)(() => createSessionPanelTranslator(t), [t]);
+  const terminalLabels = (0, import_react86.useMemo)(() => buildTerminalLabels(t, panelT), [t, panelT]);
+  const browseFiles = (0, import_react86.useMemo)(
+    () => diffController ? () => diffController.browseFiles() : void 0,
+    [diffController]
+  );
   const toolsById = (0, import_react86.useMemo)(() => {
     const map = /* @__PURE__ */ new Map();
     for (const [index2, tool] of (runtimeSummary?.tools ?? []).entries()) {
@@ -41978,24 +42767,120 @@ function DirectSessionPanel({
       const sectionOwner = owner;
       if (opts?.only === ENVIRONMENT_SECTION_ID2) {
         if (!metadata) return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { "data-slot": "" });
+        const peersDismiss = () => sectionOwner.dismissOverlay();
         return /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { "data-slot": "", children: [
+          matchedWorkspaceId && workspaceTitle !== void 0 && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+            PanelEnvironmentRow,
+            {
+              workspaceId: matchedWorkspaceId,
+              title: workspaceTitle,
+              useWorkspaceAccess: workspaceAccessHook,
+              editWorkspace,
+              dismissOverlay: peersDismiss,
+              panelT,
+              t
+            }
+          ),
+          metadata.cwd && /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)(import_jsx_runtime86.Fragment, { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+              PanelFolderRow,
+              {
+                sessionId,
+                path: metadata.cwd,
+                home: hostHome,
+                otherCount: otherFolders.length,
+                unavailable: unavailableDirs.has(metadata.cwd),
+                unavailableOtherCount,
+                expanded: foldersExpanded,
+                onPress: otherFolders.length > 0 ? () => setFoldersChosen(!foldersExpanded) : browseFiles ? () => {
+                  peersDismiss();
+                  browseFiles();
+                } : void 0,
+                useContextMenu: resolvedContextMenu,
+                renderFactorySlot,
+                browseFiles,
+                panelT,
+                t
+              }
+            ),
+            foldersExpanded && otherFolders.map((folderPath2) => /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+              PanelFolderRow,
+              {
+                sessionId,
+                workspaceId: matchedWorkspaceId,
+                path: folderPath2,
+                home: hostHome,
+                child: true,
+                unavailable: unavailableDirs.has(folderPath2),
+                useContextMenu: resolvedContextMenu,
+                renderFactorySlot,
+                browseFiles,
+                panelT,
+                t
+              },
+              folderPath2
+            ))
+          ] }),
+          gitInfo && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+            PanelBranchRow,
+            {
+              sessionId,
+              workspaceId: metadata.cwd && !sameCwd(gitInfo.root, metadata.cwd) ? matchedWorkspaceId : void 0,
+              gitInfo,
+              home: hostHome,
+              useContextMenu: resolvedContextMenu,
+              renderFactorySlot,
+              browseFiles,
+              t
+            }
+          ),
+          gitInfo && diffSummary !== null && /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { "data-session-panel-row": "", "data-session-panel-changes": "", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)(
+              "button",
+              {
+                type: "button",
+                "data-row-part": "body",
+                "aria-label": t("sessionPanel.openChanges"),
+                onClick: () => {
+                  peersDismiss();
+                  diffController?.openChanges();
+                },
+                children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "icon", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconFilesDiffOutlineRegular, { size: 16 }) }),
+                  /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "content", children: diffSummary.fileCount === 0 ? t("sessionPanel.localChanges") : t("sessionPanel.localChangesCount", { count: diffSummary.fileCount }) })
+                ]
+              }
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "trailing", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { className: "dchat-panel-diff-counts", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { className: "dchat-panel-diff-added", children: [
+                "+",
+                diffSummary.additions
+              ] }),
+              /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { className: "dchat-panel-diff-deleted", children: [
+                "\u2212",
+                diffSummary.deletions
+              ] })
+            ] }) })
+          ] }),
           metadata.engine && /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { "data-session-panel-row": "", children: [
             /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { "data-row-part": "body", children: [
               /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "icon", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconInfoOutlineRegular, { size: 16 }) }),
               /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "content", children: engineLabel(engines, metadata.engine) })
             ] }),
-            metadata.accountLabel && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "trailing", title: metadata.accountLabel, children: metadata.accountLabel })
+            metadata.accountLabel && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.Tooltip, { label: metadata.accountLabel, side: "left", delayMs: 500, children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "trailing", title: metadata.accountLabel, children: metadata.accountLabel }) })
           ] }),
-          metadata.cwd && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { "data-session-panel-row": "", title: metadata.cwd, children: /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { "data-row-part": "body", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "icon", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconFolderOpenOutlineRegular, { size: 16 }) }),
-            /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "content", children: folderBaseName(metadata.cwd) })
-          ] }) }),
-          /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { "data-session-panel-row": "", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { "data-row-part": "body", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "icon", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconSlidersTwoOutlineRegular, { size: 16 }) }),
-            /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "content", children: metadata.configName || t("composer.sessionConfigDefault") })
-          ] }) }),
+          /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+            PanelConfigRow,
+            {
+              configName: metadata.configName,
+              sessionConfig: metadata.sessionConfig,
+              openConfig: metadata.openConfig,
+              dismissOverlay: peersDismiss,
+              t
+            }
+          ),
           metadata.openMcp && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { "data-session-panel-row": "", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("button", { type: "button", "data-row-part": "body", onClick: () => {
-            sectionOwner.dismissOverlay();
+            peersDismiss();
             metadata.openMcp?.();
           }, children: [
             /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "icon", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconCordisPluginOutlineRegular, { size: 16 }) }),
@@ -42004,8 +42889,8 @@ function DirectSessionPanel({
         ] });
       }
       if (opts?.only === "collaboration") {
-        const peerCount = metadata?.peerCount ?? 0;
-        if (!metadata?.parentId && !metadata?.handoffFrom && peerCount === 0) {
+        const peers = metadata?.peers ?? [];
+        if (!metadata?.parentId && !metadata?.handoffFrom && peers.length === 0) {
           return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { "data-slot": "" });
         }
         return /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { "data-slot": "", children: [
@@ -42027,7 +42912,47 @@ function DirectSessionPanel({
               t
             }
           ) }),
-          peerCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { "data-session-panel-row": "", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "body", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "content", children: t("sessionPanel.peersCount", { count: peerCount }) }) }) })
+          peers.map((peer) => {
+            const dotState = peer.state === "running" ? "ongoing" : peer.state === "done" ? "done" : peer.state === "error" ? "error" : "idle";
+            const trailingLabel = peer.autoReturn && peer.state === "running" ? `${engineLabel(engines, peer.engine)} \xB7 ${t("chatSend.autoReturnBadge")}` : engineLabel(engines, peer.engine);
+            return /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { "data-session-panel-row": "", "data-session-panel-peer": peer.id, children: [
+              /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)(
+                "button",
+                {
+                  type: "button",
+                  "data-row-part": "body",
+                  onClick: () => {
+                    sectionOwner.dismissOverlay();
+                    if (peer.engine === "native") openNative?.(peer.targetId.slice("native:".length));
+                    else openDirect?.(peer.targetId);
+                  },
+                  children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "icon", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.StateDot, { size: 10, state: dotState }) }),
+                    /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { "data-row-part": "content", children: peer.title || peer.targetId })
+                  ]
+                }
+              ),
+              /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { "data-row-part": "trailing", children: [
+                peer.canReturn && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dchat-panel-peer-return",
+                    "data-session-panel-peer-return": peer.id,
+                    title: t("chatSend.returnReplyTitle"),
+                    disabled: Boolean(runtimeSummary?.busy) || returningPeerId === peer.id,
+                    onClick: () => {
+                      setReturningPeerId(peer.id);
+                      void postChatSend({ sourceSessionId: sessionId, action: "return", peerId: peer.id }).catch(() => {
+                      }).finally(() => setReturningPeerId((current) => current === peer.id ? null : current));
+                    },
+                    children: t("chatSend.returnReply")
+                  }
+                ),
+                /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { children: trailingLabel })
+              ] })
+            ] }, peer.id);
+          })
         ] });
       }
       return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { "data-slot": "" });
@@ -42039,6 +42964,21 @@ function DirectSessionPanel({
       const status = runningJobStatus(tool);
       const running = status === "running";
       const label = command || summary || title || t("permission.tool");
+      if (typeof import_dsh_client_ui_primitives48.TerminalBlock === "function") {
+        return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { className: "dchat-panel-job-content", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+          import_dsh_client_ui_primitives48.TerminalBlock,
+          {
+            command: label,
+            output: combineExecutionOutput(execution),
+            exitCode: running ? void 0 : execution?.exitCode,
+            running,
+            copyText: label,
+            runStateDot: false,
+            maxLines: Number.POSITIVE_INFINITY,
+            labels: terminalLabels
+          }
+        ) });
+      }
       return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { className: "dchat-panel-job-content", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
         CommandDetails,
         {
@@ -42056,10 +42996,38 @@ function DirectSessionPanel({
       if (!tool) return null;
       const { command } = describeTool(tool, t);
       if (!command) return null;
-      return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("pre", { className: "dchat-panel-job-cmd", children: command });
+      return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("code", { className: "dchat-panel-job-cmd", children: truncateJobCommand(command) });
     }
     return opts?.fallback ?? null;
-  }, [engines, metadata, openChild, openDirect, openNative, t, toolsById]);
+  }, [
+    browseFiles,
+    diffController,
+    diffSummary,
+    editWorkspace,
+    engines,
+    foldersExpanded,
+    gitInfo,
+    hostHome,
+    matchedWorkspaceId,
+    metadata,
+    openChild,
+    openDirect,
+    openNative,
+    otherFolders,
+    panelT,
+    renderFactorySlot,
+    resolvedContextMenu,
+    returningPeerId,
+    runtimeSummary?.busy,
+    sessionId,
+    t,
+    terminalLabels,
+    toolsById,
+    unavailableDirs,
+    unavailableOtherCount,
+    workspaceAccessHook,
+    workspaceTitle
+  ]);
   return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
     PanelView,
     {
@@ -42073,10 +43041,11 @@ function DirectSessionPanel({
       closeOverlay,
       moveSection: controller.moveSection,
       renderSlot,
-      useContextMenu: noopContextMenu,
+      useContextMenu: resolvedContextMenu,
       useMediaQuery: useDirectMediaQuery,
       t: panelT
-    }
+    },
+    sessionId
   );
 }
 
@@ -42130,7 +43099,7 @@ function readDraftConfigs() {
     return {};
   }
 }
-function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, renderFactorySlot, renderSlot, useContextMenu, workspaceSource, engineSource, diffController, renderRightbar, performanceSettings, submissionSettings, queueDock, questionComposer, composerControls, statusStore, nativeFailures, nativeSessions, useSessions, useSessionStatus, useWorkspaces, usePanelInfo, openDirect, openNative, t }) {
+function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, renderFactorySlot, renderSlot, useContextMenu, workspaceSource, hostHome, environmentsSource, unavailableDirectoriesSource, checkFolders, editWorkspace, engineSource, diffController, renderRightbar, performanceSettings, submissionSettings, queueDock, questionComposer, composerControls, statusStore, nativeFailures, nativeSessions, useSessions, useSessionStatus, useWorkspaces, useWorkspaceAccess, useRemoteAccess, usePanelInfo, openDirect, openNative, t }) {
   useVisualViewportSync();
   const BloomSwitcher = (0, import_react87.useSyncExternalStore)(bloomSwitcher.subscribe, bloomSwitcher.getSnapshot);
   const target = (0, import_react87.useSyncExternalStore)(navigation.subscribe, navigation.getSnapshot);
@@ -42240,9 +43209,13 @@ function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, re
     let width;
     let viewportHeight;
     let seatHeight;
+    let scrollbarGutter;
     let observedSeat = null;
+    let observedTranscript = null;
     const measure = () => {
       const seat2 = scroller.querySelector("[data-composer-seat]");
+      const transcript = scroller.querySelector("[data-conversation-scroll]");
+      const hasTranscriptBox = Boolean(transcript && transcript.offsetWidth > 0);
       const nextSeatHeight = seat2?.offsetHeight ?? 152;
       if (nextSeatHeight !== seatHeight) {
         seatHeight = nextSeatHeight;
@@ -42252,27 +43225,40 @@ function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, re
         viewportHeight = scroller.clientHeight;
         scroller.style.setProperty("--dsh-conversation-viewport-height", `${viewportHeight}px`);
       }
-      if (scroller.clientWidth !== width) {
-        width = scroller.clientWidth;
-        column.style.setProperty("--dsh-conversation-viewport-width", `${width}px`);
+      const nextScrollbarGutter = hasTranscriptBox ? Math.max(0, transcript.offsetWidth - transcript.clientWidth) : 0;
+      if (nextScrollbarGutter !== scrollbarGutter) {
+        scrollbarGutter = nextScrollbarGutter;
+        scroller.style.setProperty("--dchat-scrollbar-gutter", `${nextScrollbarGutter}px`);
+      }
+      const nextWidth = hasTranscriptBox ? transcript.clientWidth : scroller.clientWidth;
+      if (nextWidth !== width) {
+        width = nextWidth;
+        column.style.setProperty("--dsh-conversation-viewport-width", `${nextWidth}px`);
       }
     };
     const observer = new ResizeObserver(measure);
     observer.observe(scroller, { box: "border-box" });
-    const attachSeat = () => {
+    const attachObserved = () => {
       const seat2 = scroller.querySelector("[data-composer-seat]");
-      if (seat2 === observedSeat) return;
-      if (observedSeat) observer.unobserve(observedSeat);
-      observedSeat = seat2;
-      if (observedSeat) observer.observe(observedSeat);
+      if (seat2 !== observedSeat) {
+        if (observedSeat) observer.unobserve(observedSeat);
+        observedSeat = seat2;
+        if (observedSeat) observer.observe(observedSeat);
+      }
+      const transcript = scroller.querySelector("[data-conversation-scroll]");
+      if (transcript !== observedTranscript) {
+        if (observedTranscript) observer.unobserve(observedTranscript);
+        observedTranscript = transcript;
+        if (observedTranscript) observer.observe(observedTranscript, { box: "border-box" });
+      }
     };
-    attachSeat();
+    attachObserved();
     measure();
     const mutations = typeof MutationObserver === "undefined" ? void 0 : new MutationObserver(() => {
-      attachSeat();
+      attachObserved();
       measure();
     });
-    mutations?.observe(scroller, { childList: true, subtree: true });
+    mutations?.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
     return () => {
       observer.disconnect();
       mutations?.disconnect();
@@ -42386,7 +43372,7 @@ function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, re
                   }
                 }
               ),
-              /* @__PURE__ */ (0, import_jsx_runtime88.jsxs)("div", { ref: setColumn, className: ConversationRoot_default.body, "data-conversation-region": "chat", "data-conversation-content": "", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime88.jsxs)("div", { ref: setColumn, className: ConversationRoot_default.body, "data-conversation-region": "chat", "data-conversation-content": "", "data-conversation-variant": "main", children: [
                 /* @__PURE__ */ (0, import_jsx_runtime88.jsx)("div", { ref: setScroller, className: ConversationRoot_default.scrollBody + " dchat-scroll-body", children: /* @__PURE__ */ (0, import_jsx_runtime88.jsxs)("div", { className: "dchat-panel-frame", children: [
                   target.id && /* @__PURE__ */ (0, import_jsx_runtime88.jsx)("div", { className: ChatView_default.asideSlot, "data-chat-aside": "", children: /* @__PURE__ */ (0, import_jsx_runtime88.jsx)(
                     DirectSessionPanel,
@@ -42399,8 +43385,20 @@ function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, re
                       openChild: openChildSession,
                       openDirect,
                       openNative,
+                      useContextMenu,
+                      renderFactorySlot,
+                      useWorkspaces,
+                      useWorkspaceAccess,
+                      useRemoteAccess,
+                      hostHome,
+                      environmentsSource,
+                      unavailableDirectoriesSource,
+                      checkFolders,
+                      editWorkspace,
+                      diffController,
                       t
-                    }
+                    },
+                    target.id
                   ) }),
                   /* @__PURE__ */ (0, import_jsx_runtime88.jsx)(
                     SessionPane,
@@ -45133,6 +46131,25 @@ var en5 = {
   "sessionPanel.collaborationEmpty": "No linked sessions.",
   "sessionPanel.peersCount": "{count} linked session(s)",
   "sessionPanel.runningCount": "{count} running",
+  "sessionPanel.worktree": "Worktree",
+  "sessionPanel.detached": "Detached",
+  "sessionPanel.localChanges": "Local changes",
+  "sessionPanel.localChangesCount": "{count} changed",
+  "sessionPanel.folderActions": "Folder actions",
+  "sessionPanel.branchActions": "Branch directory actions",
+  "sessionPanel.openConfig": "Manage session configs",
+  "sessionPanel.configAria": "Session configuration: {name}",
+  "sessionPanel.configEmptyHint": "No named configs yet",
+  "sessionPanel.configBlockedBusy": "Switch after the current turn finishes",
+  "sessionPanel.configBlockedReadOnly": "Read-only or archived session",
+  "sessionPanel.configBlockedHistory": "Available once native history is saved",
+  "sessionPanel.openFiles": "Browse workspace files",
+  "sessionPanel.openChanges": "Open local changes",
+  "sessionPanel.folderMore": "+{count} more folder(s)",
+  "sessionPanel.noOutput": "No output",
+  "sessionPanel.noExitCode": "No exit code",
+  "sessionPanel.commandLine": "Command {n}",
+  "sessionPanel.defaultWorkspace": "Default workspace",
   "cmd.permission": "Permission",
   "cmd.model": "Model",
   "cmd.review": "Code review",
@@ -45458,6 +46475,9 @@ var en5 = {
   "chatSend.peerError": "Error",
   "chatSend.returnReply": "Return reply",
   "chatSend.returnReplyTitle": "Send the latest completed reply back to this conversation",
+  "chatSend.autoReturn": "Auto-return final reply when done",
+  "chatSend.autoReturnHint": "Returns one completed reply back to this session; skips errors or interrupted turns.",
+  "chatSend.autoReturnBadge": "Auto-return",
   "chatSend.unlink": "Disconnect",
   "chatSend.sendAll": "Send all ({count})",
   "chatSend.pendingCount": "{count} pending sends"
@@ -45581,6 +46601,25 @@ var zh5 = {
   "sessionPanel.collaborationEmpty": "\u6682\u65E0\u5173\u8054\u4F1A\u8BDD\u3002",
   "sessionPanel.peersCount": "{count} \u4E2A\u534F\u4F5C\u4F1A\u8BDD",
   "sessionPanel.runningCount": "{count} \u8FD0\u884C\u4E2D",
+  "sessionPanel.worktree": "Worktree",
+  "sessionPanel.detached": "\u6E38\u79BB\u5934\u6307\u9488",
+  "sessionPanel.localChanges": "\u672C\u5730\u6539\u52A8",
+  "sessionPanel.localChangesCount": "{count} \u4E2A\u6539\u52A8",
+  "sessionPanel.folderActions": "\u76EE\u5F55\u64CD\u4F5C",
+  "sessionPanel.branchActions": "\u5206\u652F\u76EE\u5F55\u64CD\u4F5C",
+  "sessionPanel.openConfig": "\u7BA1\u7406\u4F1A\u8BDD\u914D\u7F6E",
+  "sessionPanel.configAria": "\u4F1A\u8BDD\u914D\u7F6E\uFF1A{name}",
+  "sessionPanel.configEmptyHint": "\u6682\u65E0\u547D\u540D\u914D\u7F6E",
+  "sessionPanel.configBlockedBusy": "\u7B49\u5F85\u5F53\u524D\u56DE\u590D\u7ED3\u675F\u540E\u53EF\u5207\u6362",
+  "sessionPanel.configBlockedReadOnly": "\u53EA\u8BFB\u6216\u5DF2\u5F52\u6863\u4F1A\u8BDD\u4E0D\u53EF\u5207\u6362",
+  "sessionPanel.configBlockedHistory": "\u4FDD\u5B58\u539F\u751F\u5386\u53F2\u4E14\u65E0\u51B2\u7A81\u540E\u53EF\u5207\u6362",
+  "sessionPanel.openFiles": "\u67E5\u770B\u5DE5\u4F5C\u533A\u6587\u4EF6",
+  "sessionPanel.openChanges": "\u67E5\u770B\u672C\u5730\u6539\u52A8",
+  "sessionPanel.folderMore": "\u53E6\u6709 {count} \u4E2A\u76EE\u5F55",
+  "sessionPanel.noOutput": "\u65E0\u8F93\u51FA",
+  "sessionPanel.noExitCode": "\u65E0\u9000\u51FA\u7801",
+  "sessionPanel.commandLine": "\u547D\u4EE4 {n}",
+  "sessionPanel.defaultWorkspace": "\u9ED8\u8BA4\u5DE5\u4F5C\u533A",
   "cmd.permission": "\u6743\u9650",
   "cmd.model": "\u6A21\u578B",
   "cmd.review": "\u4EE3\u7801\u5BA1\u67E5",
@@ -46230,6 +47269,9 @@ var zh5 = {
   "chatSend.peerError": "\u51FA\u9519",
   "chatSend.returnReply": "\u56DE\u4F20",
   "chatSend.returnReplyTitle": "\u628A\u5BF9\u65B9\u672C\u8F6E\u6700\u7EC8\u56DE\u590D\u56DE\u4F20\u5230\u5F53\u524D\u4F1A\u8BDD",
+  "chatSend.autoReturn": "\u5B8C\u6210\u540E\u81EA\u52A8\u56DE\u4F20\u6700\u7EC8\u56DE\u590D",
+  "chatSend.autoReturnHint": "\u5BF9\u65B9\u672C\u8F6E\u6B63\u5E38\u5B8C\u6210\u540E\u81EA\u52A8\u628A\u6700\u7EC8\u56DE\u590D\u9001\u56DE\u5F53\u524D\u4F1A\u8BDD\uFF1B\u51FA\u9519\u6216\u4E2D\u65AD\u65F6\u4E0D\u4F1A\u81EA\u52A8\u56DE\u4F20\u3002",
+  "chatSend.autoReturnBadge": "\u81EA\u52A8\u56DE\u4F20",
   "chatSend.unlink": "\u65AD\u5F00\u534F\u4F5C",
   "chatSend.sendAll": "\u5168\u90E8\u53D1\u9001\uFF08{count}\uFF09",
   "chatSend.pendingCount": "{count} \u6761\u5F85\u786E\u8BA4\u53D1\u9001"
@@ -47028,15 +48070,185 @@ summary.dchat-profile-group-label:hover {
   color: var(--dsw-alias-state-error-primary) !important;
 }
 
+.dchat-config-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.dchat-config-subtitle {
+  flex: 1 1 200px;
+  min-width: 0;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.dchat-config-session-hint {
+  margin: 0;
+  padding: 7px 11px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md, 8px);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.dchat-config-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .dchat-config-card {
-  align-items: flex-start;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l2));
+  border-radius: var(--dsw-radius-xl, 12px);
+  background: var(--dsw-alias-settings-card-fill, transparent);
+  min-width: 0;
+}
+
+.dchat-config-card--default {
+  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 55%, var(--dsw-alias-settings-card-fill, transparent));
+}
+
+.dchat-config-card[data-selected] {
+  border-color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 5%, var(--dsw-alias-settings-card-fill, transparent));
+}
+
+.dchat-config-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.dchat-config-card-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.dchat-config-card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.dchat-config-active-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.dchat-config-card-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+}
+
+.dchat-config-use-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.dchat-config-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .dchat-config-icon-btn:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+
+  .dchat-config-icon-btn--danger:hover:not(:disabled) {
+    color: var(--dsw-alias-state-error-primary);
+    background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  }
+}
+
+.dchat-config-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.dchat-config-default-desc,
+.dchat-config-empty-preset,
+.dchat-config-empty-hint {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.dchat-config-empty-preset,
+.dchat-config-empty-hint {
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.dchat-config-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l2));
+  border-radius: var(--dsw-radius-xl, 12px);
+  background: var(--dsw-alias-settings-card-fill, transparent);
+}
+
+.dchat-config-editor--modal {
+  padding: 2px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .dchat-config-meta-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-top: 4px;
+  gap: 5px;
   min-width: 0;
 }
 
@@ -50781,6 +51993,15 @@ html [data-sidebar-drawer] .dchat-title {
 .dchat-chat-send input { accent-color: var(--dsw-alias-state-business-primary); }
 .dchat-chat-send label:has(input:disabled) { cursor: default; }
 .dchat-chat-send .dchat-chat-send-detail { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.dchat-chat-send .dchat-chat-send-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  user-select: none;
+}
 .dchat-chat-send .dchat-review-argument { margin-top: 0; }
 
 .dchat-chat-send-bar-wrap {
@@ -53305,7 +54526,429 @@ html[data-eva-magi] .dchat-agent-menu {
 `;
 
 // session-panel.css
-var session_panel_default = '.dchat-panel-frame {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 0;\n  min-width: 0;\n  min-height: 0;\n}\n\n.dchat-scroll-body:has([data-session-panel-moving]) {\n  transition: padding-inline-end 160ms cubic-bezier(0.4, 0, 0.2, 1);\n}\n\n.dchat-panel-handoff-row {\n  padding-block: 4px;\n}\n\n.dchat-panel-job-content {\n  max-height: 240px;\n  overflow: auto;\n  font-size: 12px;\n}\n\n.dchat-panel-job-cmd {\n  margin: 4px 0 0;\n  padding: 4px 6px;\n  border-radius: var(--dsw-radius-xs, 4px);\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-secondary);\n  font-family: var(--dsw-font-mono, ui-monospace, monospace);\n  font-size: 11px;\n  line-height: 1.4;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  max-height: 140px;\n  overflow: auto;\n}\n\n/* Native QuotePreview chips inside composer and sent user bubbles */\n.dchat-composer-quotes {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 6px;\n  padding: 2px 4px 6px;\n}\n\n.dchat-user-quoted {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: baseline;\n  gap: 4px;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n}\n\n/* Quick Ask (/btw) dedicated non-blocking drawer above composer */\n.dchat-side-card {\n  flex: none;\n  margin: 0 auto 8px;\n  width: min(100%, var(--dsh-composer-card-max-width, 760px));\n  max-width: calc(100% - 24px);\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-xl, 12px);\n  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base));\n  box-shadow: var(--dsw-elevation-panel, 0 4px 16px rgba(0, 0, 0, 0.1));\n  overflow: hidden;\n  box-sizing: border-box;\n}\n\n.dchat-side-card-header {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 7px 10px;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l3));\n}\n\n.dchat-side-card[data-collapsed="true"] .dchat-side-card-header {\n  border-bottom: none;\n}\n\n.dchat-side-card-title {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n  flex: 1 1 0;\n}\n\n.dchat-side-card-badge {\n  flex: none;\n  padding: 1px 6px;\n  border-radius: 999px;\n  background: var(--dsw-alias-interactive-bg-hover);\n  color: var(--dsw-alias-label-primary);\n  font-size: 11px;\n  font-weight: 600;\n}\n\n.dchat-side-card-question {\n  font-size: 12px;\n  color: var(--dsw-alias-label-secondary);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dchat-side-card-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  flex: none;\n}\n\n.dchat-side-card-body {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding: 8px 10px 10px;\n}\n\n.dchat-side-turns {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  max-height: min(36dvh, 320px);\n  overflow: auto;\n  overflow-wrap: anywhere;\n  padding-right: 2px;\n}\n\n.dchat-side-turn {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  padding-bottom: 8px;\n  border-bottom: 0.5px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l3));\n}\n\n.dchat-side-turn:last-child {\n  padding-bottom: 0;\n  border-bottom: none;\n}\n\n.dchat-side-turn-head {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.dchat-side-turn-question {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary);\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n}\n\n.dchat-side-turn-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 2px;\n  flex: none;\n}\n\n.dchat-side-card .dchat-side-answer {\n  max-height: none;\n  overflow: visible;\n  font-size: 13px;\n}\n\n.dchat-side-status,\n.dchat-side-error {\n  margin: 2px 0 0;\n  font-size: 12px;\n}\n\n.dchat-side-form {\n  display: flex;\n  align-items: flex-end;\n  gap: 6px;\n  padding: 6px 8px;\n  border: 0.5px solid var(--dsw-alias-border-l3);\n  border-radius: var(--dsw-radius-lg, 10px);\n  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-base));\n}\n\n.dchat-side-form:focus-within {\n  border-color: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));\n}\n\n.dchat-side-input {\n  flex: 1 1 0;\n  min-width: 0;\n  max-height: 96px;\n  margin: 0;\n  padding: 2px 0;\n  border: none;\n  outline: none;\n  resize: none;\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font: inherit;\n  font-size: 13px;\n  line-height: 1.45;\n}\n\n.dchat-side-input::placeholder {\n  color: var(--dsw-alias-label-tertiary);\n}\n\n.dchat-side-input:disabled {\n  opacity: 0.65;\n}\n\n/* Native QuoteSelection pill fixed positioning wrapper */\n.dchat-quote-pill {\n  position: fixed;\n  z-index: 60;\n  pointer-events: auto;\n}\n\n@media (max-width: 640px) {\n  .dchat-side-card {\n    max-width: calc(100% - 16px);\n  }\n}\n';
+var session_panel_default = `.dchat-panel-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Keep .dchat-transcript's vertical scrollbar pinned to the far right edge of
+   the pane (matching native DSH's .scrollBody). Apply --dsh-chat-end-inset
+   inside .dchat-transcript and on sibling composer/chrome layers instead of
+   padding the outer non-scrolling .dchat-scroll-body. */
+.dchat:not([data-blank]) .dchat-scroll-body {
+  padding-inline-end: 0;
+}
+
+.dchat:not([data-blank]) .dchat-transcript {
+  box-sizing: border-box;
+  padding-inline-end: var(--dsh-chat-end-inset, 0px);
+  --dsh-scrollbar-track-margin: 2px;
+}
+
+/* Native .composerSeat resets --dsh-chat-end-inset to initial because native
+   .scrollBody already pads it. Re-inherit on the seat so the composer shifts
+   with the transcript and matches its scrollbar axis, then reset on direct
+   children to preserve subtree restyle isolation. */
+.dchat:not([data-blank]) .dchat-input-region[data-composer-seat] {
+  --dsh-chat-end-inset: inherit;
+  box-sizing: border-box;
+  padding-inline-end: calc(var(--dsh-chat-end-inset, 0px) + var(--dchat-scrollbar-gutter, 0px));
+}
+
+.dchat:not([data-blank]) .dchat-input-region[data-composer-seat] > * {
+  --dsh-chat-end-inset: initial;
+}
+
+.dchat-transcript-chrome {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inset-inline-end: calc(var(--dsh-chat-end-inset, 0px) + var(--dchat-scrollbar-gutter, 0px));
+  pointer-events: none;
+}
+
+.dchat-panel-frame > [data-chat-aside] {
+  right: var(--dchat-scrollbar-gutter, 0px);
+  inset-inline-end: var(--dchat-scrollbar-gutter, 0px);
+  margin-inline-end: 0;
+}
+
+.dchat-panel-frame:has([data-session-panel-moving]) :is(
+  .dchat-transcript,
+  .dchat-input-region[data-composer-seat]
+) {
+  transition: padding-inline-end 160ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.dchat-panel-frame:has([data-session-panel-moving]) .dchat-transcript-chrome {
+  transition: inset-inline-end 160ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dchat-panel-frame:has([data-session-panel-moving]) :is(
+    .dchat-transcript,
+    .dchat-input-region[data-composer-seat],
+    .dchat-transcript-chrome
+  ) {
+    transition: none;
+  }
+}
+
+.dchat-panel-handoff-row {
+  padding-block: 4px;
+}
+
+.dchat-panel-folder {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dchat-panel-folder-name {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dchat-panel-folder-parent {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+.dchat-panel-folder-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dchat-panel-folder-badge-attention {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+[data-session-panel-row][data-unavailable] [data-row-part="icon"] {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+[data-session-panel-environment] > .dchat-panel-env-action {
+  opacity: 1;
+}
+
+.dchat-panel-menu-host {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.dchat-panel-config-trailing {
+  max-width: 55%;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.dchat-panel-config-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+[data-session-panel-config][data-menu-open] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.dchat-panel-config-menu {
+  min-width: 220px;
+  max-width: 320px;
+}
+
+.dchat-panel-peer-return {
+  flex: none;
+  padding: 1px 6px;
+  border: 0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .dchat-panel-peer-return:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.dchat-panel-peer-return:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dchat-panel-folder-child {
+  padding-inline-start: 16px;
+}
+
+.dchat-panel-branch-note {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.dchat-panel-diff-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dchat-panel-diff-added {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.dchat-panel-diff-deleted {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.dchat-panel-job-content {
+  max-height: 240px;
+  overflow: auto;
+  font-size: 12px;
+}
+
+.dchat-panel-job-cmd {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  margin: 4px 0 0;
+  padding: 4px 6px;
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+}
+
+/* Native QuotePreview chips inside composer and sent user bubbles */
+.dchat-composer-quotes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 6px;
+}
+
+.dchat-user-quoted {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Quick Ask (/btw) dedicated non-blocking drawer above composer */
+.dchat-side-card {
+  flex: none;
+  margin: 0 auto 8px;
+  width: min(100%, var(--dsh-composer-card-max-width, 760px));
+  max-width: calc(100% - 24px);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-xl, 12px);
+  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base));
+  box-shadow: var(--dsw-elevation-panel, 0 4px 16px rgba(0, 0, 0, 0.1));
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.dchat-side-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l3));
+}
+
+.dchat-side-card[data-collapsed="true"] .dchat-side-card-header {
+  border-bottom: none;
+}
+
+.dchat-side-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.dchat-side-card-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dchat-side-card-question {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dchat-side-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.dchat-side-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 10px;
+}
+
+.dchat-side-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: min(36dvh, 320px);
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior-y: contain;
+  overflow-wrap: anywhere;
+  padding-right: 2px;
+}
+
+.dchat-side-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l3));
+}
+
+.dchat-side-turn:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.dchat-side-turn-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dchat-side-turn-question {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dchat-side-turn-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.dchat-side-card .dchat-side-answer {
+  max-height: none;
+  overflow: visible;
+  font-size: 13px;
+}
+
+.dchat-side-status,
+.dchat-side-error {
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+
+.dchat-side-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-lg, 10px);
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-base));
+}
+
+.dchat-side-form:focus-within {
+  border-color: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+.dchat-side-input {
+  flex: 1 1 0;
+  min-width: 0;
+  max-height: 96px;
+  margin: 0;
+  padding: 2px 0;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.dchat-side-input::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.dchat-side-input:disabled {
+  opacity: 0.65;
+}
+
+/* Native QuoteSelection pill fixed positioning wrapper */
+.dchat-quote-pill {
+  position: fixed;
+  z-index: 60;
+  pointer-events: auto;
+}
+
+@media (max-width: 640px) {
+  .dchat-side-card {
+    max-width: calc(100% - 16px);
+  }
+}
+`;
 
 // workspace-picker.css
 var workspace_picker_default = ".dchat-workspace-picker {\n  min-width: 0;\n}\n\n.dchat-workspace-trigger {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  max-width: min(100%, 360px);\n  min-height: 28px;\n  padding: 0 8px;\n  border: 0;\n  border-radius: var(--dsw-radius-sm);\n  background: transparent;\n  color: var(--dsw-alias-label-primary);\n  font-family: inherit;\n  font-size: 13px;\n  font-weight: 500;\n  line-height: 20px;\n  cursor: pointer;\n}\n\n.dchat-workspace-trigger:not(:disabled):hover,\n.dchat-workspace-trigger[aria-expanded='true'] {\n  background: var(--dsw-alias-interactive-bg-hover);\n}\n\n.dchat-workspace-trigger:disabled {\n  cursor: default;\n}\n\n.dchat-workspace-trigger > svg {\n  flex: none;\n}\n\n.dchat-workspace-selection {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.dchat-workspace-chevron {\n  color: var(--dsw-alias-label-caption);\n}\n";
@@ -53659,6 +55302,15 @@ function apply(ctx) {
       startNative,
       instantHandoff,
       workspaceSource,
+      hostHome: ctx.get("remote")?.$host.home,
+      environmentsSource: ctx.workspaces.environments,
+      unavailableDirectoriesSource: ctx.workspaces.unavailableDirectories,
+      checkFolders: (resources) => {
+        void ctx.workspaces.checkResources(resources);
+      },
+      editWorkspace: (workspaceId) => {
+        ctx.uiWorkspace.editProject(workspaceId);
+      },
       diffController,
       renderRightbar,
       queueDock,

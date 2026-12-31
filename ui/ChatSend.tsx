@@ -5,7 +5,9 @@ import {
   chatSendErrorMessage,
   chatSendRequestedLabel,
   chatSendTarget,
+  readAutoReturnPreference,
   readyChatSendBatch,
+  saveAutoReturnPreference,
   type ChatSendAction,
   type ChatSendDraft,
   type ChatSendPeer,
@@ -104,8 +106,17 @@ export function ChatSendRequestList({ sourceSessionId, requests, engines, ready,
     setBatchPending(true)
     setBatchError('')
     try {
-      const results = await Promise.allSettled(readyBatch.map(({ request, target, text }) =>
-        postChatSend({ sourceSessionId, requestId: request.id, action: 'send', targetSessionId: target.id, text })))
+      const results = await Promise.allSettled(readyBatch.map(({ request, target, text }) => {
+        const autoReturn = drafts.get(request.id)?.autoReturn ?? readAutoReturnPreference()
+        return postChatSend({
+          sourceSessionId,
+          requestId: request.id,
+          action: 'send',
+          targetSessionId: target.id,
+          text,
+          ...(autoReturn && target.engine !== 'native' ? { autoReturn: true } : {}),
+        })
+      }))
       const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
       if (failed) setBatchError(chatSendErrorMessage(failed.reason, t))
     } finally {
@@ -143,14 +154,22 @@ export function ChatSendApproval({
   const id = useId()
   const [localText, setLocalText] = useState(request.text)
   const [localSelectedId, setLocalSelectedId] = useState('')
+  const [localAutoReturn, setLocalAutoReturn] = useState(readAutoReturnPreference)
   const { pending, error, submit } = useChatSendAction(t)
   const text = draft?.text ?? localText
   const selectedId = draft?.selectedId ?? localSelectedId
+  const autoReturn = draft?.autoReturn ?? localAutoReturn
   const target = chatSendTarget(request.targets, selectedId)
   const blocked = !ready || pending
+  const hasCliTarget = request.targets.some(row => row.engine !== 'native')
 
   const setText = (next: string) => onDraftChange ? onDraftChange({ text: next }) : setLocalText(next)
   const setTarget = (targetId: string) => onDraftChange ? onDraftChange({ selectedId: targetId }) : setLocalSelectedId(targetId)
+  const setAutoReturn = (next: boolean) => {
+    saveAutoReturnPreference(next)
+    if (onDraftChange) onDraftChange({ autoReturn: next })
+    else setLocalAutoReturn(next)
+  }
 
   return <section className="dchat-approval dchat-chat-send" data-chat-send="request" aria-labelledby={`${id}-heading`} aria-busy={pending}>
     <h3 id={`${id}-heading`}>{t('chatSend.confirmTitle')}</h3>
@@ -184,6 +203,11 @@ export function ChatSendApproval({
       {t('manualHandoff.outgoing')}
       <textarea rows={3} data-chat-send-draft="" value={text} disabled={blocked} onChange={event => setText(event.target.value)} />
     </label>
+    {hasCliTarget && <label className="dchat-chat-send-option" title={t('chatSend.autoReturnHint')}>
+      <input type="checkbox" data-chat-send-auto-return="" checked={autoReturn}
+        disabled={blocked || target?.engine === 'native'} onChange={event => setAutoReturn(event.target.checked)} />
+      <span>{t('chatSend.autoReturn')}</span>
+    </label>}
     {request.targets.length === 1 && request.targets[0].busy && !error && <p className="dchat-chat-send-detail" role="status">{t('manualHandoff.targetBusy')}</p>}
     {error && <p className="dchat-error" role="alert">{error}</p>}
     <div className="dchat-approval-actions">
@@ -192,7 +216,14 @@ export function ChatSendApproval({
       <Button size="sm" variant="primary" data-chat-send-action="send" disabled={blocked || !target || !text.trim()}
         onClick={() => {
           if (!target || !text.trim()) return
-          void submit({ sourceSessionId, requestId: request.id, action: 'send', targetSessionId: target.id, text })
+          void submit({
+            sourceSessionId,
+            requestId: request.id,
+            action: 'send',
+            targetSessionId: target.id,
+            text,
+            ...(autoReturn && target.engine !== 'native' ? { autoReturn: true } : {}),
+          })
         }}>{error ? t('manualHandoff.retry') : t('manualHandoff.confirm')}</Button>
     </div>
   </section>
@@ -243,7 +274,10 @@ export function ChatSendCollaborationBar({
       <span className="dchat-chat-send-bar-label">{t('chatSend.collaborating')}</span>
       {peers.map(peer => {
         const label = engineLabel(engines, peer.engine)
-        const status = stateLabel(peer.state)
+        const baseStatus = stateLabel(peer.state)
+        const status = baseStatus && peer.autoReturn && peer.state === 'running'
+          ? `${baseStatus} · ${t('chatSend.autoReturnBadge')}`
+          : baseStatus
         const busy = busyPeerId === peer.id
         const dotState = peer.state === 'running' ? 'ongoing' : peer.state === 'done' ? 'done' : peer.state === 'error' ? 'error' : undefined
         const openTarget = () => {

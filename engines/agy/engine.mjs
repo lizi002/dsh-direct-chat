@@ -174,7 +174,7 @@ const engine = {
     if (profileId === "default" && historyProfileId === "default" && nativeUuid.test(remoteId)) return ["agy", "--conversation", remoteId];
   },
   composerVersion: 2,
-  transcriptVersion: 12,
+  transcriptVersion: 13,
   summarize: summarizeViaAgyCli,
   isolation: {
     env: (dir) => agyPrivateEnv(dir),

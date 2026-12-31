@@ -2232,6 +2232,15 @@ html [data-sidebar-drawer] .dchat-title {
 .dchat-chat-send input { accent-color: var(--dsw-alias-state-business-primary); }
 .dchat-chat-send label:has(input:disabled) { cursor: default; }
 .dchat-chat-send .dchat-chat-send-detail { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.dchat-chat-send .dchat-chat-send-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  user-select: none;
+}
 .dchat-chat-send .dchat-review-argument { margin-top: 0; }
 
 .dchat-chat-send-bar-wrap {

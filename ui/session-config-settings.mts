@@ -1,6 +1,24 @@
 import { isMcpEngine, mcpEngines, type McpEngine } from '../shared/session-config-mcp.mjs'
 
 export type Binding = McpEngine | 'engine'
+export type SessionConfigBlockedReason = 'unsupported' | 'empty' | 'busy' | 'readOnly' | 'history'
+export type SessionConfigChoiceItem = {
+  id: string
+  name: string
+  unavailable?: boolean
+  selectable: boolean
+  missingMcpServers?: readonly string[]
+}
+export type SessionConfigOptionDescriptor = {
+  id: string
+  configId: string
+  kind: 'missing-selected' | 'default' | 'choice'
+  name: string
+  active: boolean
+  disabled: boolean
+  unavailable?: boolean
+  missingMcpServers?: readonly string[]
+}
 type Resources = { name: string; skills: string[]; mcpServers: string[] }
 export type Config = Resources & { id: string; readOnly: boolean; mcpBindings?: Record<string, Binding> }
 export type Draft = Resources & { id?: string; mcpBindings: Record<string, Binding> }
@@ -87,6 +105,77 @@ export function sessionConfigButtonLabel(
   if (!selectedId || selectedId === 'default') return accountLabel
   const name = choices?.find(choice => choice.id === selectedId)?.name ?? selectedId
   return `${accountLabel} · ${name}`
+}
+
+export function resolveSessionConfigBlockedReason(input: {
+  blank: boolean
+  selectedId: string
+  choices: readonly SessionConfigChoiceItem[]
+  hasAnyConfigs: boolean
+  busy: boolean
+  pending: boolean
+  readOnly: boolean
+  archived: boolean
+  canSwitchLive: boolean
+}): SessionConfigBlockedReason | undefined {
+  if (input.blank) {
+    if (input.pending || input.busy) return 'busy'
+    if (input.choices.length === 0 && input.selectedId === 'default') return input.hasAnyConfigs ? 'unsupported' : 'empty'
+    return undefined
+  }
+  if (input.archived || input.readOnly) return 'readOnly'
+  if (input.busy || input.pending) return 'busy'
+  if (input.choices.length === 0 && input.selectedId === 'default') return input.hasAnyConfigs ? 'unsupported' : 'empty'
+  if (!input.canSwitchLive) return 'history'
+  return undefined
+}
+
+export function resolveSessionConfigDisplayName(
+  selectedId: string | undefined,
+  choices: readonly { id: string; name: string }[],
+): string | undefined {
+  if (!selectedId || selectedId === 'default') return undefined
+  return choices.find(choice => choice.id === selectedId)?.name ?? selectedId
+}
+
+export function describeSessionConfigOptions(input: {
+  selectedId: string
+  choices: readonly SessionConfigChoiceItem[]
+  disabled: boolean
+}): SessionConfigOptionDescriptor[] {
+  const options: SessionConfigOptionDescriptor[] = []
+  if (input.selectedId !== 'default' && !input.choices.some(choice => choice.id === input.selectedId)) {
+    options.push({
+      id: '__cfg__:' + input.selectedId,
+      configId: input.selectedId,
+      kind: 'missing-selected',
+      name: input.selectedId,
+      active: true,
+      disabled: true,
+      unavailable: true,
+    })
+  }
+  options.push({
+    id: '__cfg__:default',
+    configId: 'default',
+    kind: 'default',
+    name: '',
+    active: input.selectedId === 'default',
+    disabled: input.disabled || (input.choices.length === 0 && input.selectedId === 'default'),
+  })
+  for (const choice of input.choices) {
+    options.push({
+      id: '__cfg__:' + choice.id,
+      configId: choice.id,
+      kind: 'choice',
+      name: choice.name,
+      active: input.selectedId === choice.id,
+      disabled: input.disabled || !choice.selectable,
+      ...(choice.unavailable !== undefined ? { unavailable: choice.unavailable } : {}),
+      ...(choice.missingMcpServers !== undefined ? { missingMcpServers: choice.missingMcpServers } : {}),
+    })
+  }
+  return options
 }
 
 class ConfigRequestError extends Error {

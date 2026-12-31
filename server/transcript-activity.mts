@@ -90,7 +90,7 @@ export function forkTailIndex(messages: readonly TranscriptMessage[]): number | 
 }
 
 export const activeTask = (status: unknown) => status === 'queued' || status === 'running' || status === 'waiting'
-export const transcriptVersion = (engine: string) => engine === 'agy' || engine === 'codex' ? 12 : 10
+export const transcriptVersion = (engine: string) => engine === 'agy' ? 13 : engine === 'codex' ? 12 : 10
 export const isPendingToolStatus = (status: unknown) => status === 'in_progress' || status === 'pending'
 
 export function capabilityUpdates<T extends UpdateEnvelope<UpdateHeader> | null | undefined>(list: readonly T[] | null | undefined): T[] {
@@ -266,20 +266,31 @@ export function restoreCommandExecutions(saved: readonly TranscriptMessage[], na
   const savedById = indexed(saved)
   const nativeById = indexed(native)
   const enrich = (tool: TranscriptTool, source: TranscriptTool | undefined) => {
-    if (!source?.execution) return tool
-    const execution = commandExecution(completeExecution(source.execution, tool.execution))
-    const status = Number.isSafeInteger(source.execution.exitCode) &&
-      (source.status === 'completed' || source.status === 'failed') && (isPendingToolStatus(tool.status) || !tool.status)
-      ? source.status : tool.status
+    if (!source) return tool
+    const settledFromPending = (isPendingToolStatus(tool.status) || !tool.status) && (
+      source.status === 'cancelled' ||
+      source.status === 'interrupted' ||
+      (Number.isSafeInteger(source.execution?.exitCode) && (source.status === 'completed' || source.status === 'failed'))
+    )
+    if (!source.execution && !settledFromPending) return tool
+    const supersedePreview = settledFromPending && engine === 'agy' && synthetic(tool) && Number.isSafeInteger(source.execution?.exitCode)
+    const execution = source.execution
+      ? commandExecution(supersedePreview
+        ? completeExecution(tool.execution, source.execution)
+        : completeExecution(source.execution, tool.execution))
+      : tool.execution
+    const status = settledFromPending ? source.status : tool.status
     if (status === tool.status && isDeepStrictEqual(execution, tool.execution)) return tool
-    return compactTool({ ...tool, execution, status })
+    return compactTool({ ...tool, ...(execution ? { execution } : {}), status })
   }
   const addExecution = (message: TranscriptMessage, findNative: (tool: TranscriptTool) => TranscriptTool | undefined) => {
     const matched = new Map<unknown, TranscriptTool>()
     for (const tool of tools(message)) {
       if (!tool?.toolCallId) continue
       const source = findNative(tool)
-      if (source?.execution) matched.set(tool.toolCallId, source)
+      if (source?.execution || (source && isPendingToolStatus(tool.status) && !isPendingToolStatus(source.status))) {
+        matched.set(tool.toolCallId, source)
+      }
     }
     if (!matched.size) return
     if (message.tools) {

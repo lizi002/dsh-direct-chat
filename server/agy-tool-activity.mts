@@ -84,6 +84,50 @@ const agyResultHeader = new RegExp(
   `^(?:${agyTimestamp})*(?:(?:The tool's output was truncated[^\\r\\n]*\\r?\\n\\r?\\n[^\\r\\n]*\\r?\\n)(?:${agyTimestamp})*)?Command exited with code (-?\\d+)\\.(?:\\r?\\n\\r?\\n|$)`,
 )
 const agyBackgroundHeader = new RegExp(`^(?:${agyTimestamp})*Tool is running as a background task with task id: [^\\r\\n]+`)
+const agyBackgroundTaskIdPattern = new RegExp(`^(?:${agyTimestamp})*Tool is running as a background task with task id:\\s*([^\\r\\n]+)`)
+const agyBackgroundCompletionPattern = /Task id "([^"]+)" (finished|was canceled) with result:\r?\n([\s\S]*)/
+
+export function agyBackgroundTaskId(text: unknown): string | undefined {
+  if (typeof text !== 'string') return undefined
+  const match = agyBackgroundTaskIdPattern.exec(text)
+  const id = match?.[1]?.trim()
+  return id || undefined
+}
+
+export function agyBackgroundTaskCompletion(text: unknown): {
+  taskId: string
+  status: 'completed' | 'failed' | 'cancelled'
+  execution?: ReturnType<typeof commandExecution>
+} | undefined {
+  if (typeof text !== 'string') return undefined
+  const match = agyBackgroundCompletionPattern.exec(text)
+  if (!match) return undefined
+  const taskId = match[1].trim()
+  if (!taskId) return undefined
+  const kind = match[2]
+  if (kind === 'was canceled') return { taskId, status: 'cancelled', execution: undefined }
+  let body = match[3].replace(/\r?\n<\/SYSTEM_MESSAGE>\s*$/, '')
+  body = body.replace(/\r?\nLog: [^\r\n]+$/, '')
+  const outputSplit = /(?:^|\r?\n)Command output:\r?\n/.exec(body)
+  const header = outputSplit ? body.slice(0, outputSplit.index) : body
+  const output = outputSplit ? body.slice(outputSplit.index + outputSplit[0].length) : undefined
+  const outputTruncated = /The tool's output was truncated/i.test(header)
+  const exitMatch = /(?:^|\r?\n)Command exited with code (-?\d+)\.(?:\r?\n|$)/.exec(header)
+  const exitCode = exitMatch ? Number(exitMatch[1]) : undefined
+  const status = exitCode !== undefined && exitCode !== 0 ? 'failed' as const : 'completed' as const
+  const execution = commandExecution({
+    ...(output !== undefined ? { output } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
+    ...(outputTruncated ? { outputTruncated: true } : {}),
+  })
+  return { taskId, status, execution }
+}
+
+export function agyBackgroundTasksStoppedAll(text: unknown): 'interrupted' | 'cancelled' | undefined {
+  if (typeof text !== 'string') return undefined
+  if (!/\[Notice\]\s+All your subagents and background tasks have been stopped\b/i.test(text)) return undefined
+  return /user force cancel/i.test(text) ? 'cancelled' : 'interrupted'
+}
 
 export function agyTranscriptCommandResult(text: unknown) {
   if (typeof text !== 'string') return undefined

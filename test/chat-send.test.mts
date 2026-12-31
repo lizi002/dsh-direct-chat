@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { createChatSend } from '../server/chat-send.mts'
 import { readTail } from '../server/chat-read.mjs'
 import { recentDshMessages } from '../server/dsh-message-source.mts'
 import { registerDshChatTool, type DshChatHost } from '../server/dsh-chat-tool.mts'
-import { createChatToolServer, type ChatTool } from '../server/chat-tool.mts'
+import { chatSendTool, createChatToolServer, type ChatTool } from '../server/chat-tool.mts'
 import { pluginVersion } from '../server/plugin-version.mts'
 import { createLiveSession, type Adapter } from '../server/live-session.mts'
 import type { ChatDelivery } from '../server/message-delivery.mjs'
@@ -817,4 +820,166 @@ test('cold reloaded source session matches pending send by value and rejects alt
   )
   assert.equal(flow.view(a)?.requests, undefined)
   assert.equal(sent.length, 1)
+})
+
+test('peers persist across restart, survive host shutdown abort, keep canReturn, and clean up on revoke/forget', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dchat-peers-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const peersFile = join(dir, 'chat-peers.json')
+
+  const makeHost = (sessions: Map<string, ReturnType<typeof session>>, abort = new AbortController()) => {
+    const sent: ChatDelivery[] = []
+    let seq = 0
+    const flow = createChatSend({
+      sessions,
+      peersFile,
+      signal: abort.signal,
+      list: async () => [...sessions.values()].map(({ record: r }) => ({
+        id: r.id, engine: r.engine, title: r.title, cwd: r.cwd, archived: r.archived, readOnly: r.resumable === false,
+      })),
+      busy: s => s.busy,
+      changed() {},
+      async recent({ id }) {
+        const messages = sessions.get(id)!.record.messages
+        return { messages, total: messages.length }
+      },
+      async deliver(input) {
+        input.check()
+        sent.push(input)
+        return { deliveryId: `persisted-${++seq}` }
+      },
+    })
+    return { flow, sent, abort }
+  }
+
+  const a1 = session('a', 'codex', 'Lead')
+  const b1 = session('b', 'claude', 'Worker')
+  const ready = adapter()
+  a1.adapter = ready
+  const userMessage = { role: 'user' as const, text: 'Dispatch to worker' }
+  a1.record.messages.push(userMessage)
+  a1.busy = true
+  a1.turn = { userMessage }
+
+  const host1 = makeHost(new Map([['a', a1], ['b', b1]]))
+  await host1.flow.call('a', ready, 'send_to_session', { sessionId: 'b', text: 'Do task' }, new AbortController().signal)
+  const reqId = host1.flow.view(a1)?.requests?.[0]?.id
+  assert.ok(reqId)
+  await host1.flow.decide({ sourceSessionId: 'a', requestId: reqId, action: 'send', targetSessionId: 'b', text: 'Do task' })
+  b1.record.messages = [
+    { role: 'user', text: 'Do task', manualHandoff: { deliveryId: 'persisted-1' } },
+    { role: 'assistant', text: 'Completed task' },
+  ]
+  a1.busy = false
+  host1.flow.syncTargets()
+  const peerBefore = host1.flow.view(a1)?.peers?.[0]
+  assert.ok(peerBefore)
+  assert.equal(peerBefore.canReturn, true)
+
+  // Aborting hostSignal simulates shutdown; persisted peers file must remain intact.
+  host1.abort.abort()
+  assert.equal(host1.flow.view(a1), undefined)
+  const raw = JSON.parse(await readFile(peersFile, 'utf8'))
+  assert.equal(Array.isArray(raw), true)
+  assert.equal(raw.length, 1)
+
+  // Simulate fresh process reload; b2 starts cold to prove knownReply survives restart.
+  const a2 = session('a', 'codex', 'Lead')
+  const b2 = session('b', 'claude', 'Worker')
+  Object.defineProperty(b2.record, 'messages', {
+    configurable: true, enumerable: false,
+    get() { throw new Error('Load conversation before reading messages') },
+  })
+  const host2 = makeHost(new Map([['a', a2], ['b', b2]]))
+  const restored = host2.flow.view(a2)?.peers?.[0]
+  assert.ok(restored)
+  assert.equal(restored.id, peerBefore.id)
+  assert.equal(restored.state, 'done')
+  assert.equal(restored.canReturn, true)
+
+  // Revoke removes persisted record permanently.
+  await host2.flow.decide({ sourceSessionId: 'a', action: 'revoke', peerId: restored.id })
+  assert.equal(host2.flow.view(a2), undefined)
+  assert.deepEqual(JSON.parse(await readFile(peersFile, 'utf8')), [])
+
+  // Re-create then verify forget() also removes persisted peer.
+  const msg2 = { role: 'user' as const, text: 'Dispatch again' }
+  a2.adapter = ready
+  a2.record.messages.push(msg2)
+  a2.busy = true
+  a2.turn = { userMessage: msg2 }
+  await host2.flow.call('a', ready, 'send_to_session', { sessionId: 'b', text: 'Again' }, new AbortController().signal)
+  const req2 = host2.flow.view(a2)?.requests?.[0]?.id
+  assert.ok(req2)
+  await host2.flow.decide({ sourceSessionId: 'a', requestId: req2, action: 'send', targetSessionId: 'b', text: 'Again' })
+  assert.equal(JSON.parse(await readFile(peersFile, 'utf8')).length, 1)
+  host2.flow.forget('b')
+  assert.deepEqual(JSON.parse(await readFile(peersFile, 'utf8')), [])
+})
+
+test('opt-in autoReturn delivers once after source is idle, skips error replies without consuming delivery, and respects default off', async () => {
+  const { a, b, sent, flow, invoke, approve, start } = setup()
+  const flush = () => new Promise(resolve => setTimeout(resolve, 15))
+
+  // Default (autoReturn omitted) never auto-returns.
+  await invoke({ sessionId: 'b', text: 'Manual task' })
+  await flow.decide(approve('b', flow.view(a)?.requests?.[0]?.id, { text: 'Manual task' }))
+  b.record.messages = [
+    { role: 'user', text: 'Manual task', manualHandoff: { deliveryId: 'confirmed-1' } },
+    { role: 'assistant', text: 'Manual result' },
+  ]
+  a.busy = false
+  flow.syncTargets()
+  await flush()
+  assert.equal(sent.length, 1)
+  assert.equal(flow.view(a)?.peers?.[0]?.canReturn, true)
+  assert.equal(flow.view(a)?.peers?.[0]?.autoReturn, undefined)
+
+  // Opt-in autoReturn=true waits while source is busy, skips 502 error text, and returns the real reply once.
+  start('Auto task')
+  await invoke({ sessionId: 'b', text: 'Run auto' })
+  const reqId = flow.view(a)?.requests?.[0]?.id
+  assert.ok(reqId)
+  await flow.decide(approve('b', reqId, { text: 'Run auto', autoReturn: true }))
+  assert.equal(sent.length, 2)
+  assert.equal(flow.view(a)?.peers?.[0]?.autoReturn, true)
+
+  // Target emits an API error first while source is idle -> skipped without consuming delivery.
+  a.busy = false
+  b.record.messages = [
+    { role: 'user', text: 'Run auto', manualHandoff: { deliveryId: 'confirmed-2' } },
+    { role: 'assistant', text: 'API Error: 502 The DSH model request failed.' },
+  ]
+  flow.syncTargets()
+  await flush()
+  assert.equal(sent.length, 2)
+  assert.equal(flow.view(a)?.peers?.[0]?.autoReturn, true)
+
+  // User continues target; real reply arrives while source is busy -> waits until source is idle.
+  a.busy = true
+  b.record.messages.push(
+    { role: 'user', text: 'continue' },
+    { role: 'assistant', text: 'Verified final answer' },
+  )
+  flow.syncTargets()
+  await flush()
+  assert.equal(sent.length, 2)
+
+  // Source becomes idle -> auto-return fires exactly once.
+  a.busy = false
+  flow.syncTargets()
+  await flush()
+  assert.equal(sent.length, 3)
+  assert.equal(sent[2].target.id, 'a')
+  assert.equal(sent[2].text, 'Verified final answer')
+  assert.equal(flow.view(a)?.peers?.[0]?.canReturn, false)
+  assert.equal(flow.view(a)?.peers?.[0]?.autoReturn, undefined)
+
+  // Calling syncTargets again does not re-send.
+  flow.syncTargets()
+  await flush()
+  assert.equal(sent.length, 3)
+
+  // Tool description clarifies the delivered-turn constraint.
+  assert.match(chatSendTool.description, /cannot call send_to_session back/i)
 })

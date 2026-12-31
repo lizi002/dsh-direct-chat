@@ -761,3 +761,82 @@ test('AGY transcript replay extracts update_steps into plan entries and exit_pla
   assert.equal(rows[1].tools?.[1]?.planText, '# Ship Plan\n\n- Verify')
   assert.ok(rows[1].steps?.some(step => step.kind === 'plan' && step.entries.length === 2))
 })
+
+test('AGY transcript replay reconciles background run_command tasks from subsequent SYSTEM_MESSAGE records', async t => {
+  const directory = await testHome(t)
+  const remoteId = randomUUID()
+  const logs = join(directory, 'brain', remoteId, '.system_generated', 'logs')
+  await mkdir(logs, { recursive: true })
+  const bgStart = (stepIndex: number, taskId: string, logLine = 'starting...') => ({
+    type: 'GENERIC',
+    source: 'MODEL',
+    status: 'RUNNING',
+    step_index: stepIndex,
+    content: `Created At: 2026-12-31T01:00:00+08:00\nTool is running as a background task with task id: ${taskId}\nTask logs are available at: /tmp/${taskId}.log\nLog output:\n${logLine}`,
+  })
+  const sysMsg = (stepIndex: number, content: string) => ({
+    type: 'SYSTEM_MESSAGE',
+    source: 'SYSTEM',
+    status: 'DONE',
+    step_index: stepIndex,
+    content: `The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n${content}\n</SYSTEM_MESSAGE>`,
+  })
+  await writeFile(join(logs, 'transcript_full.jsonl'), jsonl([
+    { type: 'USER_INPUT', step_index: 0, content: '<USER_REQUEST>\nRun background jobs\n</USER_REQUEST>' },
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 1,
+      tool_calls: [
+        { name: 'run_command', args: { CommandLine: 'echo ok' } },
+        { name: 'run_command', args: { CommandLine: 'echo fake-fail' } },
+        { name: 'run_command', args: { CommandLine: 'exit 2' } },
+        { name: 'run_command', args: { CommandLine: 'sleep 100' } },
+        { name: 'run_command', args: { CommandLine: 'sleep 200' } },
+      ],
+    },
+    bgStart(2, `${remoteId}/task-ok`),
+    bgStart(3, `${remoteId}/task-trunc`),
+    bgStart(4, `${remoteId}/task-fail`),
+    bgStart(5, `${remoteId}/task-cancel`),
+    bgStart(6, `${remoteId}/task-restart`),
+    sysMsg(7, `Task id "${remoteId}/task-ok" finished with result:\nDuration: 2s\nCommand exited with code 0.\n\nCommand output:\nall good\nLog: file:///tmp/ok.log`),
+    sysMsg(8, `Task id "${remoteId}/task-trunc" finished with result:\nThe tool's output was truncated due to being too long.\n\nDuration: 4s\nCommand exited with code 0.\n\nCommand output:\nCommand exited with code 1.\nstill ok\nLog: file:///tmp/trunc.log`),
+    sysMsg(9, `Task id "${remoteId}/task-fail" finished with result:\nDuration: 3s\nCommand exited with code 2.\n\nCommand output:\nboom\nLog: file:///tmp/fail.log`),
+    sysMsg(10, `Background command is still running after 180s: sleep 100`),
+    sysMsg(11, `Task id "${remoteId}/task-cancel" was canceled with result:\nTool execution was canceled\nLog: file:///tmp/cancel.log`),
+    sysMsg(12, `[Notice] All your subagents and background tasks have been stopped due to server restart.`),
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 13,
+      tool_calls: [
+        { name: 'run_command', args: { CommandLine: 'sleep 300' } },
+        { name: 'run_command', args: { CommandLine: 'sleep 400' } },
+      ],
+    },
+    bgStart(14, `${remoteId}/task-force-cancel`),
+    bgStart(15, `${remoteId}/task-live-after-stop`),
+    sysMsg(16, `[Notice] All your subagents and background tasks have been stopped due to user force cancel.`),
+    {
+      type: 'PLANNER_RESPONSE',
+      step_index: 17,
+      tool_calls: [{ name: 'run_command', args: { CommandLine: 'tail -f app.log' } }],
+    },
+    bgStart(18, `${remoteId}/task-still-running`, 'watching...'),
+    { type: 'PLANNER_RESPONSE', step_index: 19, content: 'Done summarizing.' },
+  ]))
+  const rows = await agyHistory.messages({ remoteId, file: join(directory, 'conversation_summaries.db') })
+  const tools = rows.flatMap(row => row.tools ?? [])
+  assert.equal(tools.length, 8)
+  assert.deepEqual(tools.map(tool => tool.status), [
+    'completed', 'completed', 'failed', 'cancelled', 'interrupted',
+    'cancelled', 'cancelled', 'in_progress',
+  ])
+  assert.equal(tools[0].execution?.exitCode, 0)
+  assert.equal(tools[0].execution?.output, 'all good')
+  assert.equal(tools[1].execution?.exitCode, 0)
+  assert.equal(tools[1].execution?.outputTruncated, true)
+  assert.equal(tools[1].execution?.output, 'Command exited with code 1.\nstill ok')
+  assert.equal(tools[2].execution?.exitCode, 2)
+  assert.equal(tools[2].execution?.output, 'boom')
+  assert.equal(tools[7].execution?.output, 'watching...')
+})

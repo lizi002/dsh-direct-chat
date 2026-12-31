@@ -27,7 +27,7 @@ type EntryMenu = Notifications & {
   writeClipboard(path: string): Promise<boolean>
 }
 type EntryTarget = {
-  sessionId: string; absolutePath: string; entry: { directory: boolean; path: string; name: string }
+  sessionId: string; workspaceId?: string; absolutePath: string; entry: { directory: boolean; path: string; name: string }
   openIn(path: string, destination: 'sidebar' | 'float'): void
 }
 type MenuItem = {
@@ -51,6 +51,12 @@ function directoryBaseName(path?: string, fallbackName?: string) {
     if (base) return base
   }
   return 'workspace'
+}
+
+function directoryProbeUrl(url: URL) {
+  const probe = new URL(url.href)
+  probe.searchParams.set('probe', 'exists')
+  return probe
 }
 
 function triggerStreamingDownload(url: URL, filename: string) {
@@ -114,13 +120,21 @@ export function workspaceEntryMenu({ desktopFiles, fileActions, pathLabel, fileL
     id: workspaceEntryTarget,
     target: workspaceEntryTarget,
     order: 100,
-    async resolve({ sessionId, entry, absolutePath, openIn }: EntryTarget, signal: AbortSignal): Promise<MenuItem[]> {
-      const endpoint = entry.directory ? '/download-dir' : '/download'
-      const url = new URL('/api/direct-chat/sessions/' + encodeURIComponent(sessionId) + endpoint, document.baseURI)
-      url.searchParams.set('path', entry.path)
+    async resolve({ sessionId, workspaceId, entry, absolutePath, openIn }: EntryTarget, signal: AbortSignal): Promise<MenuItem[]> {
+      let url: URL
+      if (entry.directory && workspaceId) {
+        url = new URL('/api/direct-chat/native/download-dir', document.baseURI)
+        url.searchParams.set('workspaceId', workspaceId)
+        url.searchParams.set('path', absolutePath)
+      } else {
+        const endpoint = entry.directory ? '/download-dir' : '/download'
+        url = new URL('/api/direct-chat/sessions/' + encodeURIComponent(sessionId) + endpoint, document.baseURI)
+        url.searchParams.set('path', entry.path)
+      }
+      const probeUrl = entry.directory ? directoryProbeUrl(url) : url
       const [desktop, available] = await Promise.all([
         desktopFiles.canOpen().then(result => result.ok && result.value).catch(() => false),
-        fetch(url, { method: 'HEAD', signal, credentials: 'same-origin' }).then(res => res.ok).catch(() => false),
+        fetch(probeUrl, { method: 'HEAD', signal, credentials: 'same-origin' }).then(res => res.ok).catch(() => false),
       ])
       signal.throwIfAborted()
       const manager = document.documentElement.dataset.platform === 'darwin' ? 'menu.finder' : 'menu.reveal'
@@ -208,7 +222,7 @@ export function nativeDirectoryDownloadMenu({ desktopFiles, fileActions, fileLab
       const url = new URL('/api/direct-chat/native/download-dir', document.baseURI)
       url.searchParams.set('sessionId', sessionId)
       url.searchParams.set('path', path)
-      const available = await fetch(url, { method: 'HEAD', signal, credentials: 'same-origin' }).then(res => res.ok).catch(() => false)
+      const available = await fetch(directoryProbeUrl(url), { method: 'HEAD', signal, credentials: 'same-origin' }).then(res => res.ok).catch(() => false)
       signal.throwIfAborted()
       const manager = document.documentElement.dataset.platform === 'darwin' ? 'menu.finder' : 'menu.reveal'
       const zipName = directoryBaseName(path) + '.zip'
@@ -229,7 +243,7 @@ export function nativeWorkspaceDownloadMenu({ desktopFiles, fileActions, fileLab
       const url = new URL('/api/direct-chat/native/download-dir', document.baseURI)
       url.searchParams.set('workspaceId', workspaceId)
       if (path) url.searchParams.set('path', path)
-      const available = await fetch(url, { method: 'HEAD', signal, credentials: 'same-origin' }).then(res => res.ok).catch(() => false)
+      const available = await fetch(directoryProbeUrl(url), { method: 'HEAD', signal, credentials: 'same-origin' }).then(res => res.ok).catch(() => false)
       signal.throwIfAborted()
       const manager = document.documentElement.dataset.platform === 'darwin' ? 'menu.finder' : 'menu.reveal'
       const zipName = directoryBaseName(path, displayTitle) + '.zip'

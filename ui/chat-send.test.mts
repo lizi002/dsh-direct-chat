@@ -7,7 +7,9 @@ import {
   chatSendRequestedLabel,
   chatSendTarget,
   chatSendTargetSummary,
+  readAutoReturnPreference,
   readyChatSendBatch,
+  saveAutoReturnPreference,
   type ChatSendAction,
 } from './chat-send.mts'
 
@@ -31,7 +33,7 @@ test('a disappearing or newly busy selection does not fall through to another ta
 
 test('chat-send posts exact session-scoped actions without changing edited text', async t => {
   const actions = [
-    { sourceSessionId: 'source', requestId: 'request', action: 'send', targetSessionId: idle.id, text: ' Edited\ntext. ' },
+    { sourceSessionId: 'source', requestId: 'request', action: 'send', targetSessionId: idle.id, text: ' Edited\ntext. ', autoReturn: true },
     { sourceSessionId: 'source', requestId: 'request', action: 'cancel' },
     { sourceSessionId: 'source', action: 'revoke', grantId: 'grant' },
     { sourceSessionId: 'source', action: 'return', peerId: 'peer' },
@@ -109,4 +111,29 @@ test('readyChatSendBatch keeps only idle resolved requests with edited drafts an
     ['r1', 'idle', 'Edited one'],
     ['r4', 'idle', 'Four'],
   ])
+})
+
+test('autoReturn preference reads and writes localStorage safely', t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  })
+  Reflect.deleteProperty(globalThis, 'localStorage')
+  assert.equal(readAutoReturnPreference(), false)
+  assert.doesNotThrow(() => saveAutoReturnPreference(true))
+
+  const map = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => { map.set(key, value) },
+    },
+  })
+  assert.equal(readAutoReturnPreference(), false)
+  saveAutoReturnPreference(true)
+  assert.equal(readAutoReturnPreference(), true)
+  saveAutoReturnPreference(false)
+  assert.equal(readAutoReturnPreference(), false)
 })

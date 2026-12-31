@@ -1,22 +1,98 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import {
-  Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconLinkOutlineRegular, IconPlusOutlineRegular, Menu, Tag, type MenuEntry,
+  Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconLinkOutlineRegular, IconPlusOutlineRegular,
+  IconSettingsOutlineRegular, Menu, Tag, type MenuEntry,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { accountChoiceLabel, type Account } from './engine-catalog.mts'
-import { sessionConfigButtonLabel } from './session-config-settings.mts'
+import {
+  describeSessionConfigOptions, sessionConfigButtonLabel,
+  type SessionConfigBlockedReason, type SessionConfigChoiceItem,
+} from './session-config-settings.mts'
 import { connectionGroup, connectionOrder, orderedChoices } from './connection-menu.mts'
 import { configGroups } from './composer-state.mts'
 import type { SessionState } from './session-events.mts'
 import type { Translate } from './SidebarActions.tsx'
 
-export type SessionConfigChoice = { id: string; name: string; unavailable?: boolean; selectable: boolean; missingMcpServers?: readonly string[] }
+export type SessionConfigChoice = SessionConfigChoiceItem
+export type { SessionConfigBlockedReason }
 export type SessionConfigMenuControl = {
   selectedId: string
   choices: readonly SessionConfigChoice[]
   hasAnyConfigs: boolean
   disabled: boolean
+  blockedReason?: SessionConfigBlockedReason
   change(id: string): void
   manage?(): void
+}
+
+function configRowLabel(text: string, active: boolean, missingTag?: string) {
+  return <span className="dchat-menu-item-row">
+    <span className="dchat-menu-item-name">{text}</span>
+    {missingTag && <Tag tone="neutral" className="dchat-route-tag">{missingTag}</Tag>}
+    {active && <IconCheckOutlineRegular size={12} aria-hidden="true" />}
+  </span>
+}
+
+function blockedHintText(reason: SessionConfigBlockedReason, t: Translate): string {
+  switch (reason) {
+    case 'unsupported': return t('composer.sessionConfigUnsupportedSource')
+    case 'empty': return t('sessionPanel.configEmptyHint')
+    case 'busy': return t('sessionPanel.configBlockedBusy')
+    case 'readOnly': return t('sessionPanel.configBlockedReadOnly')
+    case 'history': return t('sessionPanel.configBlockedHistory')
+  }
+}
+
+export function buildSessionConfigMenuEntries(
+  sessionConfig: SessionConfigMenuControl,
+  { canManage = true, includeCheck = false, t }: { canManage?: boolean; includeCheck?: boolean; t: Translate },
+): { items: MenuEntry[]; footer?: MenuEntry[]; selectedMenuId?: string } {
+  const options = describeSessionConfigOptions({
+    selectedId: sessionConfig.selectedId,
+    choices: sessionConfig.choices,
+    disabled: sessionConfig.disabled,
+  })
+  const items: MenuEntry[] = options.map(item => {
+    if (item.kind === 'missing-selected') {
+      return {
+        id: item.id,
+        label: configRowLabel(t('composer.sessionConfigUnavailable', { name: item.name }), includeCheck && item.active),
+        disabled: true,
+      }
+    }
+    if (item.kind === 'default') {
+      return {
+        id: item.id,
+        label: configRowLabel(t('composer.sessionConfigDefault'), includeCheck && item.active),
+        disabled: item.disabled,
+      }
+    }
+    const missingList = item.missingMcpServers?.length ? item.missingMcpServers.join(', ') : ''
+    const text = item.unavailable
+      ? (missingList
+        ? t('composer.sessionConfigMissing', { name: item.name, missing: missingList })
+        : t('composer.sessionConfigUnavailable', { name: item.name }))
+      : item.name
+    const missingTag = !item.unavailable && missingList
+      ? t('composer.sessionConfigMissingTag', { missing: missingList })
+      : undefined
+    return {
+      id: item.id,
+      label: configRowLabel(text, includeCheck && item.active, missingTag),
+      disabled: item.disabled,
+    }
+  })
+  if (sessionConfig.blockedReason) {
+    items.push({
+      type: 'label',
+      id: '__cfg_hint__',
+      text: blockedHintText(sessionConfig.blockedReason, t),
+    })
+  }
+  const footer: MenuEntry[] | undefined = canManage && sessionConfig.manage
+    ? [{ id: '__manage_configs__', label: t('composer.manageSessionConfigs'), icon: <IconSettingsOutlineRegular size={14} /> }]
+    : undefined
+  return { items, footer, selectedMenuId: '__cfg__:' + sessionConfig.selectedId }
 }
 type AccountProps = {
   engine?: string; account: Account & { switchBlockedReason?: string }; disabled: boolean
@@ -80,54 +156,11 @@ export function SessionAccount({
   }
   const footer: MenuEntry[] = []
   if (hasConfigSection && sessionConfig) {
-    const configRowLabel = (text: string, active: boolean, missingTag?: string) => <span className="dchat-menu-item-row">
-      <span className="dchat-menu-item-name">{text}</span>
-      {missingTag && <Tag tone="neutral" className="dchat-route-tag">{missingTag}</Tag>}
-      {active && <IconCheckOutlineRegular size={12} aria-hidden="true" />}
-    </span>
-    const configEntries: MenuEntry[] = []
-    if (sessionConfig.choices.length > 0 || sessionConfig.selectedId !== 'default') {
-      if (sessionConfig.selectedId !== 'default' && !sessionConfig.choices.some(choice => choice.id === sessionConfig.selectedId)) {
-        configEntries.push({
-          id: '__cfg__:' + sessionConfig.selectedId,
-          label: configRowLabel(t('composer.sessionConfigUnavailable', { name: sessionConfig.selectedId }), true),
-          disabled: true,
-        })
-      }
-      configEntries.push({
-        id: '__cfg__:default',
-        label: configRowLabel(t('composer.sessionConfigDefault'), sessionConfig.selectedId === 'default'),
-        disabled: sessionConfig.disabled,
-      })
-      for (const choice of sessionConfig.choices) {
-        const missingList = choice.missingMcpServers?.length ? choice.missingMcpServers.join(', ') : ''
-        const text = choice.unavailable
-          ? (missingList
-            ? t('composer.sessionConfigMissing', { name: choice.name, missing: missingList })
-            : t('composer.sessionConfigUnavailable', { name: choice.name }))
-          : choice.name
-        const missingTag = !choice.unavailable && missingList
-          ? t('composer.sessionConfigMissingTag', { missing: missingList })
-          : undefined
-        configEntries.push({
-          id: '__cfg__:' + choice.id,
-          label: configRowLabel(text, sessionConfig.selectedId === choice.id, missingTag),
-          disabled: sessionConfig.disabled || !choice.selectable,
-        })
-      }
-    } else {
-      configEntries.push({
-        id: '__cfg_unsupported__',
-        label: <span className="dchat-menu-item-name">{t('composer.sessionConfigUnsupportedSource')}</span>,
-        disabled: true,
-      })
-    }
-    if (canManageConfigs) {
-      configEntries.push(
-        { type: 'separator', id: 'cfg-manage-sep' },
-        { id: '__manage_configs__', label: t('composer.manageSessionConfigs'), icon: <IconPlusOutlineRegular size={14} /> },
-      )
-    }
+    const built = buildSessionConfigMenuEntries(sessionConfig, { canManage: canManageConfigs, includeCheck: true, t })
+    const configEntries: MenuEntry[] = [
+      ...built.items,
+      ...(built.footer?.length ? [{ type: 'separator' as const, id: 'cfg-manage-sep' }, ...built.footer] : []),
+    ]
     const activeConfigLabel = activeConfigName ?? t('composer.sessionConfigDefault')
     footer.push({
       id: '__cfg_submenu__',

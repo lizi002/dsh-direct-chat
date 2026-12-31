@@ -18,7 +18,7 @@ function forkTailIndex(messages) {
   }
 }
 const activeTask = (status) => status === "queued" || status === "running" || status === "waiting";
-const transcriptVersion = (engine) => engine === "agy" || engine === "codex" ? 12 : 10;
+const transcriptVersion = (engine) => engine === "agy" ? 13 : engine === "codex" ? 12 : 10;
 const isPendingToolStatus = (status) => status === "in_progress" || status === "pending";
 function capabilityUpdates(list) {
   const items = Array.isArray(list) ? list : [];
@@ -166,18 +166,23 @@ function restoreCommandExecutions(saved, native, engine) {
   const savedById = indexed(saved);
   const nativeById = indexed(native);
   const enrich = (tool, source) => {
-    if (!source?.execution) return tool;
-    const execution = commandExecution(completeExecution(source.execution, tool.execution));
-    const status = Number.isSafeInteger(source.execution.exitCode) && (source.status === "completed" || source.status === "failed") && (isPendingToolStatus(tool.status) || !tool.status) ? source.status : tool.status;
+    if (!source) return tool;
+    const settledFromPending = (isPendingToolStatus(tool.status) || !tool.status) && (source.status === "cancelled" || source.status === "interrupted" || Number.isSafeInteger(source.execution?.exitCode) && (source.status === "completed" || source.status === "failed"));
+    if (!source.execution && !settledFromPending) return tool;
+    const supersedePreview = settledFromPending && engine === "agy" && synthetic(tool) && Number.isSafeInteger(source.execution?.exitCode);
+    const execution = source.execution ? commandExecution(supersedePreview ? completeExecution(tool.execution, source.execution) : completeExecution(source.execution, tool.execution)) : tool.execution;
+    const status = settledFromPending ? source.status : tool.status;
     if (status === tool.status && isDeepStrictEqual(execution, tool.execution)) return tool;
-    return compactTool({ ...tool, execution, status });
+    return compactTool({ ...tool, ...execution ? { execution } : {}, status });
   };
   const addExecution = (message, findNative) => {
     const matched = /* @__PURE__ */ new Map();
     for (const tool of tools(message)) {
       if (!tool?.toolCallId) continue;
       const source = findNative(tool);
-      if (source?.execution) matched.set(tool.toolCallId, source);
+      if (source?.execution || source && isPendingToolStatus(tool.status) && !isPendingToolStatus(source.status)) {
+        matched.set(tool.toolCallId, source);
+      }
     }
     if (!matched.size) return;
     if (message.tools) {

@@ -83,8 +83,9 @@ export function createSessionWorkspaceHttp<R extends { id: string; cwd: string }
     // Downloads never inherit the session's extra readable roots or attachment directory.
     if (action === 'download') return sendDownload(res, record.cwd, path, { privateRoot: mediaRoot, range, headersOnly })
     if (action === 'download-dir') {
+      const skipPreflight = headersOnly && query.get('probe') === 'exists'
       return withSignal(res, signal => sendDirectoryDownload(res, record.cwd, path ?? '', {
-        privateRoot: mediaRoot, headersOnly, signal,
+        privateRoot: mediaRoot, headersOnly, skipPreflight, signal,
       }))
     }
     if (action === 'diff' || action === 'diff-text') {

@@ -60,7 +60,7 @@ function readDraftConfigs(): Record<string, unknown> {
   } catch { return {} }
 }
 
-export function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, renderFactorySlot, renderSlot, useContextMenu, workspaceSource, engineSource, diffController, renderRightbar, performanceSettings, submissionSettings, queueDock, questionComposer, composerControls, statusStore, nativeFailures, nativeSessions, useSessions, useSessionStatus, useWorkspaces, usePanelInfo, openDirect, openNative, t }: DirectChatProps) {
+export function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, renderFactorySlot, renderSlot, useContextMenu, workspaceSource, hostHome, environmentsSource, unavailableDirectoriesSource, checkFolders, editWorkspace, engineSource, diffController, renderRightbar, performanceSettings, submissionSettings, queueDock, questionComposer, composerControls, statusStore, nativeFailures, nativeSessions, useSessions, useSessionStatus, useWorkspaces, useWorkspaceAccess, useRemoteAccess, usePanelInfo, openDirect, openNative, t }: DirectChatProps) {
   useVisualViewportSync()
   const BloomSwitcher = useSyncExternalStore(bloomSwitcher.subscribe, bloomSwitcher.getSnapshot)
   const target = useSyncExternalStore(navigation.subscribe, navigation.getSnapshot)
@@ -170,9 +170,13 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
     let width: number | undefined
     let viewportHeight: number | undefined
     let seatHeight: number | undefined
+    let scrollbarGutter: number | undefined
     let observedSeat: HTMLElement | null = null
+    let observedTranscript: HTMLElement | null = null
     const measure = () => {
       const seat = scroller.querySelector<HTMLElement>('[data-composer-seat]')
+      const transcript = scroller.querySelector<HTMLElement>('[data-conversation-scroll]')
+      const hasTranscriptBox = Boolean(transcript && transcript.offsetWidth > 0)
       const nextSeatHeight = seat?.offsetHeight ?? 152
       if (nextSeatHeight !== seatHeight) {
         seatHeight = nextSeatHeight
@@ -182,27 +186,40 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
         viewportHeight = scroller.clientHeight
         scroller.style.setProperty('--dsh-conversation-viewport-height', `${viewportHeight}px`)
       }
-      if (scroller.clientWidth !== width) {
-        width = scroller.clientWidth
-        column.style.setProperty('--dsh-conversation-viewport-width', `${width}px`)
+      const nextScrollbarGutter = hasTranscriptBox ? Math.max(0, transcript!.offsetWidth - transcript!.clientWidth) : 0
+      if (nextScrollbarGutter !== scrollbarGutter) {
+        scrollbarGutter = nextScrollbarGutter
+        scroller.style.setProperty('--dchat-scrollbar-gutter', `${nextScrollbarGutter}px`)
+      }
+      const nextWidth = hasTranscriptBox ? transcript!.clientWidth : scroller.clientWidth
+      if (nextWidth !== width) {
+        width = nextWidth
+        column.style.setProperty('--dsh-conversation-viewport-width', `${nextWidth}px`)
       }
     }
     const observer = new ResizeObserver(measure)
     observer.observe(scroller, { box: 'border-box' })
-    const attachSeat = () => {
+    const attachObserved = () => {
       const seat = scroller.querySelector<HTMLElement>('[data-composer-seat]')
-      if (seat === observedSeat) return
-      if (observedSeat) observer.unobserve(observedSeat)
-      observedSeat = seat
-      if (observedSeat) observer.observe(observedSeat)
+      if (seat !== observedSeat) {
+        if (observedSeat) observer.unobserve(observedSeat)
+        observedSeat = seat
+        if (observedSeat) observer.observe(observedSeat)
+      }
+      const transcript = scroller.querySelector<HTMLElement>('[data-conversation-scroll]')
+      if (transcript !== observedTranscript) {
+        if (observedTranscript) observer.unobserve(observedTranscript)
+        observedTranscript = transcript
+        if (observedTranscript) observer.observe(observedTranscript, { box: 'border-box' })
+      }
     }
-    attachSeat()
+    attachObserved()
     measure()
     const mutations = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(() => {
-      attachSeat()
+      attachObserved()
       measure()
     })
-    mutations?.observe(scroller, { childList: true, subtree: true })
+    mutations?.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] })
     return () => {
       observer.disconnect()
       mutations?.disconnect()
@@ -268,13 +285,19 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
           if (name === 'conversation.session.header') return headerActions
           return null
         }} />
-      <div ref={setColumn} className={conversationLayout.body} data-conversation-region="chat" data-conversation-content="">
+      <div ref={setColumn} className={conversationLayout.body} data-conversation-region="chat" data-conversation-content="" data-conversation-variant="main">
         <div ref={setScroller} className={conversationLayout.scrollBody + ' dchat-scroll-body'}>
           <div className="dchat-panel-frame">
             {target.id && <div className={chatLayout.asideSlot} data-chat-aside="">
-              <DirectSessionPanel sessionId={target.id} controller={panelController} metadata={current}
+              <DirectSessionPanel key={target.id} sessionId={target.id} controller={panelController} metadata={current}
                 runtimeSummary={currentRuntime} engines={engines} openChild={openChildSession}
-                openDirect={openDirect} openNative={openNative} t={t} />
+                openDirect={openDirect} openNative={openNative}
+                useContextMenu={useContextMenu} renderFactorySlot={renderFactorySlot}
+                useWorkspaces={useWorkspaces} useWorkspaceAccess={useWorkspaceAccess} useRemoteAccess={useRemoteAccess}
+                hostHome={hostHome} environmentsSource={environmentsSource}
+                unavailableDirectoriesSource={unavailableDirectoriesSource}
+                checkFolders={checkFolders} editWorkspace={editWorkspace}
+                diffController={diffController} t={t} />
             </div>}
             <SessionPane key={target.key ?? target.id ?? target.engine} target={target} navigation={navigation} startNative={startNative} instantHandoff={instantHandoff} openDirect={openDirect} openNative={openNative} performanceSettings={performanceSettings} submissionSettings={submissionSettings}
               engine={engine} engines={engines} engineStatus={engineStatus} engineSource={engineSource} reloadEngines={engineSource.refresh} diffController={diffController} canAutoOpenPlan={canShowSplit}

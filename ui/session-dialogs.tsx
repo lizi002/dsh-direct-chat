@@ -18,12 +18,41 @@ import type { Translate } from './SidebarActions.tsx'
 
 type DialogProps = { id?: string; close(): void; t: Translate }
 
+const SIDE_SCROLL_FOLLOW_THRESHOLD = 25
+
+export function resolveSideQuestionScrollFollow({
+  scrollTop,
+  previousScrollTop,
+  scrollHeight,
+  clientHeight,
+  following,
+}: {
+  scrollTop: number
+  previousScrollTop: number
+  scrollHeight: number
+  clientHeight: number
+  following: boolean
+}): boolean {
+  const distanceFromBottom = Math.max(0, scrollHeight - clientHeight - scrollTop)
+  if (scrollTop < previousScrollTop - 0.5 && distanceFromBottom > 1) return false
+  if (distanceFromBottom <= SIDE_SCROLL_FOLLOW_THRESHOLD) return true
+  return following
+}
+
 export function useSideQuestion(id: string | undefined, t: Translate) {
   const subscribe = useCallback((listener: () => void) => subscribeSideQuestion(id, listener), [id])
   const getSnapshot = useCallback(() => getSideQuestion(id), [id])
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const turnsRef = useRef<HTMLDivElement>(null)
+  const followingRef = useRef(true)
+  const lastScrollTopRef = useRef(0)
+  const programmaticTopRef = useRef<number | null>(null)
+  const scrollContextRef = useRef<{ id?: string; visible: boolean; turnId?: string }>({
+    id: undefined,
+    visible: false,
+    turnId: undefined,
+  })
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
@@ -42,10 +71,48 @@ export function useSideQuestion(id: string | undefined, t: Translate) {
   }, [id, hasCard, collapsed])
 
   useLayoutEffect(() => {
-    if (!hasCard || collapsed) return
+    const visible = Boolean(hasCard && !collapsed)
+    const prev = scrollContextRef.current
+    const contextChanged = id !== prev.id || visible !== prev.visible || latestTurn?.id !== prev.turnId
+    if (contextChanged) {
+      const shouldReset = id !== prev.id || (visible && !prev.visible) || latestTurn?.id !== prev.turnId
+      scrollContextRef.current = { id, visible, turnId: latestTurn?.id }
+      if (shouldReset) {
+        followingRef.current = true
+        lastScrollTopRef.current = 0
+        programmaticTopRef.current = null
+      }
+    }
+    if (!visible || !followingRef.current) return
     const node = turnsRef.current
-    if (node) node.scrollTop = node.scrollHeight
-  }, [hasCard, collapsed, state?.turns.length, latestTurn?.text, latestTurn?.status])
+    if (!node) return
+    const targetTop = Math.max(0, node.scrollHeight - node.clientHeight)
+    if (Math.abs(node.scrollTop - targetTop) >= 0.5) {
+      node.scrollTop = targetTop
+      lastScrollTopRef.current = node.scrollTop
+      programmaticTopRef.current = node.scrollTop
+    }
+  }, [id, hasCard, collapsed, state?.turns.length, latestTurn?.id, latestTurn?.text, latestTurn?.status])
+
+  const handleTurnsScroll = () => {
+    const node = turnsRef.current
+    if (!node) return
+    const top = node.scrollTop
+    const previousTop = lastScrollTopRef.current
+    lastScrollTopRef.current = top
+    if (programmaticTopRef.current !== null && Math.abs(top - programmaticTopRef.current) < 1) {
+      programmaticTopRef.current = null
+      return
+    }
+    programmaticTopRef.current = null
+    followingRef.current = resolveSideQuestionScrollFollow({
+      scrollTop: top,
+      previousScrollTop: previousTop,
+      scrollHeight: node.scrollHeight,
+      clientHeight: node.clientHeight,
+      following: followingRef.current,
+    })
+  }
 
   useEffect(() => {
     if (!id || !hasCard) return
@@ -124,7 +191,7 @@ export function useSideQuestion(id: string | undefined, t: Translate) {
       {!state.collapsed && (
         <div className="dchat-side-card-body">
           {state.turns.length > 0 && (
-            <div ref={turnsRef} className="dchat-side-turns">
+            <div ref={turnsRef} className="dchat-side-turns" onScroll={handleTurnsScroll}>
               {state.turns.map(turn => (
                 <article key={turn.id} className="dchat-side-turn" data-status={turn.status}>
                   <div className="dchat-side-turn-head">

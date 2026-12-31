@@ -1,5 +1,5 @@
 import type { ComponentProps, ComponentType, ExoticComponent } from 'react'
-import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { EnvironmentResource, EnvironmentView, WorkspaceId, WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { ChatSettings } from '@deepseek-ai/dsh-client-ui-chat'
 import type { ConversationSettings } from '@deepseek-ai/dsh-client-ui-conversation'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -16,22 +16,29 @@ import type { SessionPet } from './SessionPet.tsx'
 import type { createNativeFailures } from './pet-failures.mts'
 import type { createWorkspaceDiffController } from './workspace-diff-view.mts'
 import type { Session } from './chat-api.mts'
+import type { ChatSendPeer } from './chat-send.mts'
 import type { AgentSummary } from './session-subagents.tsx'
 import type { Tool } from './session-events.mts'
 import type { RecipientContext } from './recipient-candidates.mts'
 import type { RenderDirectChatSlot } from './public-slots.ts'
+import type { SessionConfigMenuControl } from './session-config-menus.tsx'
 
 export type DirectChatRightbarInput = Omit<WorkspacePaneProps, 'controller' | 'workspaceSidebar' | 'contextMenus' | 'panelSource' | 'panelId' | 'terminalHost' | 't' | 'forgeT'>
 export type Navigation = ReturnType<typeof createNavigation>
 export type NavigationTarget = NonNullable<ReturnType<Navigation['getSnapshot']>>
 export type BloomSwitcher = ComponentType | ExoticComponent
-type ApplicableHostProps = Pick<PropsRuntime<'main'>, 'useSessions' | 'useSessionStatus' | 'useWorkspaces' | 'usePanelInfo' | 'useContextMenu'> & PropsRenderFactories
+type ApplicableHostProps = Pick<PropsRuntime<'main'>, 'useSessions' | 'useSessionStatus' | 'useWorkspaces' | 'useWorkspaceAccess' | 'useRemoteAccess' | 'usePanelInfo' | 'useContextMenu'> & PropsRenderFactories
 export type DirectChatProps = ApplicableHostProps & Pick<ComponentProps<typeof SessionPet>, 'nativeSessions' | 'openDirect' | 'openNative'> & {
   bloomSwitcher: HostObservable<BloomSwitcher | null>
   navigation: Navigation
   startNative(workspaceId?: string, cwd?: string, draft?: ReturnType<Navigation['draftFor']>, source?: NavigationTarget): Promise<boolean>
   instantHandoff: ReturnType<typeof createInstantHandoffController>
   workspaceSource: HostObservable<WorkspaceSnapshot> & RecipientContext['workspaceSource']
+  hostHome?: string
+  environmentsSource?: HostObservable<readonly EnvironmentView[]>
+  unavailableDirectoriesSource?: HostObservable<ReadonlySet<string>>
+  checkFolders?: (resources: readonly EnvironmentResource[]) => void
+  editWorkspace?: (workspaceId: WorkspaceId) => void
   engineSource: ReturnType<typeof createEngineCatalog>
   diffController: ReturnType<typeof createWorkspaceDiffController>
   renderRightbar(props: DirectChatRightbarInput): React.JSX.Element
@@ -49,8 +56,11 @@ export type DirectChatProps = ApplicableHostProps & Pick<ComponentProps<typeof S
 type Catalog = DirectChatProps['engineSource']
 export type Metadata = Pick<Session, 'id' | 'engine' | 'cwd' | 'title' | 'parentId' | 'handoffFrom' | 'handoffContext'> & {
   accountLabel?: string
+  configId?: string
   configName?: string
-  peerCount?: number
+  sessionConfig?: SessionConfigMenuControl
+  peers?: readonly ChatSendPeer[]
+  openConfig?(): void
   openMcp?(): void
 }
 export type RuntimeSummary = {

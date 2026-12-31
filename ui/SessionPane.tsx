@@ -34,6 +34,9 @@ import { EngineDropdown, EngineLogo } from './EngineHero.tsx'
 import { EngineCapabilitiesModal } from './EngineCapabilities.tsx'
 import { EngineSettings } from './EngineSettings.tsx'
 import { SessionConfigSettings } from './SessionConfigSettings.tsx'
+import {
+  resolveSessionConfigBlockedReason, resolveSessionConfigDisplayName,
+} from './session-config-settings.mts'
 import { directChatComposerActionsSlot, directChatMessageActionsSlot, directChatToolCardSlot } from './public-slots.ts'
 import { ReviewCommand } from './ReviewCommand.tsx'
 import { codexPromptCommand } from './review-command.mts'
@@ -804,28 +807,47 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     connectionError, openFailure, composerReady, engineDisabled, engineInstalled, hasModelOptions,
     sessionAccountId, sessionConfigId,
   ])
-  const liveConfig = liveSessionConfig(engines, blank ? null : session)
+  const liveConfig = useMemo(() => liveSessionConfig(engines, blank ? null : session), [engines, blank, session])
   const selectedConfigId = blank ? configId : session?.configId ?? 'default'
-  const configChoices = blank
-    ? sessionConfigs.map(choice => ({ ...choice, ...sessionConfigAvailability(choice, draftEngineInfo?.id) }))
-    : liveConfig.choices
+  const draftEngineId = draftEngineInfo?.id
+  const configChoices = useMemo(() => (
+    blank
+      ? sessionConfigs.map(choice => ({ ...choice, ...sessionConfigAvailability(choice, draftEngineId) }))
+      : liveConfig.choices
+  ), [blank, sessionConfigs, draftEngineId, liveConfig.choices])
   const namedConfigDisabled = blank ? Boolean(pending) || busy : configDisabled || !liveConfig.canSwitch
   const hasAnyConfigs = useMemo(() => engines.some(item => item.profiles?.some(profile => (profile.sessionConfigs?.length ?? 0) > 0)), [engines])
-  const sessionConfigControl = {
+  const configBlockedReason = resolveSessionConfigBlockedReason({
+    blank,
+    selectedId: selectedConfigId,
+    choices: configChoices,
+    hasAnyConfigs,
+    busy,
+    pending: Boolean(pending),
+    readOnly,
+    archived: Boolean(session?.archived),
+    canSwitchLive: liveConfig.canSwitch,
+  })
+  const changeConfigRef = useRef<(next: string) => void>(() => {})
+  changeConfigRef.current = (next: string) => {
+    if (namedConfigDisabled || next === selectedConfigId) return
+    if (next !== 'default' && !configChoices.some(choice => choice.id === next && choice.selectable)) return
+    if (blank) {
+      setError('')
+      selectDraftConfig(target.engine, cwd, next)
+    } else void perform('config', { configId: next })
+  }
+  const changeSessionConfig = useCallback((next: string) => changeConfigRef.current(next), [])
+  const openConfig = useCallback(() => setSettingsModal('configs'), [])
+  const sessionConfigControl = useMemo(() => ({
     selectedId: selectedConfigId,
     choices: configChoices,
     hasAnyConfigs,
     disabled: namedConfigDisabled,
-    change: (next: string) => {
-      if (namedConfigDisabled || next === selectedConfigId) return
-      if (next !== 'default' && !configChoices.some(choice => choice.id === next && choice.selectable)) return
-      if (blank) {
-        setError('')
-        selectDraftConfig(target.engine, cwd, next)
-      } else void perform('config', { configId: next })
-    },
-    manage: () => setSettingsModal('configs'),
-  }
+    blockedReason: configBlockedReason,
+    change: changeSessionConfig,
+    manage: openConfig,
+  }), [selectedConfigId, configChoices, hasAnyConfigs, namedConfigDisabled, configBlockedReason, changeSessionConfig, openConfig])
   const canStartParallel = !blank && capabilities.parallel === true
   const commands = session?.updates?.some(item => item.update?.sessionUpdate === 'available_commands_update')
     ? activity.commands : projectActivity(preparation?.session?.updates ?? []).commands
@@ -994,22 +1016,21 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
 
   const openMcp = useCallback(() => setCommandDialog('mcp'), [])
   const currentAccountLabel = displayedAccount?.label || displayedAccount?.account
-  const currentConfigName = selectedConfigId !== 'default'
-    ? configChoices.find(choice => choice.id === selectedConfigId)?.name
-    : undefined
-  const currentPeerCount = chatSend?.peers?.length ?? 0
+  const currentConfigName = resolveSessionConfigDisplayName(selectedConfigId, configChoices)
+  const currentPeers = chatSend?.peers
   useEffect(() => {
     if (!blank && id && session) {
       onSession({
         id, engine: session.engine, cwd: session.cwd, title: session.title,
         parentId: session.parentId, handoffFrom: session.handoffFrom, handoffContext: session.handoffContext,
-        accountLabel: currentAccountLabel, configName: currentConfigName,
-        peerCount: currentPeerCount, openMcp,
+        accountLabel: currentAccountLabel, configId: selectedConfigId, configName: currentConfigName,
+        sessionConfig: sessionConfigControl,
+        peers: currentPeers, openConfig, openMcp,
       })
     }
   }, [blank, id, session?.engine, session?.cwd, session?.title, session?.parentId,
-    session?.handoffFrom, session?.handoffContext, currentAccountLabel, currentConfigName,
-    currentPeerCount, openMcp, onSession])
+    session?.handoffFrom, session?.handoffContext, currentAccountLabel, selectedConfigId, currentConfigName,
+    sessionConfigControl, currentPeers, openConfig, openMcp, onSession])
 
   useEffect(() => {
     if (!blank && id) onAgentSummary({ id, agents, ready, error: connectionError })
@@ -1105,8 +1126,6 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   return <>
     <div className="dchat-transcript-area" hidden={blank}
       data-has-content={!blank && Boolean(allMessages.length || session?.handoffContext || session?.handoffFrom || activePromptEcho || waitingText || hasLiveActivity || busy || observed) || undefined}>
-      {!blank && turnItems.length >= 2 && <TurnNavigator items={turnItems} activeTurn={resolvedActiveTurn}
-        busyTurn={null} onNavigate={jumpToTurn} t={t} />}
       <div className="dchat-transcript" data-conversation-scroll="" ref={transcript} tabIndex={0} aria-label={t('transcript')} onScroll={event => {
         const node = event.currentTarget
         scrollTranscript(node)
@@ -1219,10 +1238,14 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
           </>}
         </div></MarkdownDelegateProvider>
       </div>
-      {!blank && !followingTail && <div className={chatLayout.toBottomSlot}>
-        <button type="button" className={chatLayout.toBottom + ' dchat-to-bottom'} aria-label={t('transcript.toBottom')} onClick={returnToBottom}>
-          <IconChevronDownOutlineRegular />
-        </button>
+      {!blank && <div className="dchat-transcript-chrome">
+        {turnItems.length >= 2 && <TurnNavigator items={turnItems} activeTurn={resolvedActiveTurn}
+          busyTurn={null} onNavigate={jumpToTurn} t={t} />}
+        {!followingTail && <div className={chatLayout.toBottomSlot}>
+          <button type="button" className={chatLayout.toBottom + ' dchat-to-bottom'} aria-label={t('transcript.toBottom')} onClick={returnToBottom}>
+            <IconChevronDownOutlineRegular />
+          </button>
+        </div>}
       </div>}
     </div>
     <div className={[conversationLayout.composerStack, !blank && conversationLayout.composerSeat, blank && inputLayout.hero, 'dchat-input-region'].filter(Boolean).join(' ')}
@@ -1705,7 +1728,13 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     {settingsModal === 'configs' && <Modal open title={t('composer.sessionConfig')} closeLabel={t('close')}
       className="dchat-account-modal" contentClassName="dchat-account-modal-body"
       onClose={() => setSettingsModal(null)}>
-      <SessionConfigSettings active engineSource={engineSource} t={t} />
+      <SessionConfigSettings
+        active
+        sessionConfig={sessionConfigControl}
+        onApplied={() => setSettingsModal(null)}
+        engineSource={engineSource}
+        t={t}
+      />
     </Modal>}
     {capabilitiesOpen && engineInfo?.features && (
       <EngineCapabilitiesModal

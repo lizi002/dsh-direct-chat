@@ -1,25 +1,49 @@
-import { useCallback, useMemo, useSyncExternalStore, type ComponentProps, type ComponentType, type ReactNode } from 'react'
+import {
+  useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore,
+  type ComponentProps, type ComponentType, type ReactNode,
+} from 'react'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import type { EnvironmentResource, EnvironmentView, WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
-  IconChevronRightOutlineRegular, IconCordisPluginOutlineRegular, IconFolderOpenOutlineRegular,
-  IconInfoOutlineRegular, IconSlidersTwoOutlineRegular, IconTerminalOutlineRegular, IconUsersOutlineRegular,
+  IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCordisPluginOutlineRegular, IconCubeOutlineRegular,
+  IconFilesDiffOutlineRegular, IconFolderCloseRegular, IconGitBranchOutlineRegular, IconInfoOutlineRegular,
+  IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular, IconTerminalOutlineRegular, IconUsersOutlineRegular,
+  IconWarningTriangleOutlineRegular, MarqueeText, Menu, StateDot, TerminalBlock, Tooltip, useHoverMarquee,
+  type TerminalBlockLabels,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable, PropsRenderFactories, Translate } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-responsive/client'
+import { abbreviateHomePath, pathPartsOf } from '@deepseek-ai/dsh-util-workspace-path'
 import { SessionPanel as NativeSessionPanel } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/SessionPanel.tsx'
 import { SessionPanelToggle as NativeSessionPanelToggle } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/SessionPanelToggle.tsx'
 import type { SessionPanelSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/slots.ts'
-import type { Metadata, RuntimeSummary } from './chat-panel.ts'
+import { presentationOf } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/visibility.ts'
+import { getGitBranches, postChatSend } from './chat-api.mts'
+import type { DirectChatProps, Metadata, RuntimeSummary } from './chat-panel.ts'
 import {
   createSessionPanelTranslator, ENVIRONMENT_SECTION_ID, jobItemId, useDirectMediaQuery, type DirectSessionPanelController,
 } from './direct-session-panel.mts'
 import { engineLabel, type CatalogEngine } from './engine-catalog.mts'
+import { readForgeDiff } from './forge-changes-data.mts'
 import { HandoffOriginBadge } from './HandoffModal.tsx'
 import { runningJobStatus } from './running-jobs.mts'
+import { buildSessionConfigMenuEntries, type SessionConfigMenuControl } from './session-config-menus.tsx'
+import { sameCwd } from './sidebar-history.mts'
 import { CommandDetails, describeTool } from './TranscriptActivity.tsx'
+import type { WorkspaceController } from './workspace-diff-view.mts'
+import { workspaceEntryTarget } from './workspace-entry-menu.mts'
 
 const noopContextMenu = () => ({ getTriggerProps: () => ({}) })
+const emptyEnvironments: readonly EnvironmentView[] = []
+const emptyUnavailableDirectories: ReadonlySet<string> = new Set()
+const subscribeNoop = () => () => {}
+const readEmptyEnvironments = () => emptyEnvironments
+const readEmptyUnavailableDirectories = () => emptyUnavailableDirectories
+const ROOT_PATH = /^(?:[/\\]|[A-Za-z]:[/\\])$/
+const REFRESH_THROTTLE_MS = 10_000
+const JOB_HOVER_COMMAND_MAX_CHARS = 200
 
 const ToggleView = NativeSessionPanelToggle as ComponentType<Pick<ComponentProps<typeof NativeSessionPanelToggle>,
   'sessionId' | 'useVisibility' | 'useDockable' | 'useIsland' | 'watchIsland' | 'toggle' | 'useMediaQuery' | 'renderSlot' | 't'>>
@@ -28,10 +52,446 @@ const PanelView = NativeSessionPanel as ComponentType<Pick<ComponentProps<typeof
   'sessionId' | 'useVisibility' | 'useSections' | 'useProbes' | 'useActivityItems' | 'watchActivityItems' |
   'createProbeRef' | 'closeOverlay' | 'moveSection' | 'renderSlot' | 'useContextMenu' | 'useMediaQuery' | 't'>>
 
-function folderBaseName(cwd: string): string {
-  const trimmed = cwd.replace(/[\\/]+$/, '')
-  const parts = trimmed.split(/[\\/]/)
-  return parts.at(-1) || cwd
+type GitBranchResult = Awaited<ReturnType<typeof getGitBranches>>
+type GitReadyInfo = Extract<GitBranchResult, { isGit: true }>
+type DiffSummary = { fileCount: number; additions: number; deletions: number }
+type UseWorkspacesFn = DirectChatProps['useWorkspaces']
+type UseWorkspaceAccessFn = DirectChatProps['useWorkspaceAccess']
+type UseRemoteAccessFn = DirectChatProps['useRemoteAccess']
+type UseContextMenuFn = DirectChatProps['useContextMenu']
+
+const fallbackUseWorkspaces: UseWorkspacesFn = select => select({ items: [] } as never)
+const fallbackUseWorkspaceAccess: UseWorkspaceAccessFn = () => false
+const fallbackUseRemoteAccess: UseRemoteAccessFn = () => false
+
+function folderParts(path: string, home: string | undefined) {
+  const shown = abbreviateHomePath(path, home)
+  const { directory, name } = pathPartsOf(shown)
+  const parent = ROOT_PATH.test(directory) ? directory : directory.replace(/[/\\]+$/, '')
+  return { shown, name: name || shown, parent }
+}
+
+function truncateJobCommand(command: string): string {
+  if (command.length <= JOB_HOVER_COMMAND_MAX_CHARS) return command
+  return `${command.slice(0, JOB_HOVER_COMMAND_MAX_CHARS)}…`
+}
+
+function mergeStream(head?: string, tail?: string): string | undefined {
+  if (head === undefined && tail === undefined) return undefined
+  if (tail === undefined) return head
+  if (head === undefined) return tail
+  return `${head}\n…\n${tail}`
+}
+
+function combineExecutionOutput(execution: ReturnType<typeof describeTool>['execution']): string | undefined {
+  if (!execution) return undefined
+  const combined = mergeStream(execution.output, execution.outputTail)
+  if (combined !== undefined) return combined
+  const stdout = mergeStream(execution.stdout, execution.stdoutTail)
+  const stderr = mergeStream(execution.stderr, execution.stderrTail)
+  if (stdout && stderr) return `${stdout}\n${stderr}`
+  return stdout ?? stderr
+}
+
+function buildTerminalLabels(t: Translate, panelT: ReturnType<typeof createSessionPanelTranslator>): TerminalBlockLabels {
+  return {
+    commandLine: n => t('sessionPanel.commandLine', { n }),
+    signal: signal => String(signal),
+    exitCode: code => t('activity.exitCode', { code }),
+    noExitCode: t('sessionPanel.noExitCode'),
+    running: panelT('activity.status.running'),
+    failed: panelT('activity.status.failed'),
+    done: panelT('activity.status.done'),
+    copy: t('copy'),
+    copied: t('copied'),
+    noOutput: t('sessionPanel.noOutput'),
+    collapseAria: panelT('activity.fold.less'),
+    collapse: panelT('activity.fold.less'),
+    expandAria: () => panelT('activity.fold.more'),
+    expand: () => panelT('activity.fold.more'),
+  }
+}
+
+function usePanelWorkspaceInspection({
+  sessionId, cwd, active, busy,
+}: {
+  sessionId: string
+  cwd?: string
+  active: boolean
+  busy: boolean
+}): { gitInfo: GitReadyInfo | null; diffSummary: DiffSummary | null } {
+  const [state, setState] = useState<{
+    key: string
+    gitInfo: GitReadyInfo | null
+    diffSummary: DiffSummary | null
+  }>({ key: '', gitInfo: null, diffSummary: null })
+  const requestRef = useRef<AbortController | null>(null)
+  const lastRefreshRef = useRef<{ key: string; at: number }>({ key: '', at: 0 })
+  const prevBusyRef = useRef(busy)
+  const key = `${sessionId}\0${cwd ?? ''}`
+
+  const refresh = useCallback((force = false) => {
+    if (!active || !cwd) return
+    const now = Date.now()
+    if (!force && lastRefreshRef.current.key === key && now - lastRefreshRef.current.at < REFRESH_THROTTLE_MS) return
+    lastRefreshRef.current = { key, at: now }
+    requestRef.current?.abort()
+    const controller = new AbortController()
+    requestRef.current = controller
+    void (async () => {
+      try {
+        const info = await getGitBranches(cwd, controller.signal)
+        if (controller.signal.aborted) return
+        if (!info?.isGit) {
+          setState({ key, gitInfo: null, diffSummary: null })
+          return
+        }
+        let diffSummary: DiffSummary | null = null
+        try {
+          const diff = await readForgeDiff(sessionId, 'uncommitted', controller.signal)
+          if (controller.signal.aborted) return
+          let additions = 0
+          let deletions = 0
+          for (const file of diff.files) {
+            additions += file.additions
+            deletions += file.deletions
+          }
+          diffSummary = { fileCount: diff.files.length, additions, deletions }
+        } catch {
+          if (controller.signal.aborted) return
+          diffSummary = null
+        }
+        setState({ key, gitInfo: info, diffSummary })
+      } catch {
+        if (!controller.signal.aborted) setState({ key, gitInfo: null, diffSummary: null })
+      }
+    })()
+  }, [active, cwd, key, sessionId])
+
+  useEffect(() => {
+    if (!active || !cwd) return () => { requestRef.current?.abort() }
+    refresh(true)
+    const onFocus = () => refresh(false)
+    const onVisibility = () => { if (document.visibilityState === 'visible') refresh(false) }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisibility)
+      requestRef.current?.abort()
+    }
+  }, [active, cwd, refresh])
+
+  useEffect(() => {
+    const wasBusy = prevBusyRef.current
+    prevBusyRef.current = busy
+    if (wasBusy && !busy && active && cwd) refresh(true)
+  }, [active, busy, cwd, refresh])
+
+  if (!cwd || state.key !== key) return { gitInfo: null, diffSummary: null }
+  return { gitInfo: state.gitInfo, diffSummary: state.diffSummary }
+}
+
+function PanelEnvironmentRow({
+  workspaceId, title, useWorkspaceAccess, editWorkspace, dismissOverlay, panelT, t,
+}: {
+  workspaceId: WorkspaceId
+  title: string
+  useWorkspaceAccess: UseWorkspaceAccessFn
+  editWorkspace?: (workspaceId: WorkspaceId) => void
+  dismissOverlay(): void
+  panelT: ReturnType<typeof createSessionPanelTranslator>
+  t: Translate
+}) {
+  const editable = useWorkspaceAccess(workspaceId, 'workspace/rename') && Boolean(editWorkspace)
+  const name = workspaceDisplayTitle(title, t('sessionPanel.defaultWorkspace'))
+  return (
+    <div data-session-panel-row="" data-session-panel-environment="">
+      <span data-row-part="body">
+        <span data-row-part="icon" aria-hidden="true"><IconCubeOutlineRegular size={16} /></span>
+        <span data-row-part="content">
+          <Tooltip label={`${panelT('environment.label')}\n${name}`} side="left" delayMs={500}>
+            <span tabIndex={0}>{name}</span>
+          </Tooltip>
+        </span>
+      </span>
+      {editable && editWorkspace && (
+        <span data-row-part="menu" className="dchat-panel-env-action">
+          <Tooltip label={panelT('project.edit')} side="bottom" align="end" delayMs={500} portal>
+            <button
+              type="button"
+              aria-label={panelT('project.edit')}
+              onClick={() => {
+                dismissOverlay()
+                editWorkspace(workspaceId)
+              }}
+            >
+              <IconSettingsOutlineRegular size={16} />
+            </button>
+          </Tooltip>
+        </span>
+      )}
+    </div>
+  )
+}
+
+function PanelFolderRow({
+  sessionId, workspaceId, path, home, child, otherCount, unavailable, unavailableOtherCount = 0, expanded, onPress,
+  useContextMenu, renderFactorySlot, browseFiles, panelT, t,
+}: {
+  sessionId: string
+  workspaceId?: string
+  path: string
+  home?: string
+  child?: boolean
+  otherCount?: number
+  unavailable?: boolean
+  unavailableOtherCount?: number
+  expanded?: boolean
+  onPress?: () => void
+  useContextMenu: UseContextMenuFn
+  renderFactorySlot?: PropsRenderFactories['renderFactorySlot']
+  browseFiles?: () => void
+  panelT: ReturnType<typeof createSessionPanelTranslator>
+  t: Translate
+}) {
+  const { getTriggerProps } = useContextMenu()
+  const { shown, name, parent } = folderParts(path, home)
+  const target = {
+    kind: workspaceEntryTarget,
+    value: {
+      sessionId,
+      ...(workspaceId ? { workspaceId } : {}),
+      absolutePath: path,
+      entry: { directory: true, path: '', name },
+      openIn: () => browseFiles?.(),
+    },
+  } as const
+  const tooltipHead = panelT(
+    child
+      ? (unavailable ? 'folder.unavailable' : 'folder.label')
+      : (unavailable ? 'project.unavailable' : 'project.label'),
+  )
+  const hasOthers = Boolean(otherCount && otherCount > 0)
+  const attentionOthers = unavailableOtherCount > 0
+  const content = (
+    <>
+      <span data-row-part="icon" aria-hidden="true">
+        {unavailable ? <IconWarningTriangleOutlineRegular size={16} /> : <IconFolderCloseRegular size={16} />}
+      </span>
+      <span data-row-part="content">
+        <Tooltip label={`${tooltipHead}\n${shown}`} side="left" delayMs={500}>
+          <span className="dchat-panel-folder">
+            <span className="dchat-panel-folder-name">{name}</span>
+            {unavailable && (
+              <span className="dchat-panel-folder-badge dchat-panel-folder-badge-attention" data-folder-badge="unavailable">
+                {panelT('folder.unavailableTag')}
+              </span>
+            )}
+            {hasOthers
+              ? (
+                <span
+                  className={attentionOthers ? 'dchat-panel-folder-badge dchat-panel-folder-badge-attention' : 'dchat-panel-folder-badge'}
+                  data-folder-badge="count"
+                  data-attention={attentionOthers ? '' : undefined}
+                >
+                  +{otherCount}
+                </span>
+              )
+              : (!unavailable && parent ? <span className="dchat-panel-folder-parent">{parent}</span> : null)}
+          </span>
+        </Tooltip>
+      </span>
+    </>
+  )
+  return (
+    <div
+      {...getTriggerProps(target, onPress ? { tabIndex: -1 } : undefined)}
+      className={child ? 'dchat-panel-folder-child' : undefined}
+      data-session-panel-row=""
+      data-session-panel-folder={child ? '' : undefined}
+      data-session-panel-project={child ? undefined : ''}
+      data-unavailable={unavailable ? '' : undefined}
+    >
+      {onPress ? (
+        <button
+          type="button"
+          data-row-part="body"
+          aria-expanded={hasOthers ? Boolean(expanded) : undefined}
+          onClick={onPress}
+        >
+          {content}
+        </button>
+      ) : (
+        <span data-row-part="body">{content}</span>
+      )}
+      {renderFactorySlot && (
+        <span data-row-part="menu">
+          {renderFactorySlot('contextMenu.button', { target, label: t('sessionPanel.folderActions') })}
+        </span>
+      )}
+    </div>
+  )
+}
+
+function PanelConfigRow({
+  configName, sessionConfig, openConfig, dismissOverlay, t,
+}: {
+  configName?: string
+  sessionConfig?: SessionConfigMenuControl
+  openConfig?: () => void
+  dismissOverlay(): void
+  t: Translate
+}) {
+  const [open, setOpen] = useState(false)
+  const rowRef = useRef<HTMLDivElement>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const activeLabel = configName || t('composer.sessionConfigDefault')
+  if (sessionConfig) {
+    const { items, footer, selectedMenuId } = buildSessionConfigMenuEntries(sessionConfig, {
+      canManage: Boolean(sessionConfig.manage),
+      includeCheck: false,
+      t,
+    })
+    return (
+      <div ref={rowRef} data-session-panel-row="" data-session-panel-config="" data-menu-open={open ? '' : undefined}>
+        <button
+          ref={buttonRef}
+          type="button"
+          data-row-part="body"
+          aria-label={t('sessionPanel.configAria', { name: activeLabel })}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen(current => !current)}
+        >
+          <span data-row-part="icon" aria-hidden="true"><IconSlidersTwoOutlineRegular size={16} /></span>
+          <span data-row-part="content">{t('composer.sessionConfig')}</span>
+        </button>
+        <span data-row-part="trailing" className="dchat-panel-config-trailing">
+          <span className="dchat-panel-config-value" title={activeLabel}>{activeLabel}</span>
+          <IconChevronDownOutlineRegular size={12} aria-hidden="true" />
+        </span>
+        <Menu
+          open={open}
+          portal
+          dense
+          side="bottom"
+          align="end"
+          minWidthFromAnchor
+          className="dchat-panel-menu-host"
+          listClassName="dchat-panel-config-menu"
+          anchor={null}
+          anchorRef={rowRef}
+          isExternalTrigger={node => Boolean(rowRef.current?.contains(node))}
+          returnFocus={() => buttonRef.current}
+          selectedId={selectedMenuId}
+          items={items}
+          footer={footer}
+          onClose={() => setOpen(false)}
+          onSelect={id => {
+            setOpen(false)
+            if (id === '__manage_configs__') {
+              dismissOverlay()
+              sessionConfig.manage?.()
+              return
+            }
+            if (id.startsWith('__cfg__:')) {
+              const next = id.slice('__cfg__:'.length)
+              if (!sessionConfig.disabled && next !== sessionConfig.selectedId) {
+                dismissOverlay()
+                sessionConfig.change(next)
+              }
+            }
+          }}
+        />
+      </div>
+    )
+  }
+  if (openConfig) {
+    return (
+      <div data-session-panel-row="" data-session-panel-config="">
+        <button
+          type="button"
+          data-row-part="body"
+          aria-label={t('sessionPanel.openConfig')}
+          onClick={() => {
+            dismissOverlay()
+            openConfig()
+          }}
+        >
+          <span data-row-part="icon" aria-hidden="true"><IconSlidersTwoOutlineRegular size={16} /></span>
+          <span data-row-part="content">{t('composer.sessionConfig')}</span>
+        </button>
+        <span data-row-part="trailing" className="dchat-panel-config-trailing">
+          <span className="dchat-panel-config-value" title={activeLabel}>{activeLabel}</span>
+          <IconChevronRightOutlineRegular size={14} aria-hidden="true" />
+        </span>
+      </div>
+    )
+  }
+  return (
+    <div data-session-panel-row="" data-session-panel-config="">
+      <span data-row-part="body">
+        <span data-row-part="icon" aria-hidden="true"><IconSlidersTwoOutlineRegular size={16} /></span>
+        <span data-row-part="content">{t('composer.sessionConfig')}</span>
+      </span>
+      <span data-row-part="trailing" className="dchat-panel-config-trailing">
+        <span className="dchat-panel-config-value" title={activeLabel}>{activeLabel}</span>
+      </span>
+    </div>
+  )
+}
+
+function PanelBranchRow({
+  sessionId, workspaceId, gitInfo, home, useContextMenu, renderFactorySlot, browseFiles, t,
+}: {
+  sessionId: string
+  workspaceId?: string
+  gitInfo: GitReadyInfo
+  home?: string
+  useContextMenu: UseContextMenuFn
+  renderFactorySlot?: PropsRenderFactories['renderFactorySlot']
+  browseFiles?: () => void
+  t: Translate
+}) {
+  const { getTriggerProps } = useContextMenu()
+  const nameRef = useRef<HTMLSpanElement>(null)
+  const marquee = useHoverMarquee(nameRef)
+  const { name, shown } = folderParts(gitInfo.root, home)
+  const branchText = gitInfo.current
+    || (gitInfo.commit ? `${t('sessionPanel.detached')} · ${gitInfo.commit}` : t('sessionPanel.detached'))
+  const target = {
+    kind: workspaceEntryTarget,
+    value: {
+      sessionId,
+      ...(workspaceId ? { workspaceId } : {}),
+      absolutePath: gitInfo.root,
+      entry: { directory: true, path: '', name },
+      openIn: () => browseFiles?.(),
+    },
+  } as const
+  return (
+    <div {...getTriggerProps(target)} data-session-panel-row="" data-session-panel-branch="" {...marquee}>
+      <span data-row-part="body">
+        <span data-row-part="icon" aria-hidden="true"><IconGitBranchOutlineRegular size={16} /></span>
+        <span data-row-part="content">
+          <Tooltip label={shown} side="left" delayMs={500}>
+            <MarqueeText ref={nameRef} tabIndex={0}>{branchText}</MarqueeText>
+          </Tooltip>
+        </span>
+      </span>
+      {gitInfo.isWorktree && (
+        <span data-row-part="trailing">
+          <span className="dchat-panel-branch-note">{t('sessionPanel.worktree')}</span>
+        </span>
+      )}
+      {renderFactorySlot && (
+        <span data-row-part="menu">
+          {renderFactorySlot('contextMenu.button', { target, label: t('sessionPanel.branchActions') })}
+        </span>
+      )}
+    </div>
+  )
 }
 
 function useToggleHooks(controller: DirectSessionPanelController) {
@@ -86,7 +546,9 @@ export function DirectSessionPanelToggle({ sessionId, controller, t }: {
 }
 
 export function DirectSessionPanel({
-  sessionId, controller, metadata, runtimeSummary, engines, openChild, openDirect, openNative, t,
+  sessionId, controller, metadata, runtimeSummary, engines, openChild, openDirect, openNative,
+  useContextMenu, renderFactorySlot, useWorkspaces, useWorkspaceAccess, useRemoteAccess,
+  hostHome, environmentsSource, unavailableDirectoriesSource, checkFolders, editWorkspace, diffController, t,
 }: {
   sessionId: string
   controller: DirectSessionPanelController
@@ -96,9 +558,27 @@ export function DirectSessionPanel({
   openChild(id: string): void
   openDirect?: (id: string) => void
   openNative?: (id: string) => void
+  useContextMenu?: UseContextMenuFn
+  renderFactorySlot?: PropsRenderFactories['renderFactorySlot']
+  useWorkspaces?: UseWorkspacesFn
+  useWorkspaceAccess?: UseWorkspaceAccessFn
+  useRemoteAccess?: UseRemoteAccessFn
+  hostHome?: string
+  environmentsSource?: HostObservable<readonly EnvironmentView[]>
+  unavailableDirectoriesSource?: HostObservable<ReadonlySet<string>>
+  checkFolders?: (resources: readonly EnvironmentResource[]) => void
+  editWorkspace?: (workspaceId: WorkspaceId) => void
+  diffController?: Pick<WorkspaceController, 'openChanges' | 'browseFiles'>
   t: Translate
 }) {
   const brandedId = useMemo(() => brandString<SessionId>(sessionId), [sessionId])
+  const [foldersChosen, setFoldersChosen] = useState<boolean | null>(null)
+  const [returningPeerId, setReturningPeerId] = useState<string | null>(null)
+  const resolvedContextMenu = (useContextMenu ?? noopContextMenu) as UseContextMenuFn
+  const workspaceHook = useWorkspaces ?? fallbackUseWorkspaces
+  const workspaceAccessHook = useWorkspaceAccess ?? fallbackUseWorkspaceAccess
+  const remoteAccessHook = useRemoteAccess ?? fallbackUseRemoteAccess
+
   const useVisibility = useCallback(
     <T,>(select: (value: ReturnType<typeof controller.state.visibility.getSnapshot>) => T) =>
       useSyncExternalStore(controller.state.visibility.subscribe, () => select(controller.state.visibility.getSnapshot())),
@@ -119,6 +599,65 @@ export function DirectSessionPanel({
       useSyncExternalStore(controller.hub.items.subscribe, () => select(controller.hub.items.getSnapshot())),
     [controller],
   )
+  const dockable = useSyncExternalStore(
+    controller.state.dockable.subscribe,
+    () => controller.state.dockable.getSnapshot().get(brandedId) === true,
+  )
+  const panelActive = useSyncExternalStore(
+    controller.state.visibility.subscribe,
+    () => presentationOf(dockable, controller.state.visibility.getSnapshot(), brandedId) !== 'hidden',
+  )
+  const environments = useSyncExternalStore(
+    environmentsSource?.subscribe ?? subscribeNoop,
+    environmentsSource?.getSnapshot ?? readEmptyEnvironments,
+  )
+  const unavailableDirs = useSyncExternalStore(
+    unavailableDirectoriesSource?.subscribe ?? subscribeNoop,
+    unavailableDirectoriesSource?.getSnapshot ?? readEmptyUnavailableDirectories,
+  )
+  const matchedWorkspaceId = workspaceHook(snapshot => {
+    const matched = snapshot.items.find(item => item.sessionIds.includes(brandedId))
+      ?? (metadata?.cwd ? snapshot.items.find(item => sameCwd(item.path, metadata.cwd)) : undefined)
+      ?? (metadata?.cwd ? snapshot.items.find(item => {
+        const resources = environments.find(env => env.environmentId === item.defaultEnvironmentId)?.resources ?? []
+        return resources.some(resource => sameCwd(resource.path, metadata.cwd))
+      }) : undefined)
+    return matched?.workspaceId
+  })
+  const environmentId = workspaceHook(snapshot =>
+    matchedWorkspaceId ? snapshot.items.find(item => item.workspaceId === matchedWorkspaceId)?.defaultEnvironmentId : undefined,
+  )
+  const workspaceTitle = workspaceHook(snapshot =>
+    matchedWorkspaceId ? snapshot.items.find(item => item.workspaceId === matchedWorkspaceId)?.title : undefined,
+  )
+  const otherFolders = useMemo(() => {
+    if (!metadata?.cwd || !environmentId) return []
+    const resources = environments.find(env => env.environmentId === environmentId)?.resources ?? []
+    return resources.map(resource => resource.path).filter(path => !sameCwd(path, metadata.cwd))
+  }, [environmentId, environments, metadata?.cwd])
+  const folderResources = useMemo<readonly EnvironmentResource[]>(() => (
+    metadata?.cwd
+      ? [{ kind: 'dir', path: metadata.cwd }, ...otherFolders.map(path => ({ kind: 'dir' as const, path }))]
+      : []
+  ), [metadata?.cwd, otherFolders])
+  const mayCheckFolders = remoteAccessHook('workspace/checkResources')
+  useEffect(() => {
+    if (!panelActive || !mayCheckFolders || !checkFolders || folderResources.length === 0) return
+    const check = () => checkFolders(folderResources)
+    check()
+    window.addEventListener('focus', check)
+    return () => window.removeEventListener('focus', check)
+  }, [checkFolders, folderResources, mayCheckFolders, panelActive])
+  const unavailableOtherCount = otherFolders.filter(path => unavailableDirs.has(path)).length
+  const foldersExpanded = foldersChosen ?? unavailableOtherCount > 0
+
+  const { gitInfo, diffSummary } = usePanelWorkspaceInspection({
+    sessionId,
+    cwd: metadata?.cwd,
+    active: panelActive,
+    busy: Boolean(runtimeSummary?.busy),
+  })
+
   const watchActivityItems = useCallback((sid: SessionId) => controller.hub.hold(sid), [controller])
   const createProbeRef = useCallback(
     (sid: SessionId, probe: string) => controller.state.createProbeRef(sid, probe),
@@ -126,6 +665,11 @@ export function DirectSessionPanel({
   )
   const closeOverlay = useCallback((sid: SessionId) => controller.state.closeOverlay(sid), [controller])
   const panelT = useMemo(() => createSessionPanelTranslator(t), [t])
+  const terminalLabels = useMemo(() => buildTerminalLabels(t, panelT), [t, panelT])
+  const browseFiles = useMemo(
+    () => (diffController ? () => diffController.browseFiles() : undefined),
+    [diffController],
+  )
 
   const toolsById = useMemo(() => {
     const map = new Map<string, RuntimeSummary['tools'][number]>()
@@ -144,8 +688,95 @@ export function DirectSessionPanel({
       const sectionOwner = owner as unknown as SessionPanelSectionOwnerProps
       if (opts?.only === ENVIRONMENT_SECTION_ID) {
         if (!metadata) return <div data-slot="" />
+        const peersDismiss = () => sectionOwner.dismissOverlay()
         return (
           <div data-slot="">
+            {matchedWorkspaceId && workspaceTitle !== undefined && (
+              <PanelEnvironmentRow
+                workspaceId={matchedWorkspaceId}
+                title={workspaceTitle}
+                useWorkspaceAccess={workspaceAccessHook}
+                editWorkspace={editWorkspace}
+                dismissOverlay={peersDismiss}
+                panelT={panelT}
+                t={t}
+              />
+            )}
+            {metadata.cwd && (
+              <>
+                <PanelFolderRow
+                  sessionId={sessionId}
+                  path={metadata.cwd}
+                  home={hostHome}
+                  otherCount={otherFolders.length}
+                  unavailable={unavailableDirs.has(metadata.cwd)}
+                  unavailableOtherCount={unavailableOtherCount}
+                  expanded={foldersExpanded}
+                  onPress={otherFolders.length > 0
+                    ? () => setFoldersChosen(!foldersExpanded)
+                    : browseFiles ? () => { peersDismiss(); browseFiles() } : undefined}
+                  useContextMenu={resolvedContextMenu}
+                  renderFactorySlot={renderFactorySlot}
+                  browseFiles={browseFiles}
+                  panelT={panelT}
+                  t={t}
+                />
+                {foldersExpanded && otherFolders.map(folderPath => (
+                  <PanelFolderRow
+                    key={folderPath}
+                    sessionId={sessionId}
+                    workspaceId={matchedWorkspaceId}
+                    path={folderPath}
+                    home={hostHome}
+                    child
+                    unavailable={unavailableDirs.has(folderPath)}
+                    useContextMenu={resolvedContextMenu}
+                    renderFactorySlot={renderFactorySlot}
+                    browseFiles={browseFiles}
+                    panelT={panelT}
+                    t={t}
+                  />
+                ))}
+              </>
+            )}
+            {gitInfo && (
+              <PanelBranchRow
+                sessionId={sessionId}
+                workspaceId={metadata.cwd && !sameCwd(gitInfo.root, metadata.cwd) ? matchedWorkspaceId : undefined}
+                gitInfo={gitInfo}
+                home={hostHome}
+                useContextMenu={resolvedContextMenu}
+                renderFactorySlot={renderFactorySlot}
+                browseFiles={browseFiles}
+                t={t}
+              />
+            )}
+            {gitInfo && diffSummary !== null && (
+              <div data-session-panel-row="" data-session-panel-changes="">
+                <button
+                  type="button"
+                  data-row-part="body"
+                  aria-label={t('sessionPanel.openChanges')}
+                  onClick={() => {
+                    peersDismiss()
+                    diffController?.openChanges()
+                  }}
+                >
+                  <span data-row-part="icon" aria-hidden="true"><IconFilesDiffOutlineRegular size={16} /></span>
+                  <span data-row-part="content">
+                    {diffSummary.fileCount === 0
+                      ? t('sessionPanel.localChanges')
+                      : t('sessionPanel.localChangesCount', { count: diffSummary.fileCount })}
+                  </span>
+                </button>
+                <span data-row-part="trailing">
+                  <span className="dchat-panel-diff-counts">
+                    <span className="dchat-panel-diff-added">+{diffSummary.additions}</span>
+                    <span className="dchat-panel-diff-deleted">−{diffSummary.deletions}</span>
+                  </span>
+                </span>
+              </div>
+            )}
             {metadata.engine && (
               <div data-session-panel-row="">
                 <span data-row-part="body">
@@ -153,28 +784,23 @@ export function DirectSessionPanel({
                   <span data-row-part="content">{engineLabel(engines, metadata.engine)}</span>
                 </span>
                 {metadata.accountLabel && (
-                  <span data-row-part="trailing" title={metadata.accountLabel}>{metadata.accountLabel}</span>
+                  <Tooltip label={metadata.accountLabel} side="left" delayMs={500}>
+                    <span data-row-part="trailing" title={metadata.accountLabel}>{metadata.accountLabel}</span>
+                  </Tooltip>
                 )}
               </div>
             )}
-            {metadata.cwd && (
-              <div data-session-panel-row="" title={metadata.cwd}>
-                <span data-row-part="body">
-                  <span data-row-part="icon"><IconFolderOpenOutlineRegular size={16} /></span>
-                  <span data-row-part="content">{folderBaseName(metadata.cwd)}</span>
-                </span>
-              </div>
-            )}
-            <div data-session-panel-row="">
-              <span data-row-part="body">
-                <span data-row-part="icon"><IconSlidersTwoOutlineRegular size={16} /></span>
-                <span data-row-part="content">{metadata.configName || t('composer.sessionConfigDefault')}</span>
-              </span>
-            </div>
+            <PanelConfigRow
+              configName={metadata.configName}
+              sessionConfig={metadata.sessionConfig}
+              openConfig={metadata.openConfig}
+              dismissOverlay={peersDismiss}
+              t={t}
+            />
             {metadata.openMcp && (
               <div data-session-panel-row="">
                 <button type="button" data-row-part="body" onClick={() => {
-                  sectionOwner.dismissOverlay()
+                  peersDismiss()
                   metadata.openMcp?.()
                 }}>
                   <span data-row-part="icon"><IconCordisPluginOutlineRegular size={16} /></span>
@@ -186,8 +812,8 @@ export function DirectSessionPanel({
         )
       }
       if (opts?.only === 'collaboration') {
-        const peerCount = metadata?.peerCount ?? 0
-        if (!metadata?.parentId && !metadata?.handoffFrom && peerCount === 0) {
+        const peers = metadata?.peers ?? []
+        if (!metadata?.parentId && !metadata?.handoffFrom && peers.length === 0) {
           return <div data-slot="" />
         }
         return (
@@ -209,13 +835,51 @@ export function DirectSessionPanel({
                   engines={engines} openDirect={openDirect} openNative={openNative} t={t} />
               </div>
             )}
-            {peerCount > 0 && (
-              <div data-session-panel-row="">
-                <span data-row-part="body">
-                  <span data-row-part="content">{t('sessionPanel.peersCount', { count: peerCount })}</span>
-                </span>
-              </div>
-            )}
+            {peers.map(peer => {
+              const dotState = peer.state === 'running' ? 'ongoing'
+                : peer.state === 'done' ? 'done'
+                : peer.state === 'error' ? 'error'
+                : 'idle'
+              const trailingLabel = peer.autoReturn && peer.state === 'running'
+                ? `${engineLabel(engines, peer.engine)} · ${t('chatSend.autoReturnBadge')}`
+                : engineLabel(engines, peer.engine)
+              return (
+                <div key={peer.id} data-session-panel-row="" data-session-panel-peer={peer.id}>
+                  <button
+                    type="button"
+                    data-row-part="body"
+                    onClick={() => {
+                      sectionOwner.dismissOverlay()
+                      if (peer.engine === 'native') openNative?.(peer.targetId.slice('native:'.length))
+                      else openDirect?.(peer.targetId)
+                    }}
+                  >
+                    <span data-row-part="icon"><StateDot size={10} state={dotState} /></span>
+                    <span data-row-part="content">{peer.title || peer.targetId}</span>
+                  </button>
+                  <span data-row-part="trailing">
+                    {peer.canReturn && (
+                      <button
+                        type="button"
+                        className="dchat-panel-peer-return"
+                        data-session-panel-peer-return={peer.id}
+                        title={t('chatSend.returnReplyTitle')}
+                        disabled={Boolean(runtimeSummary?.busy) || returningPeerId === peer.id}
+                        onClick={() => {
+                          setReturningPeerId(peer.id)
+                          void postChatSend({ sourceSessionId: sessionId, action: 'return', peerId: peer.id })
+                            .catch(() => {})
+                            .finally(() => setReturningPeerId(current => current === peer.id ? null : current))
+                        }}
+                      >
+                        {t('chatSend.returnReply')}
+                      </button>
+                    )}
+                    <span>{trailingLabel}</span>
+                  </span>
+                </div>
+              )
+            })}
           </div>
         )
       }
@@ -228,6 +892,22 @@ export function DirectSessionPanel({
       const status = runningJobStatus(tool)
       const running = status === 'running'
       const label = command || summary || title || t('permission.tool')
+      if (typeof TerminalBlock === 'function') {
+        return (
+          <div className="dchat-panel-job-content">
+            <TerminalBlock
+              command={label}
+              output={combineExecutionOutput(execution)}
+              exitCode={running ? undefined : execution?.exitCode}
+              running={running}
+              copyText={label}
+              runStateDot={false}
+              maxLines={Number.POSITIVE_INFINITY}
+              labels={terminalLabels}
+            />
+          </div>
+        )
+      }
       return (
         <div className="dchat-panel-job-content">
           <CommandDetails
@@ -246,13 +926,19 @@ export function DirectSessionPanel({
       if (!tool) return null
       const { command } = describeTool(tool, t)
       if (!command) return null
-      return <pre className="dchat-panel-job-cmd">{command}</pre>
+      return <code className="dchat-panel-job-cmd">{truncateJobCommand(command)}</code>
     }
     return opts?.fallback ?? null
-  }, [engines, metadata, openChild, openDirect, openNative, t, toolsById])
+  }, [
+    browseFiles, diffController, diffSummary, editWorkspace, engines, foldersExpanded, gitInfo, hostHome,
+    matchedWorkspaceId, metadata, openChild, openDirect, openNative, otherFolders, panelT, renderFactorySlot,
+    resolvedContextMenu, returningPeerId, runtimeSummary?.busy, sessionId, t, terminalLabels, toolsById,
+    unavailableDirs, unavailableOtherCount, workspaceAccessHook, workspaceTitle,
+  ])
 
   return (
     <PanelView
+      key={sessionId}
       sessionId={brandedId}
       useVisibility={useVisibility}
       useSections={useSections}
@@ -263,7 +949,7 @@ export function DirectSessionPanel({
       closeOverlay={closeOverlay}
       moveSection={controller.moveSection}
       renderSlot={renderSlot as never}
-      useContextMenu={noopContextMenu as never}
+      useContextMenu={resolvedContextMenu as never}
       useMediaQuery={useDirectMediaQuery}
       t={panelT}
     />

@@ -10,6 +10,7 @@ export type ChatSendPeer = {
   cwd: string
   state: ChatSendPeerState
   canReturn: boolean
+  autoReturn?: boolean
   lastSentAt: number
 }
 
@@ -34,13 +35,29 @@ export type ChatSendState = {
 }
 
 export type ChatSendAction = { sourceSessionId: string } & (
-  | { action: 'send'; requestId: string; targetSessionId: string; text: string }
+  | { action: 'send'; requestId: string; targetSessionId: string; text: string; autoReturn?: boolean }
   | { action: 'cancel'; requestId: string }
   | { action: 'revoke'; grantId: string }
   | { action: 'return'; peerId: string }
 )
 
-export type ChatSendDraft = { text?: string; selectedId?: string }
+export type ChatSendDraft = { text?: string; selectedId?: string; autoReturn?: boolean }
+
+const AUTO_RETURN_STORAGE_KEY = 'dsh-direct-chat.chat-send-auto-return'
+
+export function readAutoReturnPreference(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(AUTO_RETURN_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function saveAutoReturnPreference(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(AUTO_RETURN_STORAGE_KEY, enabled ? '1' : '0')
+  } catch {}
+}
 
 export function chatSendTarget(targets: ChatSendRequest['targets'], selectedId: string) {
   const id = selectedId || (targets.length === 1 ? targets[0].id : undefined)

@@ -1994,6 +1994,7 @@ function apply(ctx, config = {}) {
     nativeChanged: () => {
       if (!controller.signal.aborted) broadcastGlobalStatus();
     },
+    peersFile: join(viewDir, "chat-peers.json"),
     signal: controller.signal,
     nativeBusy: (id) => ctx.agents?.get?.(id)?.status === "running",
     busy: (s) => Boolean(activeSession(s) || s.record.queue.length || s.closing || hasPendingTools(s) || hasRunningAgents(s)),
@@ -2815,10 +2816,13 @@ function apply(ctx, config = {}) {
           });
           if (matched) targetRoot = matched;
         }
+        const headersOnly = req.method === "HEAD";
+        const skipPreflight = headersOnly && url.searchParams.get("probe") === "exists";
         await sendDirectoryDownload(res, targetRoot, requestedPath, {
           privateRoot: mediaRoot,
           allowAbsolute: true,
-          headersOnly: req.method === "HEAD",
+          headersOnly,
+          skipPreflight,
           signal
         });
       } finally {

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { configError, defaultMcpBinding, mcpBinding, mcpCopyTargets, mcpOwners, parseConfigSnapshot, requestConfigs, sessionConfigButtonLabel, showMcpBindingControl } from './session-config-settings.mts'
+import {
+  configError, defaultMcpBinding, describeSessionConfigOptions, mcpBinding, mcpCopyTargets, mcpOwners,
+  parseConfigSnapshot, requestConfigs, resolveSessionConfigBlockedReason, resolveSessionConfigDisplayName,
+  sessionConfigButtonLabel, showMcpBindingControl,
+} from './session-config-settings.mts'
 
 const config = { id: 'a', name: 'A', readOnly: false, skills: [], mcpServers: ['shared'] }
 const legacy = { skills: [], mcpServers: ['shared'], configs: [config] }
@@ -75,4 +79,56 @@ test('parseConfigSnapshot validates mcpCopySources and orders one-click install 
     })
     fetch.mock.restore()
   }
+})
+
+test('resolveSessionConfigBlockedReason distinguishes blank/live, unsupported/empty, busy, readOnly, and history', () => {
+  const choice = { id: 'cfg-1', name: 'Review', selectable: true }
+  const base = {
+    blank: false, selectedId: 'default', choices: [choice], hasAnyConfigs: true,
+    busy: false, pending: false, readOnly: false, archived: false, canSwitchLive: true,
+  }
+  assert.equal(resolveSessionConfigBlockedReason(base), undefined)
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, blank: true }), undefined)
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, blank: true, busy: true }), 'busy')
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, blank: true, pending: true }), 'busy')
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, blank: true, choices: [] }), 'unsupported')
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, blank: true, choices: [], hasAnyConfigs: false }), 'empty')
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, readOnly: true }), 'readOnly')
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, archived: true }), 'readOnly')
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, busy: true }), 'busy')
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, pending: true }), 'busy')
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, choices: [] }), 'unsupported')
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, choices: [], hasAnyConfigs: false }), 'empty')
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, canSwitchLive: false }), 'history')
+  // Active named config stays on history/switchable instead of unsupported even when choices is empty.
+  assert.equal(resolveSessionConfigBlockedReason({ ...base, selectedId: 'cfg-gone', choices: [], canSwitchLive: false }), 'history')
+})
+
+test('resolveSessionConfigDisplayName preserves deleted active config IDs instead of falling back to default', () => {
+  const choices = [{ id: 'cfg-1', name: 'Review' }]
+  assert.equal(resolveSessionConfigDisplayName(undefined, choices), undefined)
+  assert.equal(resolveSessionConfigDisplayName('default', choices), undefined)
+  assert.equal(resolveSessionConfigDisplayName('cfg-1', choices), 'Review')
+  assert.equal(resolveSessionConfigDisplayName('cfg-gone', choices), 'cfg-gone')
+})
+
+test('describeSessionConfigOptions always includes built-in default and preserves missing selected config', () => {
+  const items = describeSessionConfigOptions({
+    selectedId: 'cfg-gone',
+    disabled: false,
+    choices: [
+      { id: 'cfg-1', name: 'Review', selectable: true },
+      { id: 'cfg-2', name: 'Docs', selectable: false, unavailable: true, missingMcpServers: ['gitea'] },
+    ],
+  })
+  assert.deepEqual(items, [
+    { id: '__cfg__:cfg-gone', configId: 'cfg-gone', kind: 'missing-selected', name: 'cfg-gone', active: true, disabled: true, unavailable: true },
+    { id: '__cfg__:default', configId: 'default', kind: 'default', name: '', active: false, disabled: false },
+    { id: '__cfg__:cfg-1', configId: 'cfg-1', kind: 'choice', name: 'Review', active: false, disabled: false },
+    { id: '__cfg__:cfg-2', configId: 'cfg-2', kind: 'choice', name: 'Docs', active: false, disabled: true, unavailable: true, missingMcpServers: ['gitea'] },
+  ])
+  const emptyDefault = describeSessionConfigOptions({ selectedId: 'default', disabled: false, choices: [] })
+  assert.deepEqual(emptyDefault, [
+    { id: '__cfg__:default', configId: 'default', kind: 'default', name: '', active: true, disabled: true },
+  ])
 })

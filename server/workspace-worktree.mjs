@@ -30,15 +30,16 @@ async function gitBranchInfo(cwd, signal) {
   const path = await repositoryPath(directory, signal);
   if (!path) return { isGit: false };
   const root = await realpath(path).catch(() => path);
-  const [branchRes, commitRes, refsRes] = await Promise.all([
+  const [branchRes, commitRes, refsRes, isWorktree] = await Promise.all([
     git(directory, ["symbolic-ref", "--quiet", "--short", "HEAD"], { signal, allowedExitCodes: [1, 128] }),
     git(directory, ["rev-parse", "--short", "HEAD"], { signal, allowedExitCodes: [128] }),
-    git(directory, ["for-each-ref", "--format=%(refname:short)", "refs/heads"], { signal, allowedExitCodes: [128] })
+    git(directory, ["for-each-ref", "--format=%(refname:short)", "refs/heads"], { signal, allowedExitCodes: [128] }),
+    lstat(join(root, ".git")).then((entry) => entry.isFile()).catch(() => false)
   ]);
   const current = branchRes.code === 0 ? branchRes.stdout.trim() || null : null;
   const commit = commitRes.code === 0 ? commitRes.stdout.trim() || null : null;
   const branches = refsRes.code === 0 ? refsRes.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).sort((a, b) => a.localeCompare(b)) : [];
-  return { isGit: true, root, current, commit, branches };
+  return { isGit: true, root, current, commit, branches, isWorktree };
 }
 async function createWorkspaceWorktree(cwd, from, signal) {
   const directory = await resolveDirectory(cwd);

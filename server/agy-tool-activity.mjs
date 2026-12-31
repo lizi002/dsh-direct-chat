@@ -73,6 +73,43 @@ const agyResultHeader = new RegExp(
   `^(?:${agyTimestamp})*(?:(?:The tool's output was truncated[^\\r\\n]*\\r?\\n\\r?\\n[^\\r\\n]*\\r?\\n)(?:${agyTimestamp})*)?Command exited with code (-?\\d+)\\.(?:\\r?\\n\\r?\\n|$)`
 );
 const agyBackgroundHeader = new RegExp(`^(?:${agyTimestamp})*Tool is running as a background task with task id: [^\\r\\n]+`);
+const agyBackgroundTaskIdPattern = new RegExp(`^(?:${agyTimestamp})*Tool is running as a background task with task id:\\s*([^\\r\\n]+)`);
+const agyBackgroundCompletionPattern = /Task id "([^"]+)" (finished|was canceled) with result:\r?\n([\s\S]*)/;
+function agyBackgroundTaskId(text) {
+  if (typeof text !== "string") return void 0;
+  const match = agyBackgroundTaskIdPattern.exec(text);
+  const id = match?.[1]?.trim();
+  return id || void 0;
+}
+function agyBackgroundTaskCompletion(text) {
+  if (typeof text !== "string") return void 0;
+  const match = agyBackgroundCompletionPattern.exec(text);
+  if (!match) return void 0;
+  const taskId = match[1].trim();
+  if (!taskId) return void 0;
+  const kind = match[2];
+  if (kind === "was canceled") return { taskId, status: "cancelled", execution: void 0 };
+  let body = match[3].replace(/\r?\n<\/SYSTEM_MESSAGE>\s*$/, "");
+  body = body.replace(/\r?\nLog: [^\r\n]+$/, "");
+  const outputSplit = /(?:^|\r?\n)Command output:\r?\n/.exec(body);
+  const header = outputSplit ? body.slice(0, outputSplit.index) : body;
+  const output = outputSplit ? body.slice(outputSplit.index + outputSplit[0].length) : void 0;
+  const outputTruncated = /The tool's output was truncated/i.test(header);
+  const exitMatch = /(?:^|\r?\n)Command exited with code (-?\d+)\.(?:\r?\n|$)/.exec(header);
+  const exitCode = exitMatch ? Number(exitMatch[1]) : void 0;
+  const status = exitCode !== void 0 && exitCode !== 0 ? "failed" : "completed";
+  const execution = commandExecution({
+    ...output !== void 0 ? { output } : {},
+    ...exitCode !== void 0 ? { exitCode } : {},
+    ...outputTruncated ? { outputTruncated: true } : {}
+  });
+  return { taskId, status, execution };
+}
+function agyBackgroundTasksStoppedAll(text) {
+  if (typeof text !== "string") return void 0;
+  if (!/\[Notice\]\s+All your subagents and background tasks have been stopped\b/i.test(text)) return void 0;
+  return /user force cancel/i.test(text) ? "cancelled" : "interrupted";
+}
 function agyTranscriptCommandResult(text) {
   if (typeof text !== "string") return void 0;
   const match = agyResultHeader.exec(text);
@@ -307,6 +344,9 @@ function agyToolActivity(name, args, nativeKind, nativeLocations) {
   return diffs ? { ...preview, diffs } : preview;
 }
 export {
+  agyBackgroundTaskCompletion,
+  agyBackgroundTaskId,
+  agyBackgroundTasksStoppedAll,
   agyCommandExecution,
   agyCommandResult,
   agySearchPreview,

@@ -106,3 +106,35 @@ test('concurrent form submissions share a lock and a failed attempt can retry wi
   assert.equal(dialog.requests.length, 2)
   assert.deepEqual(dialog.requests[1], dialog.requests[0])
 })
+
+test('resolveSideQuestionScrollFollow detaches on upward scroll and reattaches near bottom', () => {
+  const modules = new Map<string, unknown>([
+    ['react/jsx-runtime', { jsx() {}, jsxs() {} }],
+    ['react', {
+      useCallback: (fn: unknown) => fn, useEffect() {}, useId: () => 'form', useLayoutEffect() {},
+      useRef: (current: unknown) => ({ current }), useState: (initial: unknown) => [initial, () => {}],
+      useSyncExternalStore: (_sub: unknown, get: () => unknown) => get(),
+    }],
+    ['@deepseek-ai/dsh-client-ui-primitives', {}],
+    ['./side-question-store.mts', {}],
+    ['./request-id.mts', {}],
+    ['./chat-api.mts', {}],
+  ])
+  const module: { exports: unknown } = { exports: {} }
+  evaluate(module, module.exports, (name: string) => modules.get(name))
+  const exports = module.exports as {
+    resolveSideQuestionScrollFollow(input: {
+      scrollTop: number; previousScrollTop: number; scrollHeight: number; clientHeight: number; following: boolean
+    }): boolean
+  }
+  const resolve = exports.resolveSideQuestionScrollFollow
+  // Upward scroll away from bottom detaches immediately even when overflow < 25px.
+  assert.equal(resolve({ scrollTop: 0, previousScrollTop: 20, scrollHeight: 320, clientHeight: 300, following: true }), false)
+  assert.equal(resolve({ scrollTop: 120, previousScrollTop: 300, scrollHeight: 600, clientHeight: 300, following: true }), false)
+  // Downward scroll while still far from bottom stays detached.
+  assert.equal(resolve({ scrollTop: 180, previousScrollTop: 120, scrollHeight: 600, clientHeight: 300, following: false }), false)
+  // Downward scroll within 25px of bottom re-attaches follow mode.
+  assert.equal(resolve({ scrollTop: 275, previousScrollTop: 180, scrollHeight: 600, clientHeight: 300, following: false }), true)
+  // Staying at bottom keeps following.
+  assert.equal(resolve({ scrollTop: 300, previousScrollTop: 300, scrollHeight: 600, clientHeight: 300, following: true }), true)
+})

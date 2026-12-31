@@ -12,8 +12,8 @@
    - 末轮崩溃前缀自动自愈、冲突分叉可显式「以本机 CLI 历史为准同步」；Codex/AGY 同步原生归档，Claude Code 仅在 DSH 本地隐藏。
 2. **共享 DSH 模型源与跨 Agent 协作**
    - 内置 CLI 或经授权的 ACP 插件可直接调用 DSH 模型源（**自动 / 直连 / 兼容**），随时切换模型、账号、推理等级或速度档位，不复制工作区。
-   - 支持整段对话交接（可选源模型摘要）、单条回复跨会话发送（目标忙时拒绝而非打断）、`@` 引用最多 3 个会话只读查阅，以及 `/btw` 旁问。
-   - 内置工作区右侧栏（文件树、代码/Markdown/PDF/表格/音视频预览、Git Diff 审查、嵌入式终端）、Git Worktree 隔离、额度监控与跨会话审批小助手（`SessionPet`）。
+   - 支持整段对话交接（可选源模型摘要）、单条回复跨会话发送（目标忙时拒绝而非打断）、持久化跨会话协作条与 CLI 目标可选单次「自动回传」、`@` 引用最多 3 个会话只读查阅，以及流式 `/btw` 独立旁问便签。
+   - 原生对齐的会话面板（工作区环境与「编辑工作区」入口、多目录与不可用目录检测、Git 分支/Worktree 与本地改动统计、就地「会话配置」菜单含内置原生默认与支持直接「使用」的管理弹窗、MCP 入口、协作内联回传及可展开后台任务），内置工作区右侧栏（文件树、代码/Markdown/PDF/表格/音视频预览、Git Diff 审查、嵌入式终端）、Git Worktree 隔离、额度监控与跨会话审批小助手（`SessionPet`）。
 3. **开放 Agent 平台（`dsh-direct-chat/acp` + UI 插槽）**
    - 内置 `claude`、`codex`、`agy` 通过 Cordis `directChat` 服务以独立可开关子插件方式注册。
    - 基于 `dsh-direct-chat/acp`，只需极简代码即可把任意 **Agent Client Protocol (ACP)** CLI 接入为标准 DSH 插件（支持 `skillsDir` 接入命名会话配置），无需修改 Direct Chat 源码。
@@ -47,14 +47,14 @@ git clone https://github.com/lizi002/dsh-direct-chat.git direct-chat
 
 | 平台 | 验证状态 |
 | --- | --- |
-| Linux（`dsh 0.3.0-rc.5`） | 服务端/UI 构建、严格 TS 检查、相关单测与隔离浏览器冒烟通过 |
+| Linux（`dsh 0.4.0-rc.1` – `0.4.0-rc.2`） | 服务端/UI 构建、严格 TS 检查、全量单测（1,834 项：1,821 通过 / 13 跳过 / 0 失败）与 Playwright 浏览器测试（36/36 通过）通过 |
 | Windows | 已通过隔离试装与本机模拟服务验证（[Windows 试装指南](docs/windows-preview.zh-CN.md)），桌面窗口待验 |
 | macOS | 待实机验证 |
 
 ## 工程与安全基线
 
 - **全量严格 TypeScript**：服务端、引擎、前端、测试与构建脚本零手写 JS（`npm run check`）。
-- **自动化验证**：1,690+ 项单测与契约测试约 30 秒完成，服务端与前端 `ui/client.js` 可复现构建。
+- **自动化验证**：1,830+ 项单测与契约测试及 Playwright 浏览器测试，服务端与前端 `ui/client.js` 可复现构建。
 - **SQLite 事务存储**：旧版 JSON 自动导入并逐条校验后才退役原件，冲突不覆盖（详见[升级说明](docs/upgrading.zh-CN.md)与[会话数据归属](docs/session-data-ownership.zh-CN.md)）。
 - **显式安全边界**：仅 owner 可访问（`connection.admit`）、工作区路径包含校验、秘密问答不写入历史、登录终端一次性私密隔离、外部插件默认无权访问 DSH 模型源。
 
