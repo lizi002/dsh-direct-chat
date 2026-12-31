@@ -8,15 +8,17 @@ export function draftConfigKey(engine?: string, cwd?: string, groupId?: string) 
 type Draft = {
   text: string
   command: string | null
+  quotes: readonly string[]
   attachments: { id: number; file: File }[]
   sending: boolean
   error: string | undefined
 }
 type Change<T> = T | ((current: T) => T)
-export type DraftContents = Pick<Draft, 'text' | 'command' | 'attachments'>
+export type DraftContents = Pick<Draft, 'text' | 'command' | 'attachments'> & { quotes?: readonly string[] }
 
+const MAX_QUOTES = 8
 const prefix = 'dsh-direct-chat.composer-draft.'
-const empty: Draft = { text: '', command: null, attachments: [], sending: false, error: '' }
+const empty: Draft = { text: '', command: null, quotes: [], attachments: [], sending: false, error: '' }
 
 export function createComposerDrafts(storage?: DraftStorage) {
   const drafts = new Map<string, ReturnType<typeof createDraft>>()
@@ -41,6 +43,10 @@ export function createComposerDrafts(storage?: DraftStorage) {
   }
 }
 
+function sameQuotes(left: readonly string[], right: readonly string[]) {
+  return left.length === right.length && left.every((item, index) => item === right[index])
+}
+
 function createDraft(storage: DraftStorage, key: string) {
   let snapshot = { ...empty }
   try {
@@ -48,23 +54,29 @@ function createDraft(storage: DraftStorage, key: string) {
     if (saved && typeof saved === 'object') {
       if ('text' in saved && typeof saved.text === 'string') snapshot.text = saved.text
       if ('command' in saved && typeof saved.command === 'string' && /^[^/\\\s]+$/.test(saved.command)) snapshot.command = saved.command
+      if ('quotes' in saved && Array.isArray(saved.quotes)) {
+        snapshot.quotes = saved.quotes
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .slice(0, MAX_QUOTES)
+      }
     }
   } catch {}
 
   const listeners = new Set<() => void>()
   let forgotten = false
   const update = (next: Draft) => {
-    if (next.text !== snapshot.text || next.command !== snapshot.command) {
+    if (next.text !== snapshot.text || next.command !== snapshot.command || !sameQuotes(next.quotes, snapshot.quotes)) {
       try {
-        const { text, command } = next
-        if ((text || command) && command !== 'btw' && sideQuestionText(text) === undefined) storage?.setItem(key, JSON.stringify({ text, command }))
-        else storage?.removeItem(key)
+        const { text, command, quotes } = next
+        if ((text || command || quotes.length > 0) && command !== 'btw' && sideQuestionText(text) === undefined) {
+          storage?.setItem(key, JSON.stringify({ text, command, ...(quotes.length > 0 ? { quotes } : {}) }))
+        } else storage?.removeItem(key)
       } catch {}
     }
     snapshot = next
     for (const listener of listeners) listener()
   }
-  const set = <K extends 'text' | 'command' | 'attachments'>(field: K, value: Change<Draft[K]>) => {
+  const set = <K extends 'text' | 'command' | 'quotes' | 'attachments'>(field: K, value: Change<Draft[K]>) => {
     if (forgotten || snapshot.sending) return
     const next = typeof value === 'function' ? value(snapshot[field]) : value
     if (snapshot[field] !== next) update({ ...snapshot, [field]: next, error: '' })
@@ -77,11 +89,22 @@ function createDraft(storage: DraftStorage, key: string) {
     },
     setText: (value: Change<Draft['text']>) => set('text', value),
     setCommand: (value: Change<Draft['command']>) => set('command', value),
+    setQuotes: (value: Change<Draft['quotes']>) => set('quotes', value),
     setAttachments: (value: Change<Draft['attachments']>) => set('attachments', value),
-    acceptDraft({ text, command, attachments }: DraftContents) {
-      if (forgotten || snapshot.sending || snapshot.text || snapshot.command || snapshot.attachments.length) return false
-      if (!text && !command && !attachments.length) return false
-      update({ ...empty, text, command, attachments })
+    addQuote(raw: string) {
+      if (forgotten || snapshot.sending) return
+      const text = raw.trim()
+      if (!text || snapshot.quotes.length >= MAX_QUOTES) return
+      update({ ...snapshot, quotes: [...snapshot.quotes, text], error: '' })
+    },
+    removeQuote(index: number) {
+      if (forgotten || snapshot.sending || index < 0 || index >= snapshot.quotes.length) return
+      update({ ...snapshot, quotes: snapshot.quotes.filter((_, i) => i !== index), error: '' })
+    },
+    acceptDraft({ text, command, quotes = [], attachments }: DraftContents) {
+      if (forgotten || snapshot.sending || snapshot.text || snapshot.command || snapshot.quotes.length || snapshot.attachments.length) return false
+      if (!text && !command && !quotes.length && !attachments.length) return false
+      update({ ...empty, text, command, quotes: quotes.slice(0, MAX_QUOTES), attachments })
       return true
     },
     clearTransferred(expected: Draft) {

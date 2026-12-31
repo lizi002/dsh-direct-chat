@@ -1,9 +1,10 @@
 import { useLayoutEffect, useMemo, useRef, type ComponentProps } from 'react'
 import {
-  Button, IconChevronRightOutlineRegular, IconCloseOutlineRegular, IconPaperclipOutlineRegular,
-  IconSendOutlineRegular, MarkdownText, Tag,
+  Button, HoverCardGroup, IconChevronRightOutlineRegular, IconCloseOutlineRegular, IconPaperclipOutlineRegular,
+  IconSendOutlineRegular, MarkdownText, QuotePreview, Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { AttachmentRail } from '@deepseek-ai/dsh-client-ui-attachment/src/AttachmentRail.tsx'
+import { splitUserMessageQuotes } from './selection-quote.mts'
 import type { MessageQueue } from './MessageQueue.tsx'
 import { longReplyLength, type Message } from './session-events.mts'
 import type { Translate } from './SidebarActions.tsx'
@@ -89,7 +90,18 @@ export function UserMessage({ text, structuredReply }: { text?: string; structur
   if (replies) return <dl className="dchat-question-reply">
     {replies.map(({question,answer},i)=><div key={i}><dt>{question}</dt><dd>{answer}</dd></div>)}
   </dl>
-  return text ? <p>{text}</p> : null
+  if (!text) return null
+  const segments = splitUserMessageQuotes(text)
+  if (!segments.some(segment => segment.kind === 'quote')) return <p>{text}</p>
+  return (
+    <div className="dchat-user-quoted">
+      <HoverCardGroup>
+        {segments.map((segment, index) => segment.kind === 'quote'
+          ? <QuotePreview key={index} text={segment.text} />
+          : <span key={index}>{segment.text}</span>)}
+      </HoverCardGroup>
+    </div>
+  )
 }
 
 type AssistantProps = Omit<ComponentProps<typeof MarkdownText>, 'text'> & {

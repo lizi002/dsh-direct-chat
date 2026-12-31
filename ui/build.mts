@@ -21,7 +21,7 @@ for (const [name, version] of Object.entries(devDependencies)) {
 }
 const forgePackage = '@deepseek-ai/dsh-experimental-client-ui-forge'
 
-const nativePackages = ['dsh-experimental-client-ui-forge', 'dsh-client-ui-attachment', 'dsh-client-ui-chat', 'dsh-client-ui-conversation', 'dsh-client-ui-input-trigger', 'dsh-client-ui-sidebar-right', 'dsh-client-ui-workspace', 'dsh-client-ui-worktree', 'dsh-util-text-search']
+const nativePackages = ['dsh-experimental-client-ui-forge', 'dsh-client-ui-attachment', 'dsh-client-ui-chat', 'dsh-client-ui-conversation', 'dsh-client-ui-input-trigger', 'dsh-client-ui-session-panel', 'dsh-client-ui-sidebar-right', 'dsh-client-ui-workspace', 'dsh-client-ui-worktree', 'dsh-message-quotes', 'dsh-util-text-search']
   .map(name => '@deepseek-ai/' + name)
 
 const rightbarSource = native.resolve('@deepseek-ai/dsh-client-ui-sidebar-right/src/client/shell/SidebarRight.tsx')
@@ -47,7 +47,7 @@ const { outputFiles } = await build({
       build.onResolve({ filter: /^@deepseek-ai\/dsh-api-workspace-controller\/default-workspace$/ }, () => ({
         path: native.resolve('@deepseek-ai/dsh-api-workspace-controller/src/default-workspace.ts'),
       }))
-      build.onResolve({ filter: /^@deepseek-ai\/dsh-(?:experimental-client-ui-forge|client-ui-(?:attachment|chat|conversation|input-trigger|sidebar-right|workspace|worktree))\/src\// }, ({ path }) => ({
+      build.onResolve({ filter: /^@deepseek-ai\/dsh-(?:experimental-client-ui-forge|message-quotes|client-ui-(?:attachment|chat|conversation|input-trigger|session-panel|sidebar-right|workspace|worktree))\/src\// }, ({ path }) => ({
         path: native.resolve(path),
       }))
       build.onLoad({ filter: /tree\.ts$/ }, async ({ path }) => {
@@ -130,6 +130,17 @@ const { outputFiles } = await build({
         if (path !== rightbarSource) return
         const source = await readFile(path, 'utf8')
         return { contents: source + '\nexport { PanelChrome }\n', loader: 'tsx' }
+      })
+      build.onLoad({ filter: /SessionPanel\.tsx$/ }, async ({ path }) => {
+        if (!path.includes('dsh-client-ui-session-panel')) return
+        const source = await readFile(path, 'utf8')
+        return {
+          contents: replaceExact(source,
+            "import { ENVIRONMENT_SECTION_ID } from './sections.ts'",
+            "const ENVIRONMENT_SECTION_ID = 'environment'",
+            'Avoid bundling ui-slots through SessionPanel sections.ts'),
+          loader: 'tsx',
+        }
       })
       build.onLoad({ filter: /viewed-files\.ts$/ }, async ({ path }) => {
         if (path !== viewedFilesSource) return

@@ -16,7 +16,11 @@
       "@deepseek-ai/dsh-client-ui-worktree/src/client/*.ts": ["./node_modules/@deepseek-ai/dsh-client-ui-worktree/lib/types/client/*.d.ts"],
       "@deepseek-ai/dsh-client-ui-input-trigger/src/client/*.tsx": ["./node_modules/@deepseek-ai/dsh-client-ui-input-trigger/lib/types/client/*.d.ts"],
       "@deepseek-ai/dsh-client-ui-chat/src/client/*.tsx": ["./node_modules/@deepseek-ai/dsh-client-ui-chat/lib/types/client/*.d.ts"],
-      "@deepseek-ai/dsh-client-ui-chat/src/client/*.ts": ["./node_modules/@deepseek-ai/dsh-client-ui-chat/lib/types/client/*.d.ts"]
+      "@deepseek-ai/dsh-client-ui-chat/src/client/*.ts": ["./node_modules/@deepseek-ai/dsh-client-ui-chat/lib/types/client/*.d.ts"],
+      "@deepseek-ai/dsh-client-ui-session-panel/src/client/*.tsx": ["./node_modules/@deepseek-ai/dsh-client-ui-session-panel/lib/types/client/*.d.ts"],
+      "@deepseek-ai/dsh-client-ui-session-panel/src/client/*.ts": ["./node_modules/@deepseek-ai/dsh-client-ui-session-panel/lib/types/client/*.d.ts"],
+      "@deepseek-ai/dsh-message-quotes/src/client/*.ts": ["./node_modules/@deepseek-ai/dsh-message-quotes/lib/types/client/*.d.ts"],
+      "@deepseek-ai/dsh-message-quotes/src/client/*.tsx": ["./node_modules/@deepseek-ai/dsh-message-quotes/lib/types/client/*.d.ts"]
     },
     "jsx": "react-jsx",
     "skipLibCheck": true,

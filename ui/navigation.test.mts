@@ -32,13 +32,13 @@ test('sessions restore their own text, command and attachments after navigation'
   activeDraft(navigation).setText('second question')
   navigation.open('first')
   assert.deepEqual(activeDraft(navigation).getSnapshot(), {
-    text: '  first question\n', command: 'plan', attachments: [attachment], sending: false, error: '',
+    text: '  first question\n', command: 'plan', quotes: [], attachments: [attachment], sending: false, error: '',
   })
 
   const reloaded = createNavigation(() => {}, storage)
   assert.equal(reloaded.getSnapshot().id, 'first')
   assert.deepEqual(activeDraft(reloaded).getSnapshot(), {
-    text: '  first question\n', command: 'plan', attachments: [], sending: false, error: '',
+    text: '  first question\n', command: 'plan', quotes: [], attachments: [], sending: false, error: '',
   })
   reloaded.open('second')
   assert.equal(activeDraft(reloaded).getSnapshot().text, 'second question')
@@ -112,7 +112,7 @@ test('switching a grouped CLI draft moves its input only to the same group and w
   assert.equal(switched.groupId, 'review')
   assert.equal(switched.cwd, '/project')
   assert.deepEqual(activeDraft(navigation).getSnapshot(), {
-    text: '  grouped prompt\n', command: 'plan', attachments: [attachment], sending: false, error: '',
+    text: '  grouped prompt\n', command: 'plan', quotes: [], attachments: [attachment], sending: false, error: '',
   })
   assert.equal(draft.getSnapshot().text, '')
   navigation.switchDraftEngine(switched, 'claude', 'agy', '/other')
@@ -198,7 +198,7 @@ test('a send stays pending across navigation and its receipt settles only that d
   assert.equal(activeDraft(navigation).beginSend(), undefined)
   reject(false, 'retry')
   assert.deepEqual(first.getSnapshot(), {
-    text: 'send me', command: 'plan', attachments: [attachment], sending: false, error: 'retry',
+    text: 'send me', command: 'plan', quotes: [], attachments: [attachment], sending: false, error: 'retry',
   })
   const accept = first.beginSend()
   assert(accept)

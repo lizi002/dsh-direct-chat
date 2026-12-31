@@ -4,7 +4,7 @@
 
 | Direct Chat | 适配 DSH（精确版本） | 发布状态 | 验证范围 |
 | --- | --- | --- | --- |
-| `0.2.0-rc.2` | `>=0.4.0-rc.1 <=0.4.0-rc.2` | 本地升级候选 | Linux 通过：`build:server`、`build:ui`、`npm run check`（含 `check:migration` 与三项严格 TS 检查）、多目录工作区/原生代码与 PDF 缩放/辅助模型适配、放宽 CLI/Web 历史自动合并、冷态 peer 修复、隔离账号显式 MCP 管理、跨引擎 MCP 跳过与一键安装、`/mcp` 闭环、普通文件流式上传、流式非阻塞旁问 `/btw`、划词引用回复与会话面板/灵动岛；桌面端与 Windows/macOS 待验 |
+| `0.2.0-rc.2` | `>=0.4.0-rc.1 <=0.4.0-rc.2` | 本地升级候选 | Linux 通过：`build:server`、`build:ui`、`npm run check`（含 `check:migration` 与三项严格 TS 检查）、多目录工作区/原生代码与 PDF 缩放/辅助模型适配、放宽 CLI/Web 历史自动合并、冷态 peer 修复、隔离账号显式 MCP 管理、跨引擎 MCP 跳过与一键安装、`/mcp` 闭环、普通文件流式上传、触发即开独立旁问便签 `/btw`、复用原生 `QuotePreview` 的划词/输入框/气泡引用以及复用原生 `SessionPanel`/`SessionPanelToggle`（含流光灵动岛）；桌面端与 Windows/macOS 待验 |
 | `0.2.0-rc.1` | `0.3.0-rc.4` | 候选发布包 | Linux 干净检出通过：服务端/UI 可复现构建、严格 TS 检查、`npm test`（1,696 项，1,683 通过 / 13 跳过 / 0 失败）、`release-upgrade.mts`（`611f8af` → SQLite）、6 项隔离浏览器冒烟（`--session-groups`、`--message-handoff`、`--native-message-handoff`、`--sidebar-terminal`、`--turn-footer`、`--terminal-resume`）及 `shared-assets-settings.browser.ts`（31/31）；桌面窗口、真实外部供应商与 Windows/macOS 待验 |
 | `0.2.0-pre.6` | `0.3.0-rc.4` | 本地预览包，未发布 | Linux 依赖对齐、服务端/UI 补丁构建、严格 TS 检查与全量自动化测试通过；实机 DSH `0.3.0-rc.4` 宿主、桌面端与 Windows/macOS 待验 |
 | `0.2.0-pre.5` | `0.3.0-rc.3` | 本地预览包，未发布 | [Windows Web 和隔离桌面宿主](windows-preview.zh-CN.md) 新建 AGY 会话可从外部 CLI 续聊。旧会话仍有限制。桌面窗口、真实模型与其他平台待验 |
@@ -14,7 +14,7 @@
 | `0.2.0-pre.1` | `0.2.2-rc.5` | 本地预览包 | Linux Web 试装；Windows、macOS 待验 |
 | `0.1.0` | 未记录 | 历史开发版本 | 不追认兼容范围 |
 
-`rc.2` 兼容 DSH `0.4.0-rc.1` – `0.4.0-rc.2`（`>=0.4.0-rc.1 <=0.4.0-rc.2`，构建依赖对齐 `0.4.0-rc.2`），包含跨会话非阻塞确认卡片、统一「协作条」（状态/跳转/12,000 码元上限一键回传/断开协作并撤销免 `@` 读取）、移除自动发送选项、工具 diff/output 预览、多目录工作区环境、原生代码查看器与 PDF 缩放控件、宿主 `auxiliaryModel` 适配、放宽 CLI/Web 历史自动合并与一键「同步为 CLI」、冷态 peer 加载修复、隔离账号显式 MCP 管理、跨引擎 MCP 优雅跳过与一键宿主安装、`/mcp` 闭环（含临时只读配置与一键重连）、普通文件流式上传（解除 8 MiB 内联限制）、流式非阻塞旁问 `/btw`（SSE 增量输出、按会话保留、折叠/复制/追问/重试与 Codex 轻量推理档位）、划词引用回复以及可固定/浮层切换的会话面板与动态计数灵动岛。
+`rc.2` 兼容 DSH `0.4.0-rc.1` – `0.4.0-rc.2`（`>=0.4.0-rc.1 <=0.4.0-rc.2`，构建依赖对齐 `0.4.0-rc.2`），包含跨会话非阻塞确认卡片、统一「协作条」（状态/跳转/12,000 码元上限一键回传/断开协作并撤销免 `@` 读取）、移除自动发送选项、工具 diff/output 预览、多目录工作区环境、原生代码查看器与 PDF 缩放控件、宿主 `auxiliaryModel` 适配、放宽 CLI/Web 历史自动合并与一键「同步为 CLI」、冷态 peer 加载修复、隔离账号显式 MCP 管理、跨引擎 MCP 优雅跳过与一键宿主安装、`/mcp` 闭环（含临时只读配置与一键重连）、普通文件流式上传（解除 8 MiB 内联限制）、触发即开独立旁问便签 `/btw`（SSE 增量输出、专属小输入框、多轮保留、`Esc` 折叠防误触与 Codex 轻量推理档位）、复用原生 `QuotePreview` 与胶囊样式的划词/输入框/用户气泡引用以及直接复用原生 `SessionPanel`/`SessionPanelToggle` 的会话面板与流光灵动岛。
 
 `rc.1` 在 `pre.6` 基础上精简了右下角新引擎加载浮层（改为简洁就绪卡片 + 一键授权 DSH 模型源 + 按需打开「查看适配情况」弹窗），重写中英文 `README` 首屏并将升级说明与高级配置迁入 `docs/`，补充本机 CLI / API Key / DSH 模型源使用边界与 Lobe Icons / 商标非隶属声明，并补齐 Linux DSH `0.3.0-rc.4` 实机验收与离线打包验证。
 

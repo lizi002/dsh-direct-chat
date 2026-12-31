@@ -22,6 +22,7 @@ test('isolated MCP dialog works without runtime output, updates only the selecte
         export const MarkdownText=()=>null, StateDot=()=>null
         export const IconCheckOutlineRegular=()=>null, IconChevronDownOutlineRegular=()=>null, IconChevronUpOutlineRegular=()=>null
         export const IconCloseOutlineRegular=()=>null, IconCopyOutlineRegular=()=>null, IconPlusOutlineRegular=()=>null, IconRefreshOutlineRegular=()=>null
+        export const IconSendOutlineRegular=()=>null, IconStopFillRegular=()=>null
       `}))
     }}],
   })

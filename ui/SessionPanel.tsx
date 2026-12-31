@@ -1,63 +1,96 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useMemo, useSyncExternalStore, type ComponentProps, type ComponentType, type ReactNode } from 'react'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
-  Button, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCloseOutlineRegular,
-  IconPanelLeftOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, StateDot, Tooltip,
+  IconChevronRightOutlineRegular, IconCordisPluginOutlineRegular, IconFolderOpenOutlineRegular,
+  IconInfoOutlineRegular, IconSlidersTwoOutlineRegular, IconTerminalOutlineRegular, IconUsersOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
+import type {} from '@deepseek-ai/dsh-client-ui-responsive/client'
+import { SessionPanel as NativeSessionPanel } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/SessionPanel.tsx'
+import { SessionPanelToggle as NativeSessionPanelToggle } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/SessionPanelToggle.tsx'
+import type { SessionPanelSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/slots.ts'
 import type { Metadata, RuntimeSummary } from './chat-panel.ts'
-import type { CatalogEngine } from './engine-catalog.mts'
-import { engineLabel } from './engine-catalog.mts'
+import {
+  createSessionPanelTranslator, ENVIRONMENT_SECTION_ID, jobItemId, useDirectMediaQuery, type DirectSessionPanelController,
+} from './direct-session-panel.mts'
+import { engineLabel, type CatalogEngine } from './engine-catalog.mts'
 import { HandoffOriginBadge } from './HandoffModal.tsx'
-import { JobRow } from './RunningJobs.tsx'
-import { stopForRunningJob } from './running-jobs.mts'
-import { SubagentRow, type AgentSummary } from './session-subagents.tsx'
-import type { SessionPanelMode, sessionIslandCounts } from './session-panel-state.mts'
+import { runningJobStatus } from './running-jobs.mts'
+import { CommandDetails, describeTool } from './TranscriptActivity.tsx'
 
-type IslandCounts = ReturnType<typeof sessionIslandCounts>
+const noopContextMenu = () => ({ getTriggerProps: () => ({}) })
 
-export function SessionPanelToggle({ open, mode, island, onToggle, t }: {
-  open: boolean
-  mode: SessionPanelMode
-  island: IslandCounts
-  onToggle(): void
+const ToggleView = NativeSessionPanelToggle as ComponentType<Pick<ComponentProps<typeof NativeSessionPanelToggle>,
+  'sessionId' | 'useVisibility' | 'useDockable' | 'useIsland' | 'watchIsland' | 'toggle' | 'useMediaQuery' | 'renderSlot' | 't'>>
+
+const PanelView = NativeSessionPanel as ComponentType<Pick<ComponentProps<typeof NativeSessionPanel>,
+  'sessionId' | 'useVisibility' | 'useSections' | 'useProbes' | 'useActivityItems' | 'watchActivityItems' |
+  'createProbeRef' | 'closeOverlay' | 'moveSection' | 'renderSlot' | 'useContextMenu' | 'useMediaQuery' | 't'>>
+
+function folderBaseName(cwd: string): string {
+  const trimmed = cwd.replace(/[\\/]+$/, '')
+  const parts = trimmed.split(/[\\/]/)
+  return parts.at(-1) || cwd
+}
+
+function useToggleHooks(controller: DirectSessionPanelController) {
+  const useVisibility = useCallback(
+    <T,>(select: (value: ReturnType<typeof controller.state.visibility.getSnapshot>) => T) =>
+      useSyncExternalStore(controller.state.visibility.subscribe, () => select(controller.state.visibility.getSnapshot())),
+    [controller],
+  )
+  const useDockable = useCallback(
+    <T,>(select: (value: ReturnType<typeof controller.state.dockable.getSnapshot>) => T) =>
+      useSyncExternalStore(controller.state.dockable.subscribe, () => select(controller.state.dockable.getSnapshot())),
+    [controller],
+  )
+  const useIsland = useCallback(
+    <T,>(select: (value: ReturnType<typeof controller.island.getSnapshot>) => T) =>
+      useSyncExternalStore(controller.island.subscribe, () => select(controller.island.getSnapshot())),
+    [controller],
+  )
+  return { useVisibility, useDockable, useIsland }
+}
+
+export function DirectSessionPanelToggle({ sessionId, controller, t }: {
+  sessionId: string
+  controller: DirectSessionPanelController
   t: Translate
 }) {
-  const showIsland = mode === 'hidden' && island.total > 0
-  const label = showIsland
-    ? `${t('sessionPanel.toggle')} · ${t('sessionPanel.runningCount', { count: island.total })}`
-    : t('sessionPanel.toggle')
+  const brandedId = useMemo(() => brandString<SessionId>(sessionId), [sessionId])
+  const { useVisibility, useDockable, useIsland } = useToggleHooks(controller)
+  const watchIsland = useCallback((sid: SessionId) => controller.hub.hold(sid), [controller])
+  const toggle = useCallback((sid: SessionId) => controller.state.toggle(sid), [controller])
+  const panelT = useMemo(() => createSessionPanelTranslator(t), [t])
+  const renderSlot = useCallback((name: string, _owner?: object, opts?: { entryKey?: string }): ReactNode => {
+    if (name !== 'conversation.session.panel.activity.icon') return null
+    if (opts?.entryKey === 'subagents') return <IconUsersOutlineRegular size={16} />
+    if (opts?.entryKey === 'jobs') return <IconTerminalOutlineRegular size={16} />
+    return null
+  }, [])
+
   return (
-    <Tooltip label={label} side="bottom" align="end" portal>
-      <Button size="sm" className="dchat-session-panel-toggle" aria-label={t('sessionPanel.toggle')}
-        aria-expanded={open} data-panel-mode={mode} data-island-active={showIsland || undefined}
-        onClick={onToggle}>
-        <span className="dchat-session-panel-icon" aria-hidden="true">
-          <IconPanelLeftOutlineRegular size={16} />
-        </span>
-        {showIsland && (
-          <span className="dchat-session-island" aria-hidden="true">
-            <StateDot state="ongoing" size={10} />
-            <span className="dchat-session-island-count">{island.total}</span>
-          </span>
-        )}
-      </Button>
-    </Tooltip>
+    <ToggleView
+      sessionId={brandedId}
+      useVisibility={useVisibility}
+      useDockable={useDockable}
+      useIsland={useIsland}
+      watchIsland={watchIsland}
+      toggle={toggle}
+      useMediaQuery={useDirectMediaQuery}
+      renderSlot={renderSlot as never}
+      t={panelT}
+    />
   )
 }
 
-type SectionKey = 'environment' | 'subagents' | 'jobs' | 'collaboration'
-
 export function DirectSessionPanel({
-  mode, pinned, canDock, onTogglePin, onClose, metadata, agentSummary, runtimeSummary,
-  engines, openChild, openDirect, openNative, t,
+  sessionId, controller, metadata, runtimeSummary, engines, openChild, openDirect, openNative, t,
 }: {
-  mode: 'overlay' | 'docked'
-  pinned: boolean
-  canDock: boolean
-  onTogglePin(): void
-  onClose(): void
+  sessionId: string
+  controller: DirectSessionPanelController
   metadata: Metadata | null
-  agentSummary: AgentSummary | null
   runtimeSummary: RuntimeSummary | null
   engines: readonly CatalogEngine[]
   openChild(id: string): void
@@ -65,196 +98,174 @@ export function DirectSessionPanel({
   openNative?: (id: string) => void
   t: Translate
 }) {
-  const agents = agentSummary?.agents ?? []
-  const jobs = runtimeSummary?.tools ?? []
-  const peerCount = metadata?.peerCount ?? 0
-  const hasCollaboration = Boolean(metadata?.parentId || metadata?.handoffFrom || peerCount > 0)
-  const [sections, setSections] = useState<Record<SectionKey, boolean>>({
-    environment: true,
-    subagents: true,
-    jobs: true,
-    collaboration: true,
-  })
-  const [now, setNow] = useState(() => Date.now())
-  const [stopping, setStopping] = useState<string | null>(null)
-  const [stopFailed, setStopFailed] = useState(false)
-  const stopRequest = useRef(false)
-
-  const hasTimedAgent = sections.subagents && agents.some(agent =>
-    (agent.status === 'running' || agent.status === 'in_progress') &&
-    typeof agent.startedAt === 'number' && Number.isFinite(agent.startedAt) && agent.startedAt > 0,
+  const brandedId = useMemo(() => brandString<SessionId>(sessionId), [sessionId])
+  const useVisibility = useCallback(
+    <T,>(select: (value: ReturnType<typeof controller.state.visibility.getSnapshot>) => T) =>
+      useSyncExternalStore(controller.state.visibility.subscribe, () => select(controller.state.visibility.getSnapshot())),
+    [controller],
   )
-  useLayoutEffect(() => {
-    if (!hasTimedAgent) return
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [hasTimedAgent])
+  const useSections = useCallback(
+    <T,>(select: (value: ReturnType<typeof controller.sections.getSnapshot>) => T) =>
+      useSyncExternalStore(controller.sections.subscribe, () => select(controller.sections.getSnapshot())),
+    [controller],
+  )
+  const useProbes = useCallback(
+    <T,>(select: (value: ReturnType<typeof controller.state.probes.getSnapshot>) => T) =>
+      useSyncExternalStore(controller.state.probes.subscribe, () => select(controller.state.probes.getSnapshot())),
+    [controller],
+  )
+  const useActivityItems = useCallback(
+    <T,>(select: (value: ReturnType<typeof controller.hub.items.getSnapshot>) => T) =>
+      useSyncExternalStore(controller.hub.items.subscribe, () => select(controller.hub.items.getSnapshot())),
+    [controller],
+  )
+  const watchActivityItems = useCallback((sid: SessionId) => controller.hub.hold(sid), [controller])
+  const createProbeRef = useCallback(
+    (sid: SessionId, probe: string) => controller.state.createProbeRef(sid, probe),
+    [controller],
+  )
+  const closeOverlay = useCallback((sid: SessionId) => controller.state.closeOverlay(sid), [controller])
+  const panelT = useMemo(() => createSessionPanelTranslator(t), [t])
 
-  useEffect(() => {
-    if (mode !== 'overlay') return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
-      if (document.querySelector('[aria-modal="true"], [role="listbox"], [role="menu"]')) return
-      event.preventDefault()
-      onClose()
+  const toolsById = useMemo(() => {
+    const map = new Map<string, RuntimeSummary['tools'][number]>()
+    for (const [index, tool] of (runtimeSummary?.tools ?? []).entries()) {
+      map.set(jobItemId(tool, index), tool)
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [mode, onClose])
+    return map
+  }, [runtimeSummary])
 
-  async function requestStop(key: string, stop: () => Promise<boolean>) {
-    if (stopRequest.current) return
-    stopRequest.current = true
-    setStopping(key)
-    setStopFailed(false)
-    try {
-      if (!(await stop())) setStopFailed(true)
-    } catch {
-      setStopFailed(true)
-    } finally {
-      stopRequest.current = false
-      setStopping(null)
-    }
-  }
-
-  const toggleSection = (key: SectionKey) => setSections(current => ({ ...current, [key]: !current[key] }))
-  const pinLabel = t(pinned ? 'sessionPanel.unpin' : 'sessionPanel.pin')
-
-  return (
-    <aside className="dchat-session-panel" data-mode={mode} data-no-quote=""
-      role={mode === 'overlay' ? 'dialog' : 'complementary'}
-      aria-label={t('sessionPanel.title')}>
-      <header className="dchat-session-panel-header">
-        <span className="dchat-session-panel-title">{t('sessionPanel.title')}</span>
-        <div className="dchat-session-panel-actions">
-          {canDock && (
-            <Tooltip label={pinLabel} side="bottom" align="end" portal>
-              <Button size="sm" variant="ghost" aria-label={pinLabel} aria-pressed={pinned} onClick={onTogglePin}>
-                {pinned ? <IconPinFillRegular size={14} /> : <IconPinOutlineRegular size={14} />}
-              </Button>
-            </Tooltip>
-          )}
-          <Button size="sm" variant="ghost" aria-label={t('close')} title={t('close')} onClick={onClose}>
-            <IconCloseOutlineRegular size={14} />
-          </Button>
-        </div>
-      </header>
-
-      <div className="dchat-session-panel-body">
-        <section className="dchat-panel-section" data-open={sections.environment || undefined}>
-          <button type="button" className="dchat-panel-section-header" aria-expanded={sections.environment}
-            onClick={() => toggleSection('environment')}>
-            <span className="dchat-panel-section-title">
-              {sections.environment ? <IconChevronDownOutlineRegular size={13} /> : <IconChevronRightOutlineRegular size={13} />}
-              <span>{t('sessionPanel.environment')}</span>
-            </span>
-          </button>
-          {sections.environment && (
-            <div className="dchat-panel-section-body dchat-panel-env">
-              <dl className="dchat-panel-env-list">
-                {metadata?.engine && <>
-                  <dt>{t('sessionPanel.engine')}</dt>
-                  <dd>{engineLabel(engines, metadata.engine)}</dd>
-                </>}
-                {metadata?.cwd && <>
-                  <dt>{t('sessionPanel.cwd')}</dt>
-                  <dd className="dchat-panel-mono" title={metadata.cwd}>{metadata.cwd}</dd>
-                </>}
-                {metadata?.accountLabel && <>
-                  <dt>{t('sessionPanel.source')}</dt>
-                  <dd>{metadata.accountLabel}</dd>
-                </>}
-                <dt>{t('sessionPanel.config')}</dt>
-                <dd>{metadata?.configName || t('composer.sessionConfigDefault')}</dd>
-              </dl>
-              {metadata?.openMcp && (
-                <Button size="sm" variant="outline" className="dchat-panel-mcp-btn" onClick={metadata.openMcp}>
-                  {t('sessionPanel.openMcp')}
-                </Button>
-              )}
+  const renderSlot = useCallback((
+    name: string,
+    owner: Record<string, unknown>,
+    opts?: { only?: string; entryKey?: string; fallback?: ReactNode },
+  ): ReactNode => {
+    if (name === 'conversation.session.panel.section') {
+      const sectionOwner = owner as unknown as SessionPanelSectionOwnerProps
+      if (opts?.only === ENVIRONMENT_SECTION_ID) {
+        if (!metadata) return <div data-slot="" />
+        return (
+          <div data-slot="">
+            {metadata.engine && (
+              <div data-session-panel-row="">
+                <span data-row-part="body">
+                  <span data-row-part="icon"><IconInfoOutlineRegular size={16} /></span>
+                  <span data-row-part="content">{engineLabel(engines, metadata.engine)}</span>
+                </span>
+                {metadata.accountLabel && (
+                  <span data-row-part="trailing" title={metadata.accountLabel}>{metadata.accountLabel}</span>
+                )}
+              </div>
+            )}
+            {metadata.cwd && (
+              <div data-session-panel-row="" title={metadata.cwd}>
+                <span data-row-part="body">
+                  <span data-row-part="icon"><IconFolderOpenOutlineRegular size={16} /></span>
+                  <span data-row-part="content">{folderBaseName(metadata.cwd)}</span>
+                </span>
+              </div>
+            )}
+            <div data-session-panel-row="">
+              <span data-row-part="body">
+                <span data-row-part="icon"><IconSlidersTwoOutlineRegular size={16} /></span>
+                <span data-row-part="content">{metadata.configName || t('composer.sessionConfigDefault')}</span>
+              </span>
             </div>
-          )}
-        </section>
-
-        <section className="dchat-panel-section" data-open={sections.subagents || undefined}>
-          <button type="button" className="dchat-panel-section-header" aria-expanded={sections.subagents}
-            onClick={() => toggleSection('subagents')}>
-            <span className="dchat-panel-section-title">
-              {sections.subagents ? <IconChevronDownOutlineRegular size={13} /> : <IconChevronRightOutlineRegular size={13} />}
-              <span>{t('sessionPanel.subagents')}</span>
-            </span>
-            {agents.length > 0 && <span className="dchat-panel-count">{agents.length}</span>}
-          </button>
-          {sections.subagents && (
-            <div className="dchat-panel-section-body">
-              {agentSummary?.error && <p className="dchat-agent-notice" role="alert">{agentSummary.error}</p>}
-              {agents.length > 0 ? (
-                <div role="tree" aria-label={t('agents.catalog')} className="dchat-panel-list">
-                  {agents.map(agent => <SubagentRow key={agent.id} agent={agent} now={now} openChild={openChild} t={t} />)}
-                </div>
-              ) : !agentSummary?.error && (
-                <p className="dchat-panel-empty">{t(agentSummary?.ready ? 'agents.empty' : 'agents.loading')}</p>
-              )}
-            </div>
-          )}
-        </section>
-
-        <section className="dchat-panel-section" data-open={sections.jobs || undefined}>
-          <button type="button" className="dchat-panel-section-header" aria-expanded={sections.jobs}
-            onClick={() => toggleSection('jobs')}>
-            <span className="dchat-panel-section-title">
-              {sections.jobs ? <IconChevronDownOutlineRegular size={13} /> : <IconChevronRightOutlineRegular size={13} />}
-              <span>{t('sessionPanel.jobs')}</span>
-            </span>
-            {jobs.length > 0 && <span className="dchat-panel-count">{jobs.length}</span>}
-          </button>
-          {sections.jobs && (
-            <div className="dchat-panel-section-body dchat-panel-jobs">
-              {jobs.length > 0 ? jobs.map((tool, index) => {
-                const key = tool.toolCallId ? `job:${tool.toolCallId}` : `missing:${index}`
-                const stop = runtimeSummary ? stopForRunningJob(runtimeSummary, tool) : undefined
-                return (
-                  <JobRow key={key} tool={tool} t={t}
-                    stop={stop && (() => void requestStop(key, stop))}
-                    stopping={stopping === key}
-                    stopDisabled={stopping !== null} />
-                )
-              }) : <p className="dchat-panel-empty">{t('sessionPanel.jobsEmpty')}</p>}
-              {stopFailed && <p className="dchat-error" role="alert">{t('request.failed')}</p>}
-            </div>
-          )}
-        </section>
-
-        <section className="dchat-panel-section" data-open={sections.collaboration || undefined}>
-          <button type="button" className="dchat-panel-section-header" aria-expanded={sections.collaboration}
-            onClick={() => toggleSection('collaboration')}>
-            <span className="dchat-panel-section-title">
-              {sections.collaboration ? <IconChevronDownOutlineRegular size={13} /> : <IconChevronRightOutlineRegular size={13} />}
-              <span>{t('sessionPanel.collaboration')}</span>
-            </span>
-            {peerCount > 0 && <span className="dchat-panel-count">{peerCount}</span>}
-          </button>
-          {sections.collaboration && (
-            <div className="dchat-panel-section-body dchat-panel-collab">
-              {metadata?.parentId && (
-                <button type="button" className="dchat-panel-link" onClick={() => metadata.parentId && openChild(metadata.parentId)}>
-                  <span>{t('agents.parent')}</span>
-                  <IconChevronRightOutlineRegular size={13} />
+            {metadata.openMcp && (
+              <div data-session-panel-row="">
+                <button type="button" data-row-part="body" onClick={() => {
+                  sectionOwner.dismissOverlay()
+                  metadata.openMcp?.()
+                }}>
+                  <span data-row-part="icon"><IconCordisPluginOutlineRegular size={16} /></span>
+                  <span data-row-part="content">{t('sessionPanel.openMcp')}</span>
                 </button>
-              )}
-              {metadata?.handoffFrom && (
+              </div>
+            )}
+          </div>
+        )
+      }
+      if (opts?.only === 'collaboration') {
+        const peerCount = metadata?.peerCount ?? 0
+        if (!metadata?.parentId && !metadata?.handoffFrom && peerCount === 0) {
+          return <div data-slot="" />
+        }
+        return (
+          <div data-slot="">
+            {metadata?.parentId && (
+              <div data-session-panel-row="">
+                <button type="button" data-row-part="body" onClick={() => {
+                  sectionOwner.dismissOverlay()
+                  if (metadata.parentId) openChild(metadata.parentId)
+                }}>
+                  <span data-row-part="content">{t('agents.parent')}</span>
+                  <span data-row-part="trailing"><IconChevronRightOutlineRegular size={14} /></span>
+                </button>
+              </div>
+            )}
+            {metadata?.handoffFrom && (
+              <div data-session-panel-row="" className="dchat-panel-handoff-row">
                 <HandoffOriginBadge handoffFrom={metadata.handoffFrom} handoffContext={metadata.handoffContext}
                   engines={engines} openDirect={openDirect} openNative={openNative} t={t} />
-              )}
-              {peerCount > 0 && (
-                <p className="dchat-panel-empty">{t('sessionPanel.peersCount', { count: peerCount })}</p>
-              )}
-              {!hasCollaboration && <p className="dchat-panel-empty">{t('sessionPanel.collaborationEmpty')}</p>}
-            </div>
-          )}
-        </section>
-      </div>
-    </aside>
+              </div>
+            )}
+            {peerCount > 0 && (
+              <div data-session-panel-row="">
+                <span data-row-part="body">
+                  <span data-row-part="content">{t('sessionPanel.peersCount', { count: peerCount })}</span>
+                </span>
+              </div>
+            )}
+          </div>
+        )
+      }
+      return <div data-slot="" />
+    }
+    if (name === 'conversation.session.panel.activity.item.content' && opts?.entryKey === 'jobs') {
+      const tool = toolsById.get(String(owner.itemId ?? ''))
+      if (!tool) return null
+      const { execution, title, command, summary } = describeTool(tool, t)
+      const status = runningJobStatus(tool)
+      const running = status === 'running'
+      const label = command || summary || title || t('permission.tool')
+      return (
+        <div className="dchat-panel-job-content">
+          <CommandDetails
+            execution={{ ...execution, command: label, input: undefined, inputTruncated: undefined }}
+            exitCode={running ? undefined : execution?.exitCode}
+            running={running}
+            failed={status === 'failed'}
+            stopped={status === 'stopped'}
+            t={t}
+          />
+        </div>
+      )
+    }
+    if (name === 'conversation.session.panel.activity.item.details' && opts?.entryKey === 'jobs') {
+      const tool = toolsById.get(String(owner.itemId ?? ''))
+      if (!tool) return null
+      const { command } = describeTool(tool, t)
+      if (!command) return null
+      return <pre className="dchat-panel-job-cmd">{command}</pre>
+    }
+    return opts?.fallback ?? null
+  }, [engines, metadata, openChild, openDirect, openNative, t, toolsById])
+
+  return (
+    <PanelView
+      sessionId={brandedId}
+      useVisibility={useVisibility}
+      useSections={useSections}
+      useProbes={useProbes}
+      useActivityItems={useActivityItems}
+      watchActivityItems={watchActivityItems}
+      createProbeRef={createProbeRef}
+      closeOverlay={closeOverlay}
+      moveSection={controller.moveSection}
+      renderSlot={renderSlot as never}
+      useContextMenu={noopContextMenu as never}
+      useMediaQuery={useDirectMediaQuery}
+      t={panelT}
+    />
   )
 }

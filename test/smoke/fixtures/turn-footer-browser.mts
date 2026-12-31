@@ -170,8 +170,8 @@ async function checkBackgroundJob(page: Page, messages: ReturnType<typeof jsonRo
   await page.evaluate(detail => window.dispatchEvent(new CustomEvent('queue-fixture', { detail })), {
     messages: [...messages.slice(0, -1), { ...messages.at(-1), tools:[job] }],
   })
-  await page.getByRole('button',{name:'展开或收起会话面板',exact:true}).click({timeout:5000})
-  const dialog = page.getByRole('dialog').filter({hasText:'后台任务'})
+  await page.locator('button[data-session-panel-toggle]').click({timeout:5000})
+  const dialog = page.locator('[data-session-panel]').filter({hasText:'后台任务'})
   await dialog.getByText('fixture command',{exact:true}).click({timeout:5000})
   await dialog.getByText('fixture tail').first().waitFor({timeout:5000})
   assert.match(await dialog.innerText(), /fixture head[\s\S]+fixture tail[\s\S]+fixture error/)
@@ -340,10 +340,12 @@ export async function checkTurnFooter({ context, address, home, agentTheme }: { 
   const input = page.locator('.dchat-composer textarea[data-composer-input]')
   const send = page.locator('button.dchat-send[type="submit"]')
   const side = page.getByRole('dialog',{name:'旁问'})
+  const sideInput = side.locator('textarea.dchat-side-input')
   await input.fill('/btw')
   await page.getByRole('option').filter({hasText:'旁问'}).filter({hasText:'btw'}).click({timeout:5000})
-  await input.fill('Side question fixture')
-  await input.press('Enter')
+  await sideInput.waitFor({timeout:5000})
+  await sideInput.fill('Side question fixture')
+  await sideInput.press('Enter')
   await side.getByText('fixture-reply-browser',{exact:true}).waitFor({timeout:10000})
   for (const width of [1280,390]) {
     await page.setViewportSize({width,height:800})
@@ -378,7 +380,7 @@ export async function checkTurnFooter({ context, address, home, agentTheme }: { 
     await input.press('Enter')
     await pending
     await side.getByRole('status').waitFor({timeout:5000})
-    await page.keyboard.press('Escape')
+    await side.getByRole('button',{name:'取消',exact:true}).click({timeout:5000})
     await side.waitFor({state:'hidden'})
   } finally { hold.resolve() }
   assert.equal(await input.inputValue(),privateDraft)

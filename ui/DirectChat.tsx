@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, IconChevronLeftOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import chatLayout from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatView.module.css'
 import { ConversationWidthControls } from '@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationWidthControls.tsx'
 import conversationLayout from '@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationRoot.module.css'
 import { HandoffOriginBadge } from './HandoffModal.tsx'
@@ -13,11 +14,9 @@ import { useVisualViewportSync } from './mobile-viewport.mts'
 import type { ComponentProps, ComponentType, CSSProperties, PointerEvent, ReactNode } from 'react'
 import { SessionPane } from './SessionPane.tsx'
 import { type AgentSummary } from './session-subagents.tsx'
-import { DirectSessionPanel, SessionPanelToggle } from './SessionPanel.tsx'
-import {
-  readSessionPanelPinned, resolveSessionPanelMode, SESSION_PANEL_DOCK_MIN_WIDTH,
-  sessionIslandCounts, writeSessionPanelPinned,
-} from './session-panel-state.mts'
+import { DirectSessionPanel, DirectSessionPanelToggle } from './SessionPanel.tsx'
+import { createDirectSessionPanelController } from './direct-session-panel.mts'
+import { describeTool } from './TranscriptActivity.tsx'
 import { ConversationHeader } from '@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationHeader.tsx'
 import type { Metadata, RuntimeSummary } from './chat-panel.ts'
 import type { DirectChatProps } from './chat-panel.ts'
@@ -79,14 +78,15 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
   }
   const diffState = useSyncExternalStore(diffController.subscribe, diffController.getSnapshot)
   const [column, setColumn] = useState<HTMLDivElement | null>(null)
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
   const [metadata, setMetadata] = useState<Metadata | null>(null)
   const parent = useRef<Metadata | null>(null)
   const [agentSummary, setAgentSummary] = useState<AgentSummary | null>(null)
   const [runtimeSummary, setRuntimeSummary] = useState<RuntimeSummary | null>(null)
   const shellRef = useRef<HTMLDivElement>(null)
   const [shellWidth, setShellWidth] = useState(() => typeof window !== 'undefined' ? window.innerWidth : 1200)
-  const [panelOpen, setPanelOpen] = useState(false)
-  const [panelPinned, setPanelPinned] = useState(readSessionPanelPinned)
+  const panelController = useMemo(() => createDirectSessionPanelController(), [])
+  useEffect(() => () => panelController.dispose(), [panelController])
   const [rightbarWidth, setRightbarWidth] = useState(readSavedRightbarWidth)
   const [draggingSplit, setDraggingSplit] = useState(false)
   const dragOriginRef = useRef<{ x: number; width: number } | null>(null)
@@ -150,26 +150,64 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
   const draftConfigId = !target.id && typeof savedConfig === 'string' && savedConfig ? savedConfig : 'default'
   const engineMeta = engines.find(item => item.id === engine)?.meta
   const showSplitPane = canShowSplit && Boolean(diffState?.open)
-  const canDockPanel = !showSplitPane && shellWidth >= SESSION_PANEL_DOCK_MIN_WIDTH
-  const panelMode = resolveSessionPanelMode({
-    hasSession: Boolean(target.id),
-    open: panelOpen,
-    pinned: panelPinned,
-    shellWidth,
-    splitOpen: showSplitPane,
-  })
-  const island = sessionIslandCounts({
-    agents: currentAgents?.agents,
-    jobs: currentRuntime?.tools,
-    peerCount: current?.peerCount,
-  })
-  const togglePanelPin = () => {
-    setPanelPinned(previous => {
-      const next = !previous
-      writeSessionPanelPinned(next)
-      return next
+  const openChildSession = useMemo(() => (id: string) => {
+    parent.current = current
+    navigation.open(id)
+  }, [current, navigation])
+  useEffect(() => {
+    panelController.syncLabels(t)
+    if (!target.id) return
+    panelController.syncSessionData(target.id, {
+      agents: currentAgents?.agents ?? [],
+      runtimeSummary: currentRuntime,
+      openChild: openChildSession,
+      describeTool,
+      t,
     })
-  }
+  }, [panelController, target.id, currentAgents, currentRuntime, openChildSession, t])
+  useLayoutEffect(() => {
+    if (!column || !scroller || typeof ResizeObserver === 'undefined') return
+    let width: number | undefined
+    let viewportHeight: number | undefined
+    let seatHeight: number | undefined
+    let observedSeat: HTMLElement | null = null
+    const measure = () => {
+      const seat = scroller.querySelector<HTMLElement>('[data-composer-seat]')
+      const nextSeatHeight = seat?.offsetHeight ?? 152
+      if (nextSeatHeight !== seatHeight) {
+        seatHeight = nextSeatHeight
+        scroller.style.setProperty('--dsh-composer-height', `${nextSeatHeight}px`)
+      }
+      if (scroller.clientHeight !== viewportHeight) {
+        viewportHeight = scroller.clientHeight
+        scroller.style.setProperty('--dsh-conversation-viewport-height', `${viewportHeight}px`)
+      }
+      if (scroller.clientWidth !== width) {
+        width = scroller.clientWidth
+        column.style.setProperty('--dsh-conversation-viewport-width', `${width}px`)
+      }
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(scroller, { box: 'border-box' })
+    const attachSeat = () => {
+      const seat = scroller.querySelector<HTMLElement>('[data-composer-seat]')
+      if (seat === observedSeat) return
+      if (observedSeat) observer.unobserve(observedSeat)
+      observedSeat = seat
+      if (observedSeat) observer.observe(observedSeat)
+    }
+    attachSeat()
+    measure()
+    const mutations = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(() => {
+      attachSeat()
+      measure()
+    })
+    mutations?.observe(scroller, { childList: true, subtree: true })
+    return () => {
+      observer.disconnect()
+      mutations?.disconnect()
+    }
+  }, [column, scroller, target.id])
   // The transition must be present when the grid track changes, before a
   // child layout effect can measure the new width. Don't animate resizes.
   const [split, setSplit] = useState({ open: showSplitPane, width: shellWidth, moving: false })
@@ -208,8 +246,7 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
     {BloomSwitcher && <span className="dchat-header-theme-slot"><BloomSwitcher /></span>}
     {target.id && supportsNativeSync(current?.engine ?? target.engine) && <NativeSyncAction
       key={`native-sync-${target.id}`} id={target.id} summary={currentRuntime} refreshHistory={navigation.refreshHistory} t={t} />}
-    {target.id && <SessionPanelToggle open={panelOpen} mode={panelMode} island={island}
-      onToggle={() => setPanelOpen(value => !value)} t={t} />}
+    {target.id && <DirectSessionPanelToggle sessionId={target.id} controller={panelController} t={t} />}
     {diffController && <WorkspaceDiff controller={diffController} t={t} />}
     {statusStore && <SessionPet variant="header" statusStore={statusStore} nativeSessions={nativeSessions} nativeFailures={nativeFailures}
       useSessions={useSessions} useSessionStatus={useSessionStatus} useWorkspaces={useWorkspaces} usePanelInfo={usePanelInfo}
@@ -232,27 +269,19 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
           return null
         }} />
       <div ref={setColumn} className={conversationLayout.body} data-conversation-region="chat" data-conversation-content="">
-        <div className="dchat-body-row">
-          <div className={conversationLayout.scrollBody + ' dchat-scroll-body'}>
+        <div ref={setScroller} className={conversationLayout.scrollBody + ' dchat-scroll-body'}>
+          <div className="dchat-panel-frame">
+            {target.id && <div className={chatLayout.asideSlot} data-chat-aside="">
+              <DirectSessionPanel sessionId={target.id} controller={panelController} metadata={current}
+                runtimeSummary={currentRuntime} engines={engines} openChild={openChildSession}
+                openDirect={openDirect} openNative={openNative} t={t} />
+            </div>}
             <SessionPane key={target.key ?? target.id ?? target.engine} target={target} navigation={navigation} startNative={startNative} instantHandoff={instantHandoff} openDirect={openDirect} openNative={openNative} performanceSettings={performanceSettings} submissionSettings={submissionSettings}
               engine={engine} engines={engines} engineStatus={engineStatus} engineSource={engineSource} reloadEngines={engineSource.refresh} diffController={diffController} canAutoOpenPlan={canShowSplit}
               configId={draftConfigId} selectDraftConfig={selectDraftConfig}
               queueDock={queueDock} questionComposer={questionComposer} composerControls={composerControls} onAgentSummary={setAgentSummary} onRuntimeSummary={setRuntimeSummary} onSession={setMetadata}
               renderFactorySlot={renderFactorySlot} renderSlot={renderSlot} workspaceSource={workspaceSource} t={t} />
           </div>
-          {panelMode === 'docked' && <DirectSessionPanel mode="docked" pinned={panelPinned} canDock={canDockPanel}
-            onTogglePin={togglePanelPin} onClose={() => setPanelOpen(false)} metadata={current}
-            agentSummary={currentAgents} runtimeSummary={currentRuntime} engines={engines}
-            openChild={id => { parent.current = current; navigation.open(id) }}
-            openDirect={openDirect} openNative={openNative} t={t} />}
-          {panelMode === 'overlay' && <>
-            <div className="dchat-session-panel-backdrop" aria-hidden="true" onClick={() => setPanelOpen(false)} />
-            <DirectSessionPanel mode="overlay" pinned={panelPinned} canDock={canDockPanel}
-              onTogglePin={togglePanelPin} onClose={() => setPanelOpen(false)} metadata={current}
-              agentSummary={currentAgents} runtimeSummary={currentRuntime} engines={engines}
-              openChild={id => { parent.current = current; setPanelOpen(false); navigation.open(id) }}
-              openDirect={openDirect} openNative={openNative} t={t} />
-          </>}
         </div>
         <WidthControls container={column} phase={target.id ? 'active' : 'hero'} />
       </div>

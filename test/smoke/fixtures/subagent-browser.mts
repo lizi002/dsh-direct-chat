@@ -64,11 +64,11 @@ export async function checkSubagentViews(context: BrowserContext, address: strin
         assert.equal(stream.status(), 200)
         const status = (text:string) => page.locator('.dchat-transcript .dchat-status').getByText(text, {exact:true})
         if (engine === 'claude') {
-          const trigger = page.locator('button.dchat-session-panel-toggle')
+          const trigger = page.locator('button[data-session-panel-toggle]')
           await trigger.focus({timeout:8000})
           await trigger.press('Enter')
-          const row = page.locator('.dchat-agent-row').filter({hasText:'状态未知'})
-          await row.press('Enter', {timeout:5000})
+          const row = page.locator('[data-session-panel] [data-activity-row]').filter({hasText:'状态未知'})
+          await row.locator('button').press('Enter', {timeout:5000})
           await status('状态未知').waitFor({timeout:5000})
           assert.equal(await page.locator('.dchat-send, textarea[data-composer-input]').count(), 0)
         } else {
@@ -85,18 +85,18 @@ export async function checkSubagentViews(context: BrowserContext, address: strin
         if (engine === 'agy') {
           await fixture.setRunning(true, false)
           await page.getByRole('button', {name:'返回父会话'}).click({timeout:5000})
-          const trigger = page.locator('button.dchat-session-panel-toggle')
+          const trigger = page.locator('button[data-session-panel-toggle]')
           await trigger.press('Enter', {timeout:5000})
-          const panel = page.getByRole('dialog', {name:'会话面板'})
-          const rowStatus = panel.locator('.dchat-agent-status')
-          await rowStatus.getByText('运行中', {exact:true}).waitFor({timeout:8000})
+          const panel = page.locator('[data-session-panel]')
+          const rowStatus = panel.locator('[data-activity-time]')
+          await panel.getByText('运行中', {exact:true}).waitFor({timeout:8000})
           if (screenshots) await page.screenshot({animations:'disabled', path:join(screenshots, `subagents-untimed-${width}.png`)})
 
           const startedAt = await fixture.setRunning(true)
           await page.clock.setFixedTime(startedAt + 45_000)
-          await rowStatus.getByText('运行中 · 45秒', {exact:true}).waitFor({timeout:12_000})
+          await rowStatus.getByText('45秒', {exact:true}).waitFor({timeout:12_000})
           await page.clock.setFixedTime(startedAt + 47_000)
-          await rowStatus.getByText('运行中 · 47秒', {exact:true}).waitFor({timeout:5000})
+          await rowStatus.getByText('47秒', {exact:true}).waitFor({timeout:5000})
           assert.ok(await panel.evaluate(node => {
             const { left, right } = node.getBoundingClientRect()
             return left >= 0 && right <= innerWidth
@@ -104,7 +104,7 @@ export async function checkSubagentViews(context: BrowserContext, address: strin
           if (screenshots) await page.screenshot({animations:'disabled', path:join(screenshots, `subagents-timed-${width}.png`)})
 
           await fixture.setRunning(false)
-          await rowStatus.getByText('已完成', {exact:true}).waitFor({timeout:12_000})
+          await panel.getByText('已完成', {exact:true}).waitFor({timeout:12_000})
         }
         console.log(engine, width, 'subagent view passed')
       } finally { await page.close() }

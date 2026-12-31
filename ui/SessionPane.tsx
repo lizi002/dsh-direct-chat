@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, focusWithoutRing, IconSlidersTwoOutlineRegular, IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconCloseCircleFillRegular, IconCloseOutlineRegular, IconCompactOutlineRegular, IconDataOutlineRegular, IconDownloadOutlineRegular, IconGoalOutlineRegular, IconPaperPlaneOutlineRegular, IconPlanOutlineRegular, IconPaperclipOutlineRegular, IconSendOutlineRegular, isMobileDevice, MarkdownDelegateProvider, MarkdownText, Modal, UserMessageBubble, PermissionIconFullAccessRegular, StateDot, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, focusWithoutRing, HoverCardGroup, IconSlidersTwoOutlineRegular, IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconCloseCircleFillRegular, IconCloseOutlineRegular, IconCompactOutlineRegular, IconDataOutlineRegular, IconDownloadOutlineRegular, IconGoalOutlineRegular, IconPaperPlaneOutlineRegular, IconPlanOutlineRegular, IconPaperclipOutlineRegular, IconSendOutlineRegular, isMobileDevice, MarkdownDelegateProvider, MarkdownText, Modal, QuotePreview, UserMessageBubble, PermissionIconFullAccessRegular, StateDot, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
 import { MessageIconActions } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/MessageIconActions.tsx'
 import { TurnUsagePanel } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/TurnUsagePanel.tsx'
 import { assistantFooter } from './turn-footer.mts'
@@ -65,7 +65,7 @@ import type { SessionPaneProps } from './chat-panel.ts'
 import { SessionAccount, ConfigMenu } from './session-config-menus.tsx'
 import { ModelConfigMenu } from './session-model-menu.tsx'
 import { McpStatusDialog, ParallelTasks, useSideQuestion } from './session-dialogs.tsx'
-import { insertQuotedText } from './selection-quote.mts'
+import { composePromptWithQuotes } from './selection-quote.mts'
 import { SelectionQuotePopover } from './SelectionQuotePopover.tsx'
 import { sideQuestionText } from '../shared/side-question.mts'
 import { QueuedMessages, Attachments, MessageRouteDetails, UserMessage, AssistantMessage } from './session-messages.tsx'
@@ -195,9 +195,9 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const connection = stream && stream.id === id ? stream.phase : 'connecting'
   const [connectAttempt, setConnectAttempt] = useState(0)
   const composer = navigation.draftFor(target, engine)
-  const { text: draft, command: stagedCommand, attachments, sending, error: sendError } =
+  const { text: draft, command: stagedCommand, quotes, attachments, sending, error: sendError } =
     useSyncExternalStore(composer.subscribe, composer.getSnapshot)
-  const { setText: setDraft, setCommand: setStagedCommand, setAttachments } = composer
+  const { setText: setDraft, setCommand: setStagedCommand, addQuote, removeQuote, setAttachments } = composer
   const switchToNative = async (targetCwd: string) => {
     if (blank && configId !== 'default') { setError(t('session_config_unsupported')); return }
     const workspace = workspaceSource.getSnapshot().items.find(item => sameCwd(item.path, targetCwd))
@@ -515,16 +515,12 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const commandKey = stagedCommand && `cmd.${stagedCommand}`
   const commandTitle = commandKey && t(commandKey)
   const stagedTitle = commandTitle === commandKey ? null : commandTitle
-  const hasDraft = Boolean(draft.trim()) || attachments.length > 0 || Boolean(stagedCommand)
-  const followUpSide = useCallback(() => {
-    setStagedCommand('btw')
-    setDraft('')
-    input.current?.focus({ preventScroll: true })
-  }, [setDraft, setStagedCommand])
-  const side = useSideQuestion(id, t, followUpSide)
+  const hasDraft = Boolean(draft.trim()) || attachments.length > 0 || quotes.length > 0 || Boolean(stagedCommand)
+  const side = useSideQuestion(id, t)
   const canAskSide = !blank && !nativeConflict && !readOnly && currentCapabilities?.sideQuestion === true
-  const effectiveText = stagedCommand ? `/${stagedCommand}${draft.trim() ? ` ${draft.trim()}` : ''}` : draft.trim() ? draft : ''
-  const question = sideQuestionText(effectiveText)
+  const rawText = stagedCommand ? `/${stagedCommand}${draft.trim() ? ` ${draft.trim()}` : ''}` : draft.trim() ? draft : ''
+  const question = sideQuestionText(rawText)
+  const effectiveText = stagedCommand ? rawText : composePromptWithQuotes(quotes, draft)
   const canSendPrompt = ready && !draftConfigBlocked && !pending && hasDraft
   const steeringActive = Boolean(session?.steering) || waitingForSteer
   const canSteer = busy && capabilities.steer === true && !steeringActive
@@ -630,8 +626,13 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     if (question !== undefined) {
       if (!canAskSide) return setError(t('btw.unavailable'))
       if (attachments.length) return setError(t('composer.commandNoAttachments'))
-      if (!question) return setError(t('btw.empty'))
       setError('')
+      if (!question) {
+        setDraft('')
+        setStagedCommand(null)
+        side.open('')
+        return
+      }
       const previous = composer.getSnapshot()
       return side.ask(question, () => {
         if (previous !== composer.getSnapshot()) return
@@ -885,6 +886,14 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     ...entries.map(localizeCommand),
   ]
   const chooseNative = (entry: { name: string }, remainingDraft = draft) => {
+    if (entry.name === 'btw') {
+      if (!canAskSide) { setError(t('btw.unavailable')); return true }
+      setError('')
+      const initial = remainingDraft.trim()
+      if (draft) setDraft('')
+      side.open(initial)
+      return true
+    }
     if (entry.name === 'mcp') {
       if (remainingDraft !== draft) setDraft(remainingDraft)
       input.current?.focus({ preventScroll: true })
@@ -912,7 +921,16 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     input.current?.focus({ preventScroll: true })
     return true
   }
-  const commandPicker = useComposerCommands({ input, draft, onDraft: setDraft, onNativeChoice: chooseNative,
+  const handleMainDraft = (next: string) => {
+    if (!stagedCommand && canAskSide && /^\s*\/btw $/i.test(next)) {
+      setError('')
+      setDraft('')
+      side.open('')
+      return
+    }
+    setDraft(next)
+  }
+  const commandPicker = useComposerCommands({ input, draft, onDraft: handleMainDraft, onNativeChoice: chooseNative,
     engines, workspaceSource, sourceCwd: session?.cwd || cwd,
     entries: pickerEntries, addItems, sessionId: id, disabled: readOnly || needsEngine || pending === 'prompt', t })
   const agents = session?.agents ?? noAgents
@@ -1416,6 +1434,16 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
             setError('')
             setAttachments(items => items.filter(item => item.id !== id))
           }} t={t} />}
+        {!activePromptEcho && quotes.length > 0 && (
+          <div className="dchat-composer-quotes" data-no-quote="">
+            <HoverCardGroup>
+              {quotes.map((quote, index) => (
+                <QuotePreview key={`${index}:${quote.slice(0, 24)}`} text={quote}
+                  removal={{ label: t('quote.remove'), onRemove: () => removeQuote(index) }} />
+              ))}
+            </HoverCardGroup>
+          </div>
+        )}
         {!activePromptEcho && stagedCommand && <div className="dchat-staged-commands">
           <span className="dchat-staged-command">
             <span className="dchat-staged-command-label">
@@ -1465,6 +1493,22 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
               if (step.handled) {
                 event.preventDefault()
                 if (step.nextText !== draft) commandPicker.stageText(step.nextText)
+                return
+              }
+              if (event.key === ' ' && !stagedCommand && !event.nativeEvent.isComposing && canAskSide
+                && event.currentTarget.selectionStart === event.currentTarget.selectionEnd
+                && event.currentTarget.selectionStart === draft.length
+                && /^\s*\/btw$/i.test(draft)) {
+                event.preventDefault()
+                setError('')
+                setDraft('')
+                side.open('')
+                return
+              }
+              if (event.key === 'Backspace' && !stagedCommand && !draft && quotes.length > 0
+                && event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0) {
+                event.preventDefault()
+                removeQuote(quotes.length - 1)
                 return
               }
               if (event.key === 'Backspace' && stagedCommand && event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0) {
@@ -1628,7 +1672,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     </div>
     <SelectionQuotePopover containerRef={transcriptContent} disabled={blank || readOnly || needsEngine}
       onQuote={text => {
-        setDraft(insertQuotedText(composer.getSnapshot().text, text))
+        addQuote(text)
         input.current?.focus({ preventScroll: true })
       }} t={t} />
     {commandDialog === 'review' && <ReviewCommand t={t}

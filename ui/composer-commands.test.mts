@@ -51,6 +51,31 @@ test('side question drafts stay out of saved composer text in both input modes',
   assert.equal(saved.size,0)
 })
 
+test('composer drafts persist quotes, restore them, and transfer them via acceptDraft', () => {
+  const saved = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => { saved.set(key, value) },
+    removeItem: (key: string) => { saved.delete(key) },
+  }
+  const source = createComposerDrafts(storage).forTarget({ id: 'q1' })
+  source.addQuote('  first quote  ')
+  source.addQuote('   ')
+  source.addQuote('second quote')
+  assert.deepEqual(source.getSnapshot().quotes, ['first quote', 'second quote'])
+  source.removeQuote(0)
+  assert.deepEqual(source.getSnapshot().quotes, ['second quote'])
+
+  const restored = createComposerDrafts(storage).forTarget({ id: 'q1' })
+  assert.deepEqual(restored.getSnapshot().quotes, ['second quote'])
+
+  const target = createComposerDrafts(storage).forTarget({ id: 'q2' })
+  assert.equal(target.acceptDraft(restored.getSnapshot()), true)
+  assert.deepEqual(target.getSnapshot().quotes, ['second quote'])
+  restored.clearTransferred(restored.getSnapshot())
+  assert.deepEqual(restored.getSnapshot().quotes, [])
+})
+
 test('inline recipients are searchable by agent, title, workspace and group but only insert the exact identity', () => {
   const common = { cwd: '/workspace', title:'Private title', updatedAt:1, engine:'custom',sessionGroup:{id:'id',name:'Tasks'} }
   const rows = [{...common,id:'source'},{...common,id:'target'}, {...common,id:'archived',archived:true},

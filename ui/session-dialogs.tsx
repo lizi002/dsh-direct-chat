@@ -3,43 +3,70 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSy
 import {
   Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular,
   IconCloseOutlineRegular, IconCopyOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular,
-  MarkdownText, Modal, StateDot,
+  IconSendOutlineRegular, IconStopFillRegular, MarkdownText, Modal, StateDot,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { isMcpEngine, type McpEngine } from '../shared/session-config-mcp.mjs'
 import { addSessionMcpToConfig, reconnectSession, sessionAction, sessionMcp } from './chat-api.mts'
 import { configError, requestConfigs } from './session-config-settings.mts'
 import { canCreateRequestId, createRequestId } from './request-id.mts'
 import {
-  askSessionSideQuestion, closeSideQuestion, getSideQuestion, subscribeSideQuestion, toggleSideQuestionCollapsed,
+  askSessionSideQuestion, cancelSideQuestion, clearSideQuestionTurns, closeSideQuestion,
+  getSideQuestion, openSideQuestionPanel, setSideQuestionDraft, subscribeSideQuestion,
+  toggleSideQuestionCollapsed,
 } from './side-question-store.mts'
 import type { Translate } from './SidebarActions.tsx'
 
 type DialogProps = { id?: string; close(): void; t: Translate }
 
-export function useSideQuestion(id: string | undefined, t: Translate, onFollowUp?: () => void) {
+export function useSideQuestion(id: string | undefined, t: Translate) {
   const subscribe = useCallback((listener: () => void) => subscribeSideQuestion(id, listener), [id])
   const getSnapshot = useCallback(() => getSideQuestion(id), [id])
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  const [copied, setCopied] = useState(false)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const turnsRef = useRef<HTMLDivElement>(null)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
-  useEffect(() => () => clearTimeout(copyTimer.current), [])
-  useEffect(() => { setCopied(false) }, [id, state?.question, state?.status])
+  const pending = Boolean(state?.turns.some(turn => turn.status === 'pending'))
+  const hasSettled = Boolean(state?.turns.some(turn => turn.status !== 'pending'))
+  const latestTurn = state?.turns.at(-1)
+  const hasCard = Boolean(state?.open)
+  const collapsed = Boolean(state?.collapsed)
 
-  const hasCard = state !== null
+  useEffect(() => () => clearTimeout(copyTimer.current), [])
+  useEffect(() => { setCopiedId(null) }, [id])
+
+  useLayoutEffect(() => {
+    if (!id || !hasCard || collapsed) return
+    inputRef.current?.focus({ preventScroll: true })
+  }, [id, hasCard, collapsed])
+
+  useLayoutEffect(() => {
+    if (!hasCard || collapsed) return
+    const node = turnsRef.current
+    if (node) node.scrollTop = node.scrollHeight
+  }, [hasCard, collapsed, state?.turns.length, latestTurn?.text, latestTurn?.status])
+
   useEffect(() => {
     if (!id || !hasCard) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (document.querySelector('[aria-modal="true"], [role="dialog"]:not(.dchat-side-card), [role="listbox"], [role="menu"]')) return
       event.preventDefault()
-      closeSideQuestion(id)
+      if (pending) toggleSideQuestionCollapsed(id)
+      else closeSideQuestion(id)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [id, hasCard])
+  }, [id, hasCard, pending])
 
-  const ask = useCallback((question: string, accepted: () => void) => {
+  const open = useCallback((initialDraft?: string) => {
+    if (!id) return
+    openSideQuestionPanel(id, initialDraft)
+    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }))
+  }, [id])
+
+  const ask = useCallback((question: string, accepted?: () => void) => {
     if (!id) return
     return askSessionSideQuestion(id, question, accepted)
   }, [id])
@@ -47,64 +74,128 @@ export function useSideQuestion(id: string | undefined, t: Translate, onFollowUp
   const close = () => {
     if (id) closeSideQuestion(id)
   }
-  const copyAnswer = () => {
-    if (!state?.text || !navigator.clipboard?.writeText) return
-    void navigator.clipboard.writeText(state.text).then(() => {
-      setCopied(true)
+  const copyAnswer = (turnId: string, text: string) => {
+    if (!text || !navigator.clipboard?.writeText) return
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopiedId(turnId)
       clearTimeout(copyTimer.current)
-      copyTimer.current = setTimeout(() => setCopied(false), 1500)
+      copyTimer.current = setTimeout(() => setCopiedId(current => current === turnId ? null : current), 1500)
     }).catch(() => {})
   }
+  const submitQuickAsk = (event?: FormEvent<HTMLFormElement>) => {
+    event?.preventDefault()
+    if (!id || pending) return
+    const question = state?.draft.trim() ?? ''
+    if (!question) return
+    void askSessionSideQuestion(id, question)
+  }
 
-  const closeLabel = t(state?.status === 'pending' ? 'cancel' : 'close')
+  const closeLabel = t(pending ? 'cancel' : 'close')
   const labels = { footnotes: t('footnotes'), code: { copyLabel: t('copy'), copiedLabel: t('copied') } }
-  const card = state && <section className="dchat-side-card" role="dialog" aria-label={t('cmd.btw')}
-    data-state={state.status} data-collapsed={state.collapsed || undefined} data-no-quote="">
-    <header className="dchat-side-card-header">
-      <div className="dchat-side-card-title">
-        <span className="dchat-side-card-badge">{t('cmd.btw')}</span>
-        {state.status === 'pending' && <StateDot state="ongoing" size={12} />}
-        <span className="dchat-side-card-question" title={state.question}>{state.question}</span>
-      </div>
-      <div className="dchat-side-card-actions">
-        <Button size="sm" variant="ghost" aria-label={t(state.collapsed ? 'btw.expand' : 'btw.collapse')}
-          title={t(state.collapsed ? 'btw.expand' : 'btw.collapse')}
-          onClick={() => toggleSideQuestionCollapsed(id)}>
-          {state.collapsed ? <IconChevronUpOutlineRegular size={14} /> : <IconChevronDownOutlineRegular size={14} />}
-        </Button>
-        {state.text && <Button size="sm" variant="ghost" aria-label={t(copied ? 'copied' : 'copy')}
-          title={t(copied ? 'copied' : 'copy')} onClick={copyAnswer}>
-          {copied ? <IconCheckOutlineRegular size={14} /> : <IconCopyOutlineRegular size={14} />}
-        </Button>}
-        {state.status === 'done' && onFollowUp && <Button size="sm" variant="ghost"
-          aria-label={t('btw.followUp')} title={t('btw.followUp')} onClick={onFollowUp}>
-          {t('btw.followUp')}
-        </Button>}
-        {state.status === 'error' && <Button size="sm" variant="ghost"
-          aria-label={t('btw.retry')} title={t('btw.retry')} onClick={() => { if (id) void askSessionSideQuestion(id, state.question) }}>
-          <IconRefreshOutlineRegular size={14} />
-        </Button>}
-        <Button size="sm" variant="ghost" aria-label={closeLabel} title={closeLabel} onClick={close}>
-          <IconCloseOutlineRegular size={14} />
-        </Button>
-      </div>
-    </header>
-    {!state.collapsed && <div className="dchat-side-card-body">
-      {state.text && <div className="dchat-side-answer"><MarkdownText text={state.text} labels={labels} /></div>}
-      {state.status === 'pending' && (
-        <p className="dchat-status dchat-side-status" role="status">
-          <StateDot state="ongoing" size={12} />
-          {t(state.text ? 'btw.streaming' : 'btw.pending')}
-        </p>
+  const card = state?.open && (
+    <section className="dchat-side-card" role="dialog" aria-label={t('cmd.btw')}
+      data-state={pending ? 'pending' : latestTurn?.status ?? 'idle'}
+      data-collapsed={state.collapsed || undefined} data-no-quote="">
+      <header className="dchat-side-card-header">
+        <div className="dchat-side-card-title">
+          <span className="dchat-side-card-badge">{t('cmd.btw')}</span>
+          {pending && <StateDot state="ongoing" size={12} />}
+          <span className="dchat-side-card-question" title={state.collapsed ? latestTurn?.question : t('btw.description')}>
+            {state.collapsed ? (latestTurn?.question || t('btw.description')) : t('btw.description')}
+          </span>
+        </div>
+        <div className="dchat-side-card-actions">
+          {!state.collapsed && hasSettled && (
+            <Button size="sm" variant="ghost" aria-label={t('btw.clear')} title={t('btw.clear')}
+              onClick={() => clearSideQuestionTurns(id)}>
+              {t('btw.clear')}
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" aria-label={t(state.collapsed ? 'btw.expand' : 'btw.collapse')}
+            title={t(state.collapsed ? 'btw.expand' : 'btw.collapse')}
+            onClick={() => toggleSideQuestionCollapsed(id)}>
+            {state.collapsed ? <IconChevronUpOutlineRegular size={14} /> : <IconChevronDownOutlineRegular size={14} />}
+          </Button>
+          <Button size="sm" variant="ghost" aria-label={closeLabel} title={closeLabel} onClick={close}>
+            <IconCloseOutlineRegular size={14} />
+          </Button>
+        </div>
+      </header>
+      {!state.collapsed && (
+        <div className="dchat-side-card-body">
+          {state.turns.length > 0 && (
+            <div ref={turnsRef} className="dchat-side-turns">
+              {state.turns.map(turn => (
+                <article key={turn.id} className="dchat-side-turn" data-status={turn.status}>
+                  <div className="dchat-side-turn-head">
+                    <span className="dchat-side-turn-question">{turn.question}</span>
+                    <div className="dchat-side-turn-actions">
+                      {turn.text && (
+                        <Button size="sm" variant="ghost"
+                          aria-label={t(copiedId === turn.id ? 'copied' : 'copy')}
+                          title={t(copiedId === turn.id ? 'copied' : 'copy')}
+                          onClick={() => copyAnswer(turn.id, turn.text)}>
+                          {copiedId === turn.id ? <IconCheckOutlineRegular size={13} /> : <IconCopyOutlineRegular size={13} />}
+                        </Button>
+                      )}
+                      {turn.status === 'error' && !pending && (
+                        <Button size="sm" variant="ghost" aria-label={t('btw.retry')} title={t('btw.retry')}
+                          onClick={() => { if (id) void askSessionSideQuestion(id, turn.question) }}>
+                          <IconRefreshOutlineRegular size={13} />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {turn.text && <div className="dchat-side-answer"><MarkdownText text={turn.text} labels={labels} /></div>}
+                  {turn.status === 'pending' && (
+                    <p className="dchat-status dchat-side-status" role="status">
+                      <StateDot state="ongoing" size={12} />
+                      {t(turn.text ? 'btw.streaming' : 'btw.pending')}
+                    </p>
+                  )}
+                  {turn.status === 'error' && (
+                    <p role="alert" className="dchat-error dchat-side-error">
+                      {turn.error || t('btw.failed')}
+                    </p>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+          <form className="dchat-side-form" onSubmit={submitQuickAsk}>
+            <textarea
+              ref={inputRef}
+              className="dchat-side-input"
+              rows={1}
+              value={state.draft}
+              disabled={pending}
+              aria-label={t('cmd.btw')}
+              placeholder={t('btw.placeholder')}
+              onChange={event => setSideQuestionDraft(id, event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                  event.preventDefault()
+                  submitQuickAsk()
+                }
+              }}
+            />
+            {pending ? (
+              <Button size="sm" type="button" variant="outline" aria-label={t('btw.stop')} title={t('btw.stop')}
+                onClick={() => cancelSideQuestion(id)}>
+                <IconStopFillRegular size={12} />
+              </Button>
+            ) : (
+              <Button size="sm" type="submit" variant="primary" disabled={!state.draft.trim()}
+                aria-label={t('send')} title={t('send')}>
+                <IconSendOutlineRegular size={13} />
+              </Button>
+            )}
+          </form>
+        </div>
       )}
-      {state.status === 'error' && (
-        <p role="alert" className="dchat-error dchat-side-error">
-          {state.error || t('btw.failed')}
-        </p>
-      )}
-    </div>}
-  </section>
-  return { ask, card }
+    </section>
+  )
+  return { open, ask, card }
 }
 type McpState = { loading: true } | ({ loading: false; error?: string } & Partial<Awaited<ReturnType<typeof sessionMcp>>>)
 
