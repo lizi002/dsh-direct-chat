@@ -16,7 +16,11 @@ function browserStorage() {
   try { return globalThis.localStorage } catch {}
 }
 
-export function createNavigation(refreshHistory: () => void, storage: Parameters<typeof createComposerDrafts>[0] = browserStorage()) {
+export function createNavigation(
+  refreshHistory: () => void,
+  storage: Parameters<typeof createComposerDrafts>[0] = browserStorage(),
+  onForget?: (ids: ReadonlySet<string>) => void,
+) {
   const drafts = createComposerDrafts(storage)
   const read = (key: string) => { try { return storage?.getItem(key) } catch {} }
   let number = 0
@@ -100,6 +104,7 @@ export function createNavigation(refreshHistory: () => void, storage: Parameters
     },
     forget(ids: ReadonlySet<string>, { cwd, engine }: Pick<DraftLocation, 'cwd' | 'engine'> = {}) {
       for (const id of ids) drafts.forgetSession(id)
+      onForget?.(ids)
       if (target.id !== undefined && ids.has(target.id)) set(createTarget(read(engineKey) || engine || undefined, cwd ?? (read(cwdKey) || undefined)))
       else {
         try {

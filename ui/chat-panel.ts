@@ -15,8 +15,11 @@ import type { createInstantHandoffController } from './handoff-controller.mts'
 import type { SessionPet } from './SessionPet.tsx'
 import type { createNativeFailures } from './pet-failures.mts'
 import type { createWorkspaceDiffController } from './workspace-diff-view.mts'
-import type { Session } from './chat-api.mts'
+import type { Session, SessionSummary } from './chat-api.mts'
 import type { ChatSendPeer } from './chat-send.mts'
+import type { SessionSnapshotCache } from './session-cache.mts'
+import type { SessionPrefetcher } from './session-prefetch.mts'
+import type { DirectSessionPanelController } from './direct-session-panel.mts'
 import type { AgentSummary } from './session-subagents.tsx'
 import type { Tool } from './session-events.mts'
 import type { RecipientContext } from './recipient-candidates.mts'
@@ -40,6 +43,10 @@ export type DirectChatProps = ApplicableHostProps & Pick<ComponentProps<typeof S
   checkFolders?: (resources: readonly EnvironmentResource[]) => void
   editWorkspace?: (workspaceId: WorkspaceId) => void
   engineSource: ReturnType<typeof createEngineCatalog>
+  history?: HostObservable<{ byCwd: ReadonlyMap<string, readonly SessionSummary[]> }>
+  sessionCache?: SessionSnapshotCache
+  sessionPrefetcher?: SessionPrefetcher
+  panelController?: DirectSessionPanelController
   diffController: ReturnType<typeof createWorkspaceDiffController>
   renderRightbar(props: DirectChatRightbarInput): React.JSX.Element
   performanceSettings?: ConfigForm<ChatSettings>
@@ -77,6 +84,10 @@ export type SessionPaneProps = Pick<DirectChatProps, 'navigation' | 'startNative
     reloadEngines: Catalog['refresh']
     configId: string
     selectDraftConfig(engine: string | undefined, cwd: string, configId: string): void
+    sessionCache?: SessionSnapshotCache
+    sessionPrefetcher?: SessionPrefetcher
+    bindDiffTarget?: (target: Parameters<DirectChatProps['diffController']['bindTarget']>[0]) => void
+    knownCwd?: string
     canAutoOpenPlan: boolean
     onAgentSummary(summary: AgentSummary): void
     onRuntimeSummary(summary: RuntimeSummary): void

@@ -6265,7 +6265,7 @@ function AutoGrowTextarea({ value, className, minRows = 8, ...props }) {
 }
 function useCopyText() {
   const [copiedKey, setCopiedKey] = (0, import_react13.useState)(null);
-  const copyText = async (key, text) => {
+  const copyText2 = async (key, text) => {
     if (!text) return;
     try {
       await (0, import_dsh_client_ui_primitives13.writeClipboard)(text);
@@ -6274,9 +6274,9 @@ function useCopyText() {
     } catch {
     }
   };
-  return { copiedKey, copyText };
+  return { copiedKey, copyText: copyText2 };
 }
-function NoticeBar({ notice, copiedKey, copyText, onDismiss, floating = false, t }) {
+function NoticeBar({ notice, copiedKey, copyText: copyText2, onDismiss, floating = false, t }) {
   if (!notice) return null;
   const cls = [
     "dchat-shared-feedback",
@@ -6286,7 +6286,7 @@ function NoticeBar({ notice, copiedKey, copyText, onDismiss, floating = false, t
   return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { role: notice.error ? "alert" : "status", className: cls, children: [
     /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { className: "dchat-feedback-text", children: notice.text }),
     /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dchat-editor-actions", children: [
-      notice.backupDir && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives13.Button, { variant: "ghost", size: "sm", onClick: () => void copyText("backup", notice.backupDir), children: t(copiedKey === "backup" ? "sharedAssets.copied" : "sharedAssets.copyBackup") }),
+      notice.backupDir && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives13.Button, { variant: "ghost", size: "sm", onClick: () => void copyText2("backup", notice.backupDir), children: t(copiedKey === "backup" ? "sharedAssets.copied" : "sharedAssets.copyBackup") }),
       onDismiss && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives13.Button, { variant: "ghost", size: "sm", "aria-label": t("cancel"), onClick: onDismiss, children: "\xD7" })
     ] })
   ] });
@@ -6307,7 +6307,7 @@ function HistoryMigrationBanner({ report, onReportChange, engineSource, history,
   const [busy, setBusy] = (0, import_react13.useState)(null);
   const [showDetails, setShowDetails] = (0, import_react13.useState)(false);
   const [notice, setNotice] = (0, import_react13.useState)(null);
-  const { copiedKey, copyText } = useCopyText();
+  const { copiedKey, copyText: copyText2 } = useCopyText();
   const summary = report?.summary;
   const migrateIssues = (summary?.profilesNeedingMigration || 0) + (summary?.orphansWithHistory || 0);
   const cacheOrphans = summary?.orphansCacheOnly || 0;
@@ -6361,7 +6361,7 @@ function HistoryMigrationBanner({ report, onReportChange, engineSource, history,
     }
   };
   return /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_jsx_runtime13.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(NoticeBar, { notice, copiedKey, copyText, t }),
+    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(NoticeBar, { notice, copiedKey, copyText: copyText2, t }),
     hasIssues && /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dchat-archive-row dchat-engine-row dchat-action-banner", children: [
       /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dchat-engine-header", children: [
         /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dchat-archive-detail", children: [
@@ -6429,7 +6429,7 @@ function SkillsManager({ report, loading, onRescan, onReportChange, t }) {
   const [busy, setBusy] = (0, import_react13.useState)(null);
   const [pendingMoves, setPendingMoves] = (0, import_react13.useState)(() => /* @__PURE__ */ new Set());
   const [notice, setNotice] = (0, import_react13.useState)(null);
-  const { copiedKey, copyText } = useCopyText();
+  const { copiedKey, copyText: copyText2 } = useCopyText();
   const [activeScope, setActiveScope] = (0, import_react13.useState)("shared");
   const paneId2 = (0, import_react13.useId)();
   const editorId = (0, import_react13.useId)();
@@ -6734,7 +6734,7 @@ function SkillsManager({ report, loading, onRescan, onReportChange, t }) {
             /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("strong", { className: "dchat-detail-title", children: isCreate ? t("sharedAssets.newSkillTitle") : view.name }),
             isDirty && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives13.Tag, { tone: "warning", children: t("sharedAssets.unsaved") })
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "dchat-editor-actions", children: skillDetail?.path && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives13.Button, { variant: "ghost", size: "sm", onClick: () => void copyText("skill-path", skillDetail.path), children: t(copiedKey === "skill-path" ? "sharedAssets.copied" : "sharedAssets.inst.copyPath") }) })
+          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "dchat-editor-actions", children: skillDetail?.path && /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives13.Button, { variant: "ghost", size: "sm", onClick: () => void copyText2("skill-path", skillDetail.path), children: t(copiedKey === "skill-path" ? "sharedAssets.copied" : "sharedAssets.inst.copyPath") }) })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dchat-detail-body", children: [
           isCreate && /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dchat-form-grid-2", children: [
@@ -6881,7 +6881,7 @@ function SkillsManager({ report, loading, onRescan, onReportChange, t }) {
           ] })
         ] })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(NoticeBar, { notice, copiedKey, copyText, onDismiss: () => setNotice(null), floating: true, t })
+      /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(NoticeBar, { notice, copiedKey, copyText: copyText2, onDismiss: () => setNotice(null), floating: true, t })
     ] });
   }
   const activeEngLabel = activeScope === "shared" ? t("sharedAssets.skillsScopeShared") : engineLabel2(activeScope);
@@ -7092,7 +7092,7 @@ function SkillsManager({ report, loading, onRescan, onReportChange, t }) {
         }) }) : /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("p", { className: "dchat-transfer-empty", children: t(query ? "sharedAssets.noMatch" : "sharedAssets.skillsEmptyLeft") })
       ] })
     ),
-    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(NoticeBar, { notice, copiedKey, copyText, onDismiss: () => setNotice(null), floating: true, t })
+    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(NoticeBar, { notice, copiedKey, copyText: copyText2, onDismiss: () => setNotice(null), floating: true, t })
   ] });
 }
 function GlobalInstructionsManager({ initialData, prefetched, onDataChange, beginSave, t }) {
@@ -7101,7 +7101,7 @@ function GlobalInstructionsManager({ initialData, prefetched, onDataChange, begi
   const [loading, setLoading] = (0, import_react13.useState)(!seed);
   const [busy, setBusy] = (0, import_react13.useState)(null);
   const [notice, setNotice] = (0, import_react13.useState)(null);
-  const { copiedKey, copyText } = useCopyText();
+  const { copiedKey, copyText: copyText2 } = useCopyText();
   const [activeTarget, setActiveTarget] = (0, import_react13.useState)("shared");
   const editorId = (0, import_react13.useId)();
   const [editorMode, setEditorMode] = (0, import_react13.useState)("preview");
@@ -7269,12 +7269,12 @@ function GlobalInstructionsManager({ initialData, prefetched, onDataChange, begi
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dchat-path-strip", children: [
           /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("code", { className: "dchat-path-code", title: activePath, children: activePath }),
-          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives13.Button, { variant: "ghost", size: "sm", onClick: () => void copyText("inst-path", activePath), children: t(copiedKey === "inst-path" ? "sharedAssets.copied" : "sharedAssets.inst.copyPath") })
+          /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives13.Button, { variant: "ghost", size: "sm", onClick: () => void copyText2("inst-path", activePath), children: t(copiedKey === "inst-path" ? "sharedAssets.copied" : "sharedAssets.inst.copyPath") })
         ] })
       ] }),
       currentItem?.shadowedByOverride && /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("div", { className: "dchat-override-warning", role: "alert", children: [
         /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("span", { children: t("sharedAssets.inst.codexOverrideWarn") }),
-        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives13.Button, { variant: "outline", size: "sm", onClick: () => void copyText("override-path", currentItem.overridePath), children: t(copiedKey === "override-path" ? "sharedAssets.copied" : "sharedAssets.inst.copyOverridePath") })
+        /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives13.Button, { variant: "outline", size: "sm", onClick: () => void copyText2("override-path", currentItem.overridePath), children: t(copiedKey === "override-path" ? "sharedAssets.copied" : "sharedAssets.inst.copyOverridePath") })
       ] }),
       activeTarget === "shared" ? /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)(import_jsx_runtime13.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime13.jsxs)("p", { className: "dchat-profile-field-hint", children: [
@@ -7387,7 +7387,7 @@ function GlobalInstructionsManager({ initialData, prefetched, onDataChange, begi
         /* @__PURE__ */ (0, import_jsx_runtime13.jsx)("div", { className: "dchat-editor-actions", children: /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(import_dsh_client_ui_primitives13.Button, { variant: "primary", size: "sm", disabled: Boolean(busy) || !isDirty, onClick: () => void handleSave(), children: busy === `save:${activeTarget}` ? t("sharedAssets.saving") : t("sharedAssets.saveBtn") }) })
       ] })
     ] }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(NoticeBar, { notice, copiedKey, copyText, onDismiss: () => setNotice(null), floating: true, t })
+    /* @__PURE__ */ (0, import_jsx_runtime13.jsx)(NoticeBar, { notice, copiedKey, copyText: copyText2, onDismiss: () => setNotice(null), floating: true, t })
   ] });
 }
 
@@ -17069,7 +17069,7 @@ function buildDirectoryDownloadAction({ url, zipName, available, fileActions, fi
     run: () => save("download")
   };
 }
-function workspaceEntryMenu({ desktopFiles, fileActions, pathLabel, fileLabel, writeClipboard: writeClipboard5, notify: notify2 }) {
+function workspaceEntryMenu({ desktopFiles, fileActions, pathLabel, fileLabel, writeClipboard: writeClipboard6, notify: notify2 }) {
   async function openPath(request3) {
     const result = await desktopFiles.open(request3);
     if (!result.ok) throw new Error("Host could not open path");
@@ -17110,7 +17110,7 @@ function workspaceEntryMenu({ desktopFiles, fileActions, pathLabel, fileLabel, w
         label: pathLabel(entry.directory ? "menu.copyDirectoryPath" : "menu.copyPath"),
         failureLabel: pathLabel("menu.copyFailed"),
         run: async () => {
-          if (!await writeClipboard5(absolutePath)) throw new Error("Clipboard unavailable");
+          if (!await writeClipboard6(absolutePath)) throw new Error("Clipboard unavailable");
           notify2(pathLabel("menu.copied"), true);
         }
       };
@@ -34943,10 +34943,9 @@ function soleForegroundJob(live, id) {
 function transcriptJobs(live, messages, previous) {
   const jobs = /* @__PURE__ */ new Map();
   for (const tool of live) {
+    if (!isBackgroundTool(tool)) continue;
     const key = tool.toolCallId ?? `live-${jobs.size}`;
-    if (runningCommand(tool) || isBackgroundTool(tool) || previous?.has(key)) {
-      jobs.set(key, tool);
-    }
+    jobs.set(key, tool);
   }
   for (const message of messages) {
     if (!message.tools) continue;
@@ -34954,7 +34953,7 @@ function transcriptJobs(live, messages, previous) {
       const key = tool?.toolCallId;
       if (!key || jobs.has(key)) continue;
       const observed = previous?.get(key);
-      if (!observed && !runningCommand(tool) && !isBackgroundTool(tool)) continue;
+      if (!isBackgroundTool(tool) && !isBackgroundTool(observed)) continue;
       jobs.set(key, observed && message.activityRef && !tool.execution ? { ...observed, ...tool } : tool);
     }
   }
@@ -37951,7 +37950,7 @@ function localizeError(t, value, code) {
   return translated === key ? value : translated;
 }
 var configCatalogErrors = /* @__PURE__ */ new Set(["config_mcp_binding_conflict", "config_resources_unavailable", "session_config_unsupported", "config_source_changed"]);
-function SessionPane({ queueDock, questionComposer, composerControls, onAgentSummary, onRuntimeSummary, target, navigation, startNative, instantHandoff, openDirect, openNative, performanceSettings, submissionSettings, onSession, renderFactorySlot, renderSlot, workspaceSource, engine, engines, engineStatus, engineSource, reloadEngines, diffController, configId, selectDraftConfig, canAutoOpenPlan = false, t }) {
+function SessionPane({ queueDock, questionComposer, composerControls, onAgentSummary, onRuntimeSummary, target, navigation, startNative, instantHandoff, openDirect, openNative, performanceSettings, submissionSettings, onSession, renderFactorySlot, renderSlot, workspaceSource, engine, engines, engineStatus, engineSource, reloadEngines, diffController, bindDiffTarget, configId, selectDraftConfig, sessionCache, sessionPrefetcher, knownCwd, canAutoOpenPlan = false, t }) {
   const blank = !target.id;
   const instantState = (0, import_react81.useSyncExternalStore)(instantHandoff.subscribe, instantHandoff.getSnapshot);
   const [settingsModal, setSettingsModal] = (0, import_react81.useState)(null);
@@ -38000,9 +37999,12 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
   const sendWorktree = (0, import_react81.useMemo)(() => createWorktreePrompt(cwd, worktreeBase), [cwd, worktreeBase]);
   const preparation = blank && !draftConfigBlocked && prepared?.key === prepKey && prepared.attempt === prepareAttempt ? prepared : null;
   const id = target.id ?? preparation?.session?.id;
-  const [feed, setFeed] = (0, import_react81.useState)(null);
+  const [feed, setFeed] = (0, import_react81.useState)(() => target.id ? sessionCache?.get(target.id) ?? sessionPrefetcher?.peekSnapshot(target.id) ?? null : null);
   const session = feed?.id === id ? feed : preparation?.session ?? (target.id && prepared?.session?.id === target.id ? prepared.session : null);
-  const [stream, setStream] = (0, import_react81.useState)(null);
+  (0, import_react81.useEffect)(() => {
+    if (feed?.id) sessionCache?.set(feed);
+  }, [feed, sessionCache]);
+  const [stream, setStream] = (0, import_react81.useState)(() => target.id && sessionPrefetcher?.hasReady(target.id) ? { id: target.id, phase: "ready" } : null);
   const connection = stream && stream.id === id ? stream.phase : "connecting";
   const [connectAttempt, setConnectAttempt] = (0, import_react81.useState)(0);
   const composer = navigation.draftFor(target, engine);
@@ -38122,7 +38124,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
   const agyReviewRef = (0, import_react81.useRef)({ approve: async () => false, sendFeedback: async () => false });
   const [dismissedReviews, setDismissedReviews] = (0, import_react81.useState)({});
   const diffId = blank && !cwd ? void 0 : id;
-  const diffCwd = diffId ? session?.cwd || (blank ? cwd : diffController?.knownCwd(diffId)) : void 0;
+  const diffCwd = diffId ? session?.cwd || (blank ? cwd : knownCwd || diffController?.knownCwd(diffId)) : void 0;
   reviewInput.current = (format) => {
     if (!input.current || pending2 === "prompt" || stagedCommand || draft.trimStart().startsWith("/")) return false;
     focusReviewInput.current = true;
@@ -38177,8 +38179,8 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
   }, [blank, engine, cwd, profileId, legacyModelId, configId, groupId, prepKey, prepareAttempt, waitingForDraftProfile, draftConfigBlocked, engineSource]);
   (0, import_react81.useEffect)(() => {
     if (!id) return;
-    setStream({ id, phase: "connecting" });
-    const source2 = openEvents(id);
+    const claimed = connectAttempt === 0 ? sessionPrefetcher?.claim(id) ?? null : null;
+    const source2 = claimed ? claimed.source : openEvents(id);
     const replies = createReplyStream((event2) => {
       if (event2.type === "snapshot") {
         setStream({ id, phase: "ready" });
@@ -38187,6 +38189,21 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
       setFeed((previous) => applyEvent(previous?.id === id ? previous : null, event2));
       if (event2.type === "done" || event2.type === "error") void navigation.refreshHistory?.();
     });
+    if (claimed) {
+      setStream({ id, phase: claimed.errored ? "disconnected" : "ready" });
+      setInvalidEvent(false);
+      replies.push({ type: "snapshot", data: claimed.snapshot });
+      for (const raw of claimed.buffered) {
+        try {
+          replies.push(JSON.parse(raw));
+        } catch {
+          replies.flush();
+          setInvalidEvent(true);
+        }
+      }
+    } else {
+      setStream({ id, phase: "connecting" });
+    }
     source2.onerror = () => {
       replies.flush();
       setStream({ id, phase: "disconnected" });
@@ -38203,7 +38220,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
       source2.close();
       replies.cancel();
     };
-  }, [id, connectAttempt, onSession, navigation]);
+  }, [id, connectAttempt, onSession, navigation, sessionPrefetcher]);
   (0, import_react81.useLayoutEffect)(() => {
     setActiveTurn(null);
     return () => {
@@ -38287,6 +38304,25 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
   }, [busy, session?.runStartedAt, id]);
   const runStartedAt = busy ? session?.runStartedAt ?? fallbackStartedAt : void 0;
   const ready = connection === "ready";
+  const [connectingStale, setConnectingStale] = (0, import_react81.useState)(false);
+  (0, import_react81.useEffect)(() => {
+    if (ready || !session || connection !== "connecting") {
+      setConnectingStale(false);
+      return;
+    }
+    const timer = setTimeout(() => setConnectingStale(true), 300);
+    return () => clearTimeout(timer);
+  }, [ready, session, connection, id]);
+  const visualReady = ready || Boolean(session) && connection === "connecting" && !connectingStale;
+  const [showConnecting, setShowConnecting] = (0, import_react81.useState)(false);
+  (0, import_react81.useEffect)(() => {
+    if (ready || Boolean(session) || Boolean(preparation?.error) || connection === "disconnected") {
+      setShowConnecting(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowConnecting(true), 250);
+    return () => clearTimeout(timer);
+  }, [ready, session, preparation?.error, connection, id]);
   const chatSend = session?.chatSend;
   const capabilities = session?.capabilities ?? {};
   const currentEngine = session?.engine ?? (blank ? engine : void 0);
@@ -38331,15 +38367,19 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
     approve: (artifact) => agyReviewRef.current.approve(artifact),
     sendFeedback: (artifact, note) => agyReviewRef.current.sendFeedback(artifact, note)
   }), [canActAgyReview, busy, readOnly]);
-  (0, import_react81.useLayoutEffect)(
-    () => diffController?.bindTarget(diffId && diffCwd ? {
+  (0, import_react81.useLayoutEffect)(() => {
+    const next = diffId && diffCwd ? {
       id: diffId,
       cwd: diffCwd,
       addReviewToInput: (format) => reviewInput.current(format),
       ...session?.engine === "agy" ? { reviewArtifacts: agyArtifacts, reviewControl: agyReviewControl } : {}
-    } : null),
-    [diffController, diffId, diffCwd, session?.engine, agyArtifacts, agyReviewControl]
-  );
+    } : null;
+    if (bindDiffTarget) {
+      bindDiffTarget(next);
+      return;
+    }
+    return diffController?.bindTarget(next);
+  }, [diffController, bindDiffTarget, diffId, diffCwd, session?.engine, agyArtifacts, agyReviewControl]);
   const commandKey = stagedCommand && `cmd.${stagedCommand}`;
   const commandTitle = commandKey && t(commandKey);
   const stagedTitle = commandTitle === commandKey ? null : commandTitle;
@@ -38601,6 +38641,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
     }
   };
   const configDisabled = !ready || busy || Boolean(pending2);
+  const configVisuallyDisabled = !visualReady || busy || Boolean(pending2);
   const autoPreparing = Boolean(id && autoPrepareState.activeId === id);
   const hasModelOptions = Boolean(model || effort || speed);
   const composerReady = session?.composerReady === true;
@@ -38651,6 +38692,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
   const draftEngineId = draftEngineInfo?.id;
   const configChoices = (0, import_react81.useMemo)(() => blank ? sessionConfigs.map((choice) => ({ ...choice, ...sessionConfigAvailability(choice, draftEngineId) })) : liveConfig.choices, [blank, sessionConfigs, draftEngineId, liveConfig.choices]);
   const namedConfigDisabled = blank ? Boolean(pending2) || busy : configDisabled || !liveConfig.canSwitch;
+  const namedConfigVisuallyDisabled = blank ? Boolean(pending2) || busy : configVisuallyDisabled || !liveConfig.canSwitch;
   const hasAnyConfigs = (0, import_react81.useMemo)(() => engines.some((item) => item.profiles?.some((profile) => (profile.sessionConfigs?.length ?? 0) > 0)), [engines]);
   const configBlockedReason = resolveSessionConfigBlockedReason({
     blank,
@@ -38679,11 +38721,11 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
     selectedId: selectedConfigId,
     choices: configChoices,
     hasAnyConfigs,
-    disabled: namedConfigDisabled,
+    disabled: namedConfigVisuallyDisabled,
     blockedReason: configBlockedReason,
     change: changeSessionConfig,
     manage: openConfig
-  }), [selectedConfigId, configChoices, hasAnyConfigs, namedConfigDisabled, configBlockedReason, changeSessionConfig, openConfig]);
+  }), [selectedConfigId, configChoices, hasAnyConfigs, namedConfigVisuallyDisabled, configBlockedReason, changeSessionConfig, openConfig]);
   const canStartParallel = !blank && capabilities.parallel === true;
   const commands = session?.updates?.some((item) => item.update?.sessionUpdate === "available_commands_update") ? activity.commands : projectActivity(preparation?.session?.updates ?? []).commands;
   const entries2 = commandEntries(commands).filter((item) => item.name.toLowerCase() !== "btw");
@@ -38838,6 +38880,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
   });
   const agents = session?.agents ?? noAgents;
   const manualSendBlocked = readOnly ? "session.readOnly" : !ready ? connection === "disconnected" ? "disconnected" : "connecting" : busy || pending2 ? "manualHandoff.sourceBusy" : !id || !currentEngine || !(session?.cwd || cwd) ? "manualHandoff.sourceUnavailable" : !canCreateRequestId() ? "request.randomUnavailable" : "";
+  const visualManualSendBlocked = !ready && visualReady && manualSendBlocked === "connecting" ? "" : manualSendBlocked;
   const openManualHandoff = (request3) => {
     if (manualSendBlocked) return;
     setManualHandoffRequest({
@@ -38896,8 +38939,21 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
   const currentAccountLabel = displayedAccount?.label || displayedAccount?.account;
   const currentConfigName = resolveSessionConfigDisplayName(selectedConfigId, configChoices);
   const currentPeers = chatSend?.peers;
-  (0, import_react81.useEffect)(() => {
+  (0, import_react81.useLayoutEffect)(() => {
     if (!blank && id && session) {
+      sessionCache?.setMeta({
+        id,
+        engine: session.engine,
+        cwd: session.cwd,
+        title: session.title,
+        parentId: session.parentId,
+        handoffFrom: session.handoffFrom,
+        handoffContext: session.handoffContext,
+        accountLabel: currentAccountLabel,
+        configId: selectedConfigId,
+        configName: currentConfigName,
+        peers: currentPeers
+      });
       onSession({
         id,
         engine: session.engine,
@@ -38931,17 +38987,18 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
     currentPeers,
     openConfig,
     openMcp,
-    onSession
+    onSession,
+    sessionCache
   ]);
-  (0, import_react81.useEffect)(() => {
+  (0, import_react81.useLayoutEffect)(() => {
     if (!blank && id) onAgentSummary({ id, agents, ready, error: connectionError });
   }, [blank, id, agents, ready, connectionError, onAgentSummary]);
-  (0, import_react81.useEffect)(() => {
+  (0, import_react81.useLayoutEffect)(() => {
     if (!blank && id && onRuntimeSummary) {
       onRuntimeSummary({
         id,
         tools: runtimeTools.tools,
-        ready,
+        ready: visualReady,
         busy,
         pending: pending2,
         readOnly,
@@ -38949,7 +39006,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
         stop: busy && ready && !stopBlocked ? stopCurrentTurn : null
       });
     }
-  }, [blank, id, runtimeTools.tools, busy, ready, pending2, readOnly, stopBlocked, nativeConflict, stopCurrentTurn, onRuntimeSummary]);
+  }, [blank, id, runtimeTools.tools, busy, ready, visualReady, pending2, readOnly, stopBlocked, nativeConflict, stopCurrentTurn, onRuntimeSummary]);
   const resolvedActiveTurn = (followingTail ? null : activeTurn) ?? turnItems.at(-1)?.turn ?? null;
   const showLiveActivity = hasLiveActivity && (transcriptPolicyState.stepGrouping !== "collapsed" || transcriptPolicyState.liveProcessDetail);
   const renderMessageArticle = (message, i, { suppressActivity, actions, forkIndex, forkDisabledReason }) => {
@@ -38958,7 +39015,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
     const user = message.role === "user";
     const userText = user ? stripHandoffEnvelope(message.text).userText : "";
     const sendIndex = user ? i : actions?.finalIndex;
-    const copyText = user ? userText : sendIndex === void 0 ? "" : allMessages[sendIndex]?.text ?? "";
+    const copyText2 = user ? userText : sendIndex === void 0 ? "" : allMessages[sendIndex]?.text ?? "";
     const footer = user ? null : assistantFooter(allMessages[actions?.finalIndex ?? i], transcriptPolicyState.performanceUsage);
     const time2 = user ? messageTimestamp(message) : footer?.time;
     const branch = !user && forkIndex !== void 0;
@@ -39028,11 +39085,11 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
             {
               role: "group",
               "aria-label": t("manualHandoff.messageActions"),
-              "data-copy-empty": !copyText.trim() || void 0,
+              "data-copy-empty": !copyText2.trim() || void 0,
               children: /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(
                 MessageIconActions,
                 {
-                  text: copyText,
+                  text: copyText2,
                   time: time2,
                   clock: user ? "start" : "end",
                   className: user ? "dchat-message-actions" : `dchat-message-actions ${turn_footer_default.actions}`,
@@ -39049,7 +39106,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
                         message: allMessages[sendIndex],
                         messageIndex: sendIndex,
                         sourceSessionId: id,
-                        blockedReason: manualSendBlocked && t(manualSendBlocked),
+                        blockedReason: visualManualSendBlocked && t(visualManualSendBlocked),
                         open: openManualHandoff,
                         t
                       }
@@ -39059,7 +39116,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
                       engine: currentEngine,
                       cwd: session?.cwd || cwd,
                       role: user ? "user" : "assistant",
-                      text: copyText,
+                      text: copyText2,
                       messageIndex: sendIndex ?? i
                     })
                   ] })
@@ -39141,7 +39198,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
               });
               const replies = presentation.filterReplies ? turnReplyIndices(turn, allMessages, "final") : null;
               const actions = turnMessageActions(turn, allMessages, presentation, range.start, replies);
-              const fork = forkTranscriptReply(session, turn, actions, { ready, pending: pending2, historical: turnIndex < transcriptTurns.length - 1 });
+              const fork = forkTranscriptReply(session, turn, actions, { ready: visualReady, pending: pending2, historical: turnIndex < transcriptTurns.length - 1 });
               const firstAssistant = turn.assistantIndices.find((i) => inTranscriptRange(i, range) && (!replies || replies.has(i)));
               const activitySummary = presentation.liveGroup ? turnActivitySummary(turn, allMessages) : null;
               const summary = activitySummary?.tools ? t("activity.workStepsTools", { count: activitySummary.tools }) : "";
@@ -39715,7 +39772,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
                                 change: changeConfig,
                                 open: option.category === "mode" ? modeMenuOpen : void 0,
                                 onOpenChange: option.category === "mode" ? setModeMenuOpen : void 0,
-                                disabled: configDisabled,
+                                disabled: configVisuallyDisabled,
                                 t
                               },
                               option.id
@@ -39729,7 +39786,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
                                   className: "dchat-plan-chip",
                                   "aria-label": t("planMode.exitAria"),
                                   title: t("planMode.exitTitle"),
-                                  disabled: configDisabled || !exitTarget,
+                                  disabled: configVisuallyDisabled || !exitTarget,
                                   onClick: () => {
                                     if (exitTarget) void changeConfig(modeOption.id, exitTarget);
                                   },
@@ -39748,7 +39805,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
                               {
                                 engine: currentEngine,
                                 account: displayedAccount,
-                                disabled: blank ? Boolean(pending2) || busy : configDisabled || readOnly,
+                                disabled: blank ? Boolean(pending2) || busy : configVisuallyDisabled || readOnly,
                                 change: (id2) => blank ? selectDraftProfile(engine, id2) : perform("account", { profileId: id2 }),
                                 manage: () => setSettingsModal("accounts"),
                                 sessionConfig: sessionConfigControl,
@@ -39824,7 +39881,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
                                 chooseCommand: commandPicker.stageNative,
                                 change: changeModel,
                                 triggerRef: modelTriggerRef,
-                                disabled: configDisabled,
+                                disabled: configVisuallyDisabled,
                                 t
                               },
                               JSON.stringify([id, currentEngine, displayedAccount?.id, selectedConfigId])
@@ -39848,10 +39905,10 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
                                   /* @__PURE__ */ (0, import_jsx_runtime80.jsx)("span", { children: t("model.pending") })
                                 ] })
                               }
-                            ) : /* @__PURE__ */ (0, import_jsx_runtime80.jsxs)("span", { className: "dchat-status", role: "status", children: [
+                            ) : showConnecting ? /* @__PURE__ */ (0, import_jsx_runtime80.jsxs)("span", { className: "dchat-status", role: "status", children: [
                               /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(import_dsh_client_ui_primitives47.StateDot, { state: "ongoing" }),
                               t("connecting")
-                            ] })),
+                            ] }) : null),
                             promptBusy && (!hasDraft || waitingForSteer) ? /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(
                               "button",
                               {
@@ -39894,7 +39951,7 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
                 {
                   engine: currentEngine,
                   account: displayedAccount,
-                  disabled: blank ? Boolean(pending2) || busy : configDisabled || readOnly,
+                  disabled: blank ? Boolean(pending2) || busy : configVisuallyDisabled || readOnly,
                   change: (id2) => blank ? selectDraftProfile(engine, id2) : perform("account", { profileId: id2 }),
                   manage: () => setSettingsModal("accounts"),
                   sessionConfig: sessionConfigControl,
@@ -40743,154 +40800,10 @@ function toggleElementId(sessionId) {
 // ../node_modules/@deepseek-ai/dsh-client-ui-session-panel/src/client/visibility.ts
 var import_dsh_client_store5 = require("@deepseek-ai/dsh-client-store");
 var PINNED_STORAGE_KEY = "dsh.sessionPanel.pinned";
-var NO_SESSIONS2 = /* @__PURE__ */ new Map();
-var NO_PROBES = /* @__PURE__ */ new Map();
 function presentationOf(fits, visibility, sessionId) {
   if (fits) return visibility.pinned ? "docked" : "hidden";
   return visibility.overlay === sessionId ? "overlay" : "hidden";
 }
-var SessionPanelState = class {
-  // A stored value other than `false` keeps the default: the panel docks.
-  pinned = (0, import_dsh_client_store5.createSnapshotStore)(true, { persist: { name: PINNED_STORAGE_KEY } });
-  overlay = (0, import_dsh_client_store5.createSnapshotStore)(null);
-  room = (0, import_dsh_client_store5.createSnapshotStore)(NO_SESSIONS2);
-  fits = (0, import_dsh_client_store5.createSnapshotStore)(NO_PROBES);
-  /** The Session of every attached probe. */
-  owners = /* @__PURE__ */ new Map();
-  /** Stops observing each attached probe. */
-  detachers = /* @__PURE__ */ new Set();
-  current = { pinned: this.pinned.getSnapshot() !== false, overlay: null };
-  /** Stops following the open overlay's gutter. */
-  unfollow = () => {
-  };
-  /** Combined visibility; the snapshot keeps its identity until a member changes. */
-  visibility = {
-    getSnapshot: () => {
-      const pinned = this.pinned.getSnapshot() !== false;
-      const overlay = this.overlay.getSnapshot();
-      if (pinned !== this.current.pinned || overlay !== this.current.overlay) this.current = { pinned, overlay };
-      return this.current;
-    },
-    subscribe: (listener) => {
-      const offPinned = this.pinned.subscribe(listener);
-      const offOverlay = this.overlay.subscribe(listener);
-      return () => {
-        offPinned();
-        offOverlay();
-      };
-    }
-  };
-  /**
-   * Whether each Session with a mounted panel has room to dock it: true while
-   * any of its probes does. The snapshot keeps its identity until a Session
-   * gains or loses its entry or its room changes.
-   */
-  dockable = this.room;
-  /**
-   * Whether each attached probe's gutter holds the docked panel. The snapshot
-   * keeps its identity until a probe attaches, detaches, or flips.
-   */
-  probes = this.fits;
-  /**
-   * Create the element-ref lifecycle of one mounted panel's dock probe.
-   * Attaching the element enters the probe without room and observes its
-   * size; a probe at least 1px wide has room. Detaching stops the
-   * observation and withdraws the probe. Without `ResizeObserver` the probe
-   * stays without room, so the panel shows only as an overlay.
-   * @param sessionId - Session the panel's Chat View shows.
-   * @param probe - identity of the panel within the page.
-   * @returns the ref callback for the probe element.
-   */
-  createProbeRef(sessionId, probe) {
-    let detach;
-    return (element) => {
-      detach?.();
-      detach = element === null ? void 0 : this.attach(sessionId, probe, element);
-    };
-  }
-  /**
-   * Show or hide the panel from a Session's toggle. With room to dock this
-   * flips the docking preference and closes any overlay; otherwise it opens
-   * or closes the Session's overlay. No effect while no Chat View shows the Session.
-   * @param sessionId - Session whose header holds the toggle.
-   */
-  toggle(sessionId) {
-    const dockable = this.room.getSnapshot().get(sessionId);
-    if (dockable === void 0) return;
-    if (dockable) {
-      this.pinned.set(!this.visibility.getSnapshot().pinned);
-      this.setOverlay(null);
-      return;
-    }
-    this.setOverlay(this.overlay.getSnapshot() === sessionId ? null : sessionId);
-  }
-  /**
-   * Close a Session's overlay.
-   * @param sessionId - Session whose overlay closes; another Session's overlay stays open.
-   */
-  closeOverlay(sessionId) {
-    if (this.overlay.getSnapshot() === sessionId) this.setOverlay(null);
-  }
-  /** Stop following the open overlay's Session and stop observing every attached probe. */
-  dispose() {
-    this.stopFollowing();
-    for (const detach of [...this.detachers]) detach();
-  }
-  stopFollowing() {
-    this.unfollow();
-    this.unfollow = () => {
-    };
-  }
-  setOverlay(sessionId) {
-    this.stopFollowing();
-    this.overlay.set(sessionId);
-    if (sessionId === null) return;
-    const check = () => {
-      if (this.room.getSnapshot().get(sessionId) !== false) this.closeOverlay(sessionId);
-    };
-    this.unfollow = this.room.subscribe(check);
-  }
-  attach(sessionId, probe, element) {
-    this.report(sessionId, probe, false);
-    const measure = (entries2) => {
-      for (const entry of entries2) this.report(sessionId, probe, entry.contentRect.width >= 1);
-    };
-    const observer = typeof ResizeObserver === "undefined" ? void 0 : new ResizeObserver(measure);
-    observer?.observe(element);
-    const detach = () => {
-      if (!this.detachers.delete(detach)) return;
-      observer?.disconnect();
-      this.report(sessionId, probe, null);
-    };
-    this.detachers.add(detach);
-    return detach;
-  }
-  /** Record one probe's room, or its withdrawal, publishing only what changed. */
-  report(sessionId, probe, dockable) {
-    const fits = this.fits.getSnapshot();
-    if (fits.get(probe) !== (dockable ?? void 0)) {
-      const next2 = new Map(fits);
-      if (dockable === null) {
-        next2.delete(probe);
-        this.owners.delete(probe);
-      } else {
-        next2.set(probe, dockable);
-        this.owners.set(probe, sessionId);
-      }
-      this.fits.set(next2);
-    }
-    let any;
-    for (const [id, owner] of this.owners) {
-      if (owner === sessionId) any = any === true || this.fits.getSnapshot().get(id) === true;
-    }
-    const room = this.room.getSnapshot();
-    if (room.get(sessionId) === any) return;
-    const next = new Map(room);
-    if (any === void 0) next.delete(sessionId);
-    else next.set(sessionId, any);
-    this.room.set(next);
-  }
-};
 
 // ../node_modules/@deepseek-ai/dsh-client-ui-session-panel/src/client/SessionPanel.module.css
 var SessionPanel_default = {
@@ -42134,16 +42047,14 @@ function jobActivityItems(runtimeSummary, describeTool2, t) {
     const statusKey = runningJobStatus(tool);
     const status = JOB_STATUS_MAP[statusKey];
     const described = describeTool2(tool, t);
-    const label = described.command || described.summary || described.title || t("permission.tool");
+    const label = described.summary || described.command || described.title || t("permission.tool");
     const exitCode = described.execution?.exitCode;
+    const hasNonZeroExit = typeof exitCode === "number" && Number.isSafeInteger(exitCode) && exitCode !== 0;
     const location = described.locations[0]?.path ?? described.locations[0]?.uri;
-    const time2 = status === "running" ? null : typeof exitCode === "number" && Number.isSafeInteger(exitCode) ? t("activity.exitCode", { code: exitCode }) : null;
-    const description = [
-      described.detailedCommand && described.command ? described.command : null,
-      location
-    ].filter((line2) => Boolean(line2));
+    const time2 = status === "running" ? void 0 : status === "failed" && hasNonZeroExit ? t("sessionPanel.jobExitShort", { code: exitCode }) : null;
+    const description = [location].filter((line2) => Boolean(line2));
     const stop = runtimeSummary ? stopForRunningJob(runtimeSummary, tool) : void 0;
-    const statusText = typeof exitCode === "number" && Number.isSafeInteger(exitCode) && exitCode !== 0 ? t("activity.exitCode", { code: exitCode }) : void 0;
+    const statusText = hasNonZeroExit ? t("activity.exitCode", { code: exitCode }) : void 0;
     return {
       id: jobItemId(tool, index2),
       status,
@@ -42153,7 +42064,7 @@ function jobActivityItems(runtimeSummary, describeTool2, t) {
       action: { kind: "expand" },
       onStop: stop,
       details: {
-        title: null,
+        title: label,
         statusText,
         description: description.length ? description : void 0
       }
@@ -42189,8 +42100,181 @@ function useDirectMediaQuery(query) {
   }, [query]);
   return matches;
 }
+function makeStickyMap(base, fallback) {
+  if (fallback === void 0) return base;
+  return {
+    get size() {
+      return base.size;
+    },
+    has: (key) => base.has(key),
+    get: (key) => base.has(key) ? base.get(key) : fallback,
+    forEach: (callbackfn, thisArg) => base.forEach(callbackfn, thisArg),
+    entries: () => base.entries(),
+    keys: () => base.keys(),
+    values: () => base.values(),
+    [Symbol.iterator]: () => base[Symbol.iterator]()
+  };
+}
+function createDirectPanelState() {
+  const pinned = (0, import_dsh_client_store7.createSnapshotStore)(true, { persist: { name: PINNED_STORAGE_KEY } });
+  const overlay = (0, import_dsh_client_store7.createSnapshotStore)(null);
+  const room = (0, import_dsh_client_store7.createSnapshotStore)(/* @__PURE__ */ new Map());
+  const fits = (0, import_dsh_client_store7.createSnapshotStore)(/* @__PURE__ */ new Map());
+  const owners = /* @__PURE__ */ new Map();
+  const detachers = /* @__PURE__ */ new Set();
+  const probeListeners = /* @__PURE__ */ new Set();
+  const roomListeners = /* @__PURE__ */ new Set();
+  let lastKnownFits;
+  let currentVisibility = { pinned: pinned.getSnapshot() !== false, overlay: null };
+  let stickyFitsView = makeStickyMap(fits.getSnapshot(), void 0);
+  let stickyRoomView = makeStickyMap(room.getSnapshot(), void 0);
+  let unfollow = () => {
+  };
+  const visibility = {
+    getSnapshot: () => {
+      const nextPinned = pinned.getSnapshot() !== false;
+      const nextOverlay = overlay.getSnapshot();
+      if (nextPinned !== currentVisibility.pinned || nextOverlay !== currentVisibility.overlay) {
+        currentVisibility = { pinned: nextPinned, overlay: nextOverlay };
+      }
+      return currentVisibility;
+    },
+    subscribe: (listener) => {
+      const offPinned = pinned.subscribe(listener);
+      const offOverlay = overlay.subscribe(listener);
+      return () => {
+        offPinned();
+        offOverlay();
+      };
+    }
+  };
+  const probes = {
+    getSnapshot: () => stickyFitsView,
+    subscribe: (listener) => {
+      probeListeners.add(listener);
+      return () => {
+        probeListeners.delete(listener);
+      };
+    }
+  };
+  const dockable = {
+    getSnapshot: () => stickyRoomView,
+    subscribe: (listener) => {
+      roomListeners.add(listener);
+      return () => {
+        roomListeners.delete(listener);
+      };
+    }
+  };
+  const stopFollowing = () => {
+    unfollow();
+    unfollow = () => {
+    };
+  };
+  const closeOverlay = (sessionId) => {
+    if (overlay.getSnapshot() === sessionId) setOverlay(null);
+  };
+  const setOverlay = (sessionId) => {
+    stopFollowing();
+    overlay.set(sessionId);
+    if (sessionId === null) return;
+    const check = () => {
+      if (room.getSnapshot().get(sessionId) !== false) closeOverlay(sessionId);
+    };
+    unfollow = dockable.subscribe(check);
+  };
+  const report = (sessionId, probe, value, rememberFit = false) => {
+    const prevLast = lastKnownFits;
+    if (rememberFit && value !== null) lastKnownFits = value;
+    const prevFits = fits.getSnapshot();
+    let fitsChanged = false;
+    if (prevFits.get(probe) !== (value ?? void 0)) {
+      const next = new Map(prevFits);
+      if (value === null) {
+        next.delete(probe);
+        owners.delete(probe);
+      } else {
+        next.set(probe, value);
+        owners.set(probe, sessionId);
+      }
+      fits.set(next);
+      fitsChanged = true;
+    }
+    if (fitsChanged || prevLast !== lastKnownFits) {
+      stickyFitsView = makeStickyMap(fits.getSnapshot(), lastKnownFits);
+      for (const listener of [...probeListeners]) listener();
+    }
+    let any;
+    const latestFits = fits.getSnapshot();
+    for (const [id, owner] of owners) {
+      if (owner === sessionId) any = any === true || latestFits.get(id) === true;
+    }
+    const prevRoom = room.getSnapshot();
+    let roomChanged = false;
+    if (prevRoom.get(sessionId) !== any) {
+      const next = new Map(prevRoom);
+      if (any === void 0) next.delete(sessionId);
+      else next.set(sessionId, any);
+      room.set(next);
+      roomChanged = true;
+    }
+    if (roomChanged || prevLast !== lastKnownFits) {
+      stickyRoomView = makeStickyMap(room.getSnapshot(), lastKnownFits);
+      for (const listener of [...roomListeners]) listener();
+    }
+  };
+  const attach = (sessionId, probe, element) => {
+    const rectWidth = typeof element.getBoundingClientRect === "function" ? element.getBoundingClientRect().width : 0;
+    const initialFits = rectWidth >= 1;
+    report(sessionId, probe, initialFits, initialFits);
+    const measure = (entries2) => {
+      for (const entry of entries2) report(sessionId, probe, entry.contentRect.width >= 1, true);
+    };
+    const observer = typeof ResizeObserver === "undefined" ? void 0 : new ResizeObserver(measure);
+    observer?.observe(element);
+    const detach = () => {
+      if (!detachers.delete(detach)) return;
+      observer?.disconnect();
+      report(sessionId, probe, null, false);
+    };
+    detachers.add(detach);
+    return detach;
+  };
+  return {
+    visibility,
+    dockable,
+    probes,
+    lastKnownFits: () => lastKnownFits === true,
+    readProbeFits: (probe) => stickyFitsView.get(probe) === true,
+    readSessionDockable: (sessionId) => stickyRoomView.get(sessionId),
+    createProbeRef(sessionId, probe) {
+      let detach;
+      return (element) => {
+        detach?.();
+        detach = element === null ? void 0 : attach(sessionId, probe, element);
+      };
+    },
+    toggle(sessionId) {
+      const isDockable = stickyRoomView.get(sessionId) ?? lastKnownFits;
+      if (isDockable === void 0) return;
+      if (isDockable) {
+        pinned.set(!visibility.getSnapshot().pinned);
+        setOverlay(null);
+        return;
+      }
+      setOverlay(overlay.getSnapshot() === sessionId ? null : sessionId);
+    },
+    closeOverlay,
+    dispose() {
+      stopFollowing();
+      for (const detach of [...detachers]) detach();
+      probeListeners.clear();
+      roomListeners.clear();
+    }
+  };
+}
 function createDirectSessionPanelController() {
-  const state = new SessionPanelState();
+  const state = createDirectPanelState();
   const hub = new SessionPanelActivityHub();
   const storedOrder = (0, import_dsh_client_store7.createSnapshotStore)([], { persist: { name: SECTION_ORDER_STORAGE_KEY } });
   const labels2 = {
@@ -42375,23 +42459,137 @@ function combineExecutionOutput(execution) {
 ${stderr}`;
   return stdout ?? stderr;
 }
-function buildTerminalLabels(t, panelT) {
-  return {
-    commandLine: (n) => t("sessionPanel.commandLine", { n }),
-    signal: (signal) => String(signal),
-    exitCode: (code) => t("activity.exitCode", { code }),
-    noExitCode: t("sessionPanel.noExitCode"),
-    running: panelT("activity.status.running"),
-    failed: panelT("activity.status.failed"),
-    done: panelT("activity.status.done"),
-    copy: t("copy"),
-    copied: t("copied"),
-    noOutput: t("sessionPanel.noOutput"),
-    collapseAria: panelT("activity.fold.less"),
-    collapse: panelT("activity.fold.less"),
-    expandAria: () => panelT("activity.fold.more"),
-    expand: () => panelT("activity.fold.more")
-  };
+async function copyText(text) {
+  if (!text) return false;
+  try {
+    if (typeof import_dsh_client_ui_primitives48.writeClipboard === "function") {
+      const ok = await (0, import_dsh_client_ui_primitives48.writeClipboard)(text);
+      if (ok !== false) return true;
+    }
+  } catch {
+  }
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+  }
+  return false;
+}
+function PanelJobDrawer({
+  command,
+  label,
+  detailedCommand,
+  execution,
+  running,
+  failed,
+  t
+}) {
+  const output = combineExecutionOutput(execution);
+  const exitCode = !running && typeof execution?.exitCode === "number" && Number.isSafeInteger(execution.exitCode) ? execution.exitCode : void 0;
+  const showNonZeroExit = failed && exitCode !== void 0 && exitCode !== 0;
+  const showCommandRow = Boolean(command && (detailedCommand || command !== label));
+  const truncatedText = [
+    execution?.commandTruncated && t("activity.commandTruncated"),
+    execution?.outputTruncated && t("activity.outputTruncated")
+  ].filter(Boolean).join(" \xB7 ");
+  const outputRef = (0, import_react86.useRef)(null);
+  const timerRef = (0, import_react86.useRef)(null);
+  const [copied, setCopied] = (0, import_react86.useState)(null);
+  (0, import_react86.useLayoutEffect)(() => {
+    const node2 = outputRef.current;
+    if (node2) node2.scrollTop = node2.scrollHeight;
+  }, [output]);
+  (0, import_react86.useEffect)(() => () => {
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+  }, []);
+  const triggerCopy = (0, import_react86.useCallback)((kind, text) => {
+    void copyText(text).then((ok) => {
+      if (!ok) return;
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+      setCopied(kind);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        setCopied((current) => current === kind ? null : current);
+      }, 1500);
+    });
+  }, []);
+  const showCopyCommandInBar = Boolean(command && !showCommandRow);
+  const showCopyOutput = Boolean(output);
+  const showBar = showNonZeroExit || Boolean(truncatedText) || showCopyCommandInBar || showCopyOutput;
+  return /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { className: "dchat-panel-job-drawer", "data-panel-job-drawer": "", children: [
+    showCommandRow && /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { className: "dchat-panel-job-cmd-row", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("code", { className: "dchat-panel-job-drawer-cmd", children: command }),
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+        "button",
+        {
+          type: "button",
+          className: "dchat-panel-job-drawer-copy",
+          "aria-label": t("sessionPanel.copyCommand"),
+          title: t(copied === "cmd" ? "copied" : "sessionPanel.copyCommand"),
+          onClick: () => triggerCopy("cmd", command),
+          children: copied === "cmd" ? /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconCheckOutlineRegular, { size: 12 }) : /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconCopyOutlineRegular, { size: 12 })
+        }
+      )
+    ] }),
+    showBar && /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { className: "dchat-panel-job-drawer-bar", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { className: "dchat-panel-job-drawer-meta", children: [
+        showNonZeroExit && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { className: "dchat-panel-job-drawer-exit", children: t("sessionPanel.jobExitShort", { code: exitCode }) }),
+        truncatedText && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { children: truncatedText })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { className: "dchat-panel-job-drawer-actions", children: [
+        showCopyCommandInBar && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dchat-panel-job-drawer-copy",
+            "aria-label": t("sessionPanel.copyCommand"),
+            title: t(copied === "cmd" ? "copied" : "sessionPanel.copyCommand"),
+            onClick: () => triggerCopy("cmd", command),
+            children: copied === "cmd" ? /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconCheckOutlineRegular, { size: 12 }) : /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconCopyOutlineRegular, { size: 12 })
+          }
+        ),
+        showCopyOutput && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+          "button",
+          {
+            type: "button",
+            className: "dchat-panel-job-drawer-copy",
+            "aria-label": t("sessionPanel.copyOutput"),
+            title: t(copied === "out" ? "copied" : "sessionPanel.copyOutput"),
+            onClick: () => triggerCopy("out", output),
+            children: copied === "out" ? /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconCheckOutlineRegular, { size: 12 }) : /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(import_dsh_client_ui_primitives48.IconCopyOutlineRegular, { size: 12 })
+          }
+        )
+      ] })
+    ] }),
+    output ? /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("pre", { ref: outputRef, className: "dchat-panel-job-drawer-output", children: output }) : /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { className: "dchat-panel-job-drawer-empty", children: t("sessionPanel.noOutput") })
+  ] });
+}
+var PANEL_INSPECTION_CACHE_LIMIT = 32;
+var panelInspectionCache = /* @__PURE__ */ new Map();
+function readCachedInspection(key, cwd) {
+  const exact2 = panelInspectionCache.get(key);
+  if (exact2) {
+    panelInspectionCache.delete(key);
+    panelInspectionCache.set(key, exact2);
+    return exact2;
+  }
+  if (!cwd) return null;
+  const suffix = `\0${cwd}`;
+  for (const [entryKey, value] of panelInspectionCache) {
+    if (entryKey.endsWith(suffix) && value.gitInfo) return { gitInfo: value.gitInfo, diffSummary: null };
+  }
+  return null;
+}
+function writeCachedInspection(key, value) {
+  panelInspectionCache.delete(key);
+  panelInspectionCache.set(key, value);
+  while (panelInspectionCache.size > PANEL_INSPECTION_CACHE_LIMIT) {
+    const oldest = panelInspectionCache.keys().next();
+    if (oldest.done) break;
+    panelInspectionCache.delete(oldest.value);
+  }
 }
 function usePanelWorkspaceInspection({
   sessionId,
@@ -42399,11 +42597,14 @@ function usePanelWorkspaceInspection({
   active,
   busy
 }) {
-  const [state, setState] = (0, import_react86.useState)({ key: "", gitInfo: null, diffSummary: null });
+  const key = `${sessionId}\0${cwd ?? ""}`;
+  const [state, setState] = (0, import_react86.useState)(() => {
+    const cached = readCachedInspection(key, cwd);
+    return cached ? { key, ...cached } : { key: "", gitInfo: null, diffSummary: null };
+  });
   const requestRef = (0, import_react86.useRef)(null);
   const lastRefreshRef = (0, import_react86.useRef)({ key: "", at: 0 });
   const prevBusyRef = (0, import_react86.useRef)(busy);
-  const key = `${sessionId}\0${cwd ?? ""}`;
   const refresh = (0, import_react86.useCallback)((force = false) => {
     if (!active || !cwd) return;
     const now = Date.now();
@@ -42417,7 +42618,9 @@ function usePanelWorkspaceInspection({
         const info = await getGitBranches(cwd, controller.signal);
         if (controller.signal.aborted) return;
         if (!info?.isGit) {
-          setState({ key, gitInfo: null, diffSummary: null });
+          const next2 = { gitInfo: null, diffSummary: null };
+          writeCachedInspection(key, next2);
+          setState({ key, ...next2 });
           return;
         }
         let diffSummary = null;
@@ -42435,7 +42638,9 @@ function usePanelWorkspaceInspection({
           if (controller.signal.aborted) return;
           diffSummary = null;
         }
-        setState({ key, gitInfo: info, diffSummary });
+        const next = { gitInfo: info, diffSummary };
+        writeCachedInspection(key, next);
+        setState({ key, ...next });
       } catch {
         if (!controller.signal.aborted) setState({ key, gitInfo: null, diffSummary: null });
       }
@@ -42463,8 +42668,9 @@ function usePanelWorkspaceInspection({
     prevBusyRef.current = busy;
     if (wasBusy && !busy && active && cwd) refresh(true);
   }, [active, busy, cwd, refresh]);
-  if (!cwd || state.key !== key) return { gitInfo: null, diffSummary: null };
-  return { gitInfo: state.gitInfo, diffSummary: state.diffSummary };
+  if (!cwd) return { gitInfo: null, diffSummary: null };
+  if (state.key === key) return { gitInfo: state.gitInfo, diffSummary: state.diffSummary };
+  return readCachedInspection(key, cwd) ?? { gitInfo: null, diffSummary: null };
 }
 function PanelEnvironmentRow({
   workspaceId,
@@ -42863,7 +43069,6 @@ function DirectSessionPanel({
   );
   const closeOverlay = (0, import_react86.useCallback)((sid) => controller.state.closeOverlay(sid), [controller]);
   const panelT = (0, import_react86.useMemo)(() => createSessionPanelTranslator(t), [t]);
-  const terminalLabels = (0, import_react86.useMemo)(() => buildTerminalLabels(t, panelT), [t, panelT]);
   const browseFiles = (0, import_react86.useMemo)(
     () => diffController ? () => diffController.browseFiles() : void 0,
     [diffController]
@@ -43073,42 +43278,28 @@ function DirectSessionPanel({
     if (name === "conversation.session.panel.activity.item.content" && opts?.entryKey === "jobs") {
       const tool = toolsById.get(String(owner.itemId ?? ""));
       if (!tool) return null;
-      const { execution, title, command, summary } = describeTool(tool, t);
+      const { execution, title, command, detailedCommand, summary } = describeTool(tool, t);
       const status = runningJobStatus(tool);
-      const running = status === "running";
-      const label = command || summary || title || t("permission.tool");
-      if (typeof import_dsh_client_ui_primitives48.TerminalBlock === "function") {
-        return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { className: "dchat-panel-job-content", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
-          import_dsh_client_ui_primitives48.TerminalBlock,
-          {
-            command: label,
-            output: combineExecutionOutput(execution),
-            exitCode: running ? void 0 : execution?.exitCode,
-            running,
-            copyText: label,
-            runStateDot: false,
-            maxLines: Number.POSITIVE_INFINITY,
-            labels: terminalLabels
-          }
-        ) });
-      }
-      return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { className: "dchat-panel-job-content", children: /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
-        CommandDetails,
+      const label = summary || command || title || t("permission.tool");
+      return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+        PanelJobDrawer,
         {
-          execution: { ...execution, command: label, input: void 0, inputTruncated: void 0 },
-          exitCode: running ? void 0 : execution?.exitCode,
-          running,
+          command,
+          label,
+          detailedCommand,
+          execution,
+          running: status === "running",
           failed: status === "failed",
-          stopped: status === "stopped",
           t
         }
-      ) });
+      );
     }
     if (name === "conversation.session.panel.activity.item.details" && opts?.entryKey === "jobs") {
       const tool = toolsById.get(String(owner.itemId ?? ""));
       if (!tool) return null;
-      const { command } = describeTool(tool, t);
-      if (!command) return null;
+      const { command, summary, title } = describeTool(tool, t);
+      const label = summary || command || title || t("permission.tool");
+      if (!command || command === label) return null;
       return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("code", { className: "dchat-panel-job-cmd", children: truncateJobCommand(command) });
     }
     return opts?.fallback ?? null;
@@ -43134,7 +43325,6 @@ function DirectSessionPanel({
     runtimeSummary?.busy,
     sessionId,
     t,
-    terminalLabels,
     toolsById,
     unavailableDirs,
     unavailableOtherCount,
@@ -43182,6 +43372,17 @@ function ConversationHeader({ sessionId, useSession, useConversation, renderSlot
 
 // DirectChat.tsx
 var import_jsx_runtime88 = require("react/jsx-runtime");
+var emptyHistory = { byCwd: /* @__PURE__ */ new Map() };
+var subscribeNoop2 = () => () => {
+};
+var readEmptyHistory = () => emptyHistory;
+function findHistoryRow(byCwd, id) {
+  for (const rows of byCwd.values()) {
+    const found = rows.find((row) => row.id === id);
+    if (found) return found;
+  }
+  return void 0;
+}
 var ChatHeader = ConversationHeader;
 var WidthControls = ConversationWidthControls;
 var RIGHTBAR_MIN = 300;
@@ -43189,6 +43390,7 @@ var RIGHTBAR_DEFAULT_RATIO = 0.45;
 var RIGHTBAR_MAX_RATIO = 0.7;
 var RIGHTBAR_CENTER_MIN = 360;
 var RIGHTBAR_WIDTH_KEY = "dsh-direct-chat.rightbar-width";
+var COLD_SWITCH_HOLD_MS = 150;
 function clampRightbarWidth(width, maxWidth = 1200) {
   return Math.min(maxWidth, Math.max(RIGHTBAR_MIN, Math.round(width)));
 }
@@ -43212,11 +43414,42 @@ function readDraftConfigs() {
     return {};
   }
 }
-function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, renderFactorySlot, renderSlot, useContextMenu, workspaceSource, hostHome, environmentsSource, unavailableDirectoriesSource, checkFolders, editWorkspace, engineSource, diffController, renderRightbar, performanceSettings, submissionSettings, queueDock, questionComposer, composerControls, statusStore, nativeFailures, nativeSessions, useSessions, useSessionStatus, useWorkspaces, useWorkspaceAccess, useRemoteAccess, usePanelInfo, openDirect, openNative, t }) {
+function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, renderFactorySlot, renderSlot, useContextMenu, workspaceSource, hostHome, environmentsSource, unavailableDirectoriesSource, checkFolders, editWorkspace, engineSource, history, sessionCache, sessionPrefetcher, panelController: injectedPanelController, diffController, renderRightbar, performanceSettings, submissionSettings, queueDock, questionComposer, composerControls, statusStore, nativeFailures, nativeSessions, useSessions, useSessionStatus, useWorkspaces, useWorkspaceAccess, useRemoteAccess, usePanelInfo, openDirect, openNative, t }) {
   useVisualViewportSync();
   const BloomSwitcher = (0, import_react87.useSyncExternalStore)(bloomSwitcher.subscribe, bloomSwitcher.getSnapshot);
-  const target = (0, import_react87.useSyncExternalStore)(navigation.subscribe, navigation.getSnapshot);
+  const navTarget = (0, import_react87.useSyncExternalStore)(navigation.subscribe, navigation.getSnapshot);
+  const [presented, setPresented] = (0, import_react87.useState)(navTarget);
+  const canSwapImmediately = !sessionPrefetcher || presented === navTarget || presented.id === navTarget.id || !navTarget.id || !presented.id || Boolean(sessionCache?.get(navTarget.id)) || sessionPrefetcher.hasReady(navTarget.id);
+  if (canSwapImmediately && presented !== navTarget) setPresented(navTarget);
+  const target = canSwapImmediately ? navTarget : presented;
+  (0, import_react87.useEffect)(() => {
+    if (canSwapImmediately || !sessionPrefetcher || !navTarget.id) return;
+    const prefetchId = navTarget.id;
+    let active = true;
+    const commit = () => {
+      if (!active) return;
+      active = false;
+      setPresented((current2) => current2 === navTarget ? current2 : navTarget);
+    };
+    const timer = setTimeout(() => {
+      if (!sessionPrefetcher.hasReady(prefetchId)) sessionPrefetcher.cancel(prefetchId);
+      commit();
+    }, COLD_SWITCH_HOLD_MS);
+    void sessionPrefetcher.prefetch(prefetchId).then(() => {
+      clearTimeout(timer);
+      commit();
+    }, () => {
+      clearTimeout(timer);
+      commit();
+    });
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      if (navigation.getSnapshot().id !== prefetchId) sessionPrefetcher.cancel(prefetchId);
+    };
+  }, [canSwapImmediately, sessionPrefetcher, navTarget, navigation]);
   const { engines, status: engineStatus } = (0, import_react87.useSyncExternalStore)(engineSource.subscribe, engineSource.getSnapshot);
+  const historyState = (0, import_react87.useSyncExternalStore)(history?.subscribe ?? subscribeNoop2, history?.getSnapshot ?? readEmptyHistory);
   const [draftConfigs, setDraftConfigs] = (0, import_react87.useState)(readDraftConfigs);
   const selectDraftConfig = (engine2, cwd, configId) => {
     const key = draftConfigKey(engine2, cwd, target.groupId && sameCwd(target.cwd ?? "", cwd ?? "") ? target.groupId : void 0);
@@ -43240,8 +43473,27 @@ function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, re
   const [runtimeSummary, setRuntimeSummary] = (0, import_react87.useState)(null);
   const shellRef = (0, import_react87.useRef)(null);
   const [shellWidth, setShellWidth] = (0, import_react87.useState)(() => typeof window !== "undefined" ? window.innerWidth : 1200);
-  const panelController = (0, import_react87.useMemo)(() => createDirectSessionPanelController(), []);
-  (0, import_react87.useEffect)(() => () => panelController.dispose(), [panelController]);
+  const localPanelController = (0, import_react87.useMemo)(
+    () => injectedPanelController ? null : createDirectSessionPanelController(),
+    [injectedPanelController]
+  );
+  const panelController = injectedPanelController ?? localPanelController;
+  (0, import_react87.useEffect)(() => {
+    if (!localPanelController) return;
+    return () => localPanelController.dispose();
+  }, [localPanelController]);
+  const diffReleaseRef = (0, import_react87.useRef)(null);
+  const bindDiffTarget = (0, import_react87.useCallback)((next) => {
+    diffReleaseRef.current = diffController.bindTarget(next);
+  }, [diffController]);
+  (0, import_react87.useEffect)(() => () => {
+    diffReleaseRef.current?.();
+    diffReleaseRef.current = null;
+  }, [diffController]);
+  const panelPinned = (0, import_react87.useSyncExternalStore)(
+    panelController.state.visibility.subscribe,
+    () => panelController.state.visibility.getSnapshot().pinned
+  );
   const [rightbarWidth, setRightbarWidth] = (0, import_react87.useState)(readSavedRightbarWidth);
   const [draggingSplit, setDraggingSplit] = (0, import_react87.useState)(false);
   const dragOriginRef = (0, import_react87.useRef)(null);
@@ -43294,7 +43546,26 @@ function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, re
     } catch {
     }
   };
-  const current = metadata?.id === target.id ? metadata : null;
+  const current = (0, import_react87.useMemo)(() => {
+    if (!target.id) return null;
+    if (metadata?.id === target.id) return metadata;
+    const cachedMeta = sessionCache?.getMeta(target.id);
+    const historyRow = findHistoryRow(historyState.byCwd, target.id);
+    if (!cachedMeta && !historyRow) return null;
+    return {
+      id: target.id,
+      engine: cachedMeta?.engine ?? historyRow?.engine ?? "",
+      cwd: cachedMeta?.cwd ?? historyRow?.cwd ?? "",
+      title: cachedMeta?.title || historyRow?.title || "",
+      parentId: cachedMeta?.parentId ?? historyRow?.parentId,
+      handoffFrom: cachedMeta?.handoffFrom,
+      handoffContext: cachedMeta?.handoffContext,
+      accountLabel: cachedMeta?.accountLabel,
+      configId: cachedMeta?.configId,
+      configName: cachedMeta?.configName,
+      peers: cachedMeta?.peers
+    };
+  }, [target.id, metadata, sessionCache, historyState.byCwd]);
   const currentAgents = agentSummary?.id === target.id ? agentSummary : null;
   const currentRuntime = runtimeSummary?.id === target.id ? runtimeSummary : null;
   const engine = engineStatus === "ready" && !engines.some((item) => item.id === target.engine && item.status?.installed !== false) ? void 0 : target.engine;
@@ -43306,7 +43577,11 @@ function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, re
     parent.current = current;
     navigation.open(id);
   }, [current, navigation]);
-  (0, import_react87.useEffect)(() => {
+  (0, import_react87.useLayoutEffect)(() => {
+    if (!target.id) return;
+    return panelController.hub.hold(brandString(target.id));
+  }, [panelController, target.id]);
+  (0, import_react87.useLayoutEffect)(() => {
     panelController.syncLabels(t);
     if (!target.id) return;
     panelController.syncSessionData(target.id, {
@@ -43377,9 +43652,14 @@ function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, re
       mutations?.disconnect();
     };
   }, [column, scroller, target.id]);
-  const [split, setSplit] = (0, import_react87.useState)({ open: showSplitPane, width: shellWidth, moving: false });
-  if (split.open !== showSplitPane || split.width !== shellWidth) {
-    setSplit({ open: showSplitPane, width: shellWidth, moving: split.width === shellWidth });
+  const [split, setSplit] = (0, import_react87.useState)({ open: showSplitPane, width: shellWidth, sessionId: target.id, moving: false });
+  if (split.open !== showSplitPane || split.width !== shellWidth || split.sessionId !== target.id) {
+    setSplit({
+      open: showSplitPane,
+      width: shellWidth,
+      sessionId: target.id,
+      moving: split.width === shellWidth && split.sessionId === target.id && split.open !== showSplitPane
+    });
   }
   (0, import_react87.useEffect)(() => {
     if (!split.moving) return;
@@ -43485,70 +43765,85 @@ function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, re
                   }
                 }
               ),
-              /* @__PURE__ */ (0, import_jsx_runtime88.jsxs)("div", { ref: setColumn, className: ConversationRoot_default.body, "data-conversation-region": "chat", "data-conversation-content": "", "data-conversation-variant": "main", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime88.jsx)("div", { ref: setScroller, className: ConversationRoot_default.scrollBody + " dchat-scroll-body", children: /* @__PURE__ */ (0, import_jsx_runtime88.jsxs)("div", { className: "dchat-panel-frame", children: [
-                  target.id && /* @__PURE__ */ (0, import_jsx_runtime88.jsx)("div", { className: ChatView_default.asideSlot, "data-chat-aside": "", children: /* @__PURE__ */ (0, import_jsx_runtime88.jsx)(
-                    DirectSessionPanel,
-                    {
-                      sessionId: target.id,
-                      controller: panelController,
-                      metadata: current,
-                      runtimeSummary: currentRuntime,
-                      engines,
-                      openChild: openChildSession,
-                      openDirect,
-                      openNative,
-                      useContextMenu,
-                      renderFactorySlot,
-                      useWorkspaces,
-                      useWorkspaceAccess,
-                      useRemoteAccess,
-                      hostHome,
-                      environmentsSource,
-                      unavailableDirectoriesSource,
-                      checkFolders,
-                      editWorkspace,
-                      diffController,
-                      t
-                    },
-                    target.id
-                  ) }),
-                  /* @__PURE__ */ (0, import_jsx_runtime88.jsx)(
-                    SessionPane,
-                    {
-                      target,
-                      navigation,
-                      startNative,
-                      instantHandoff,
-                      openDirect,
-                      openNative,
-                      performanceSettings,
-                      submissionSettings,
-                      engine,
-                      engines,
-                      engineStatus,
-                      engineSource,
-                      reloadEngines: engineSource.refresh,
-                      diffController,
-                      canAutoOpenPlan: canShowSplit,
-                      configId: draftConfigId,
-                      selectDraftConfig,
-                      queueDock,
-                      questionComposer,
-                      composerControls,
-                      onAgentSummary: setAgentSummary,
-                      onRuntimeSummary: setRuntimeSummary,
-                      onSession: setMetadata,
-                      renderFactorySlot,
-                      renderSlot,
-                      workspaceSource,
-                      t
-                    },
-                    target.key ?? target.id ?? target.engine
-                  )
-                ] }) }),
-                /* @__PURE__ */ (0, import_jsx_runtime88.jsx)(WidthControls, { container: column, phase: target.id ? "active" : "hero" })
-              ] })
+              /* @__PURE__ */ (0, import_jsx_runtime88.jsxs)(
+                "div",
+                {
+                  ref: setColumn,
+                  className: ConversationRoot_default.body,
+                  "data-conversation-region": "chat",
+                  "data-conversation-content": "",
+                  "data-conversation-variant": "main",
+                  "data-session-panel-reserve": panelPinned && target.id ? "" : void 0,
+                  children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime88.jsx)("div", { ref: setScroller, className: ConversationRoot_default.scrollBody + " dchat-scroll-body", children: /* @__PURE__ */ (0, import_jsx_runtime88.jsxs)("div", { className: "dchat-panel-frame", children: [
+                      target.id && /* @__PURE__ */ (0, import_jsx_runtime88.jsx)("div", { className: ChatView_default.asideSlot, "data-chat-aside": "", children: /* @__PURE__ */ (0, import_jsx_runtime88.jsx)(
+                        DirectSessionPanel,
+                        {
+                          sessionId: target.id,
+                          controller: panelController,
+                          metadata: current,
+                          runtimeSummary: currentRuntime,
+                          engines,
+                          openChild: openChildSession,
+                          openDirect,
+                          openNative,
+                          useContextMenu,
+                          renderFactorySlot,
+                          useWorkspaces,
+                          useWorkspaceAccess,
+                          useRemoteAccess,
+                          hostHome,
+                          environmentsSource,
+                          unavailableDirectoriesSource,
+                          checkFolders,
+                          editWorkspace,
+                          diffController,
+                          t
+                        },
+                        target.id
+                      ) }),
+                      /* @__PURE__ */ (0, import_jsx_runtime88.jsx)(
+                        SessionPane,
+                        {
+                          target,
+                          navigation,
+                          startNative,
+                          instantHandoff,
+                          openDirect,
+                          openNative,
+                          performanceSettings,
+                          submissionSettings,
+                          engine,
+                          engines,
+                          engineStatus,
+                          engineSource,
+                          reloadEngines: engineSource.refresh,
+                          diffController,
+                          bindDiffTarget,
+                          canAutoOpenPlan: canShowSplit,
+                          configId: draftConfigId,
+                          selectDraftConfig,
+                          sessionCache,
+                          sessionPrefetcher,
+                          knownCwd: current?.cwd,
+                          queueDock,
+                          questionComposer,
+                          composerControls,
+                          onAgentSummary: setAgentSummary,
+                          onRuntimeSummary: setRuntimeSummary,
+                          onSession: setMetadata,
+                          renderFactorySlot,
+                          renderSlot,
+                          workspaceSource,
+                          t
+                        },
+                        target.key ?? target.id ?? target.engine
+                      )
+                    ] }) }),
+                    /* @__PURE__ */ (0, import_jsx_runtime88.jsx)(WidthControls, { container: column, phase: target.id ? "active" : "hero" })
+                  ]
+                }
+              )
             ]
           }
         ),
@@ -43999,7 +44294,7 @@ function browserStorage() {
   } catch {
   }
 }
-function createNavigation(refreshHistory, storage = browserStorage()) {
+function createNavigation(refreshHistory, storage = browserStorage(), onForget) {
   const drafts = createComposerDrafts(storage);
   const read = (key) => {
     try {
@@ -44103,6 +44398,7 @@ function createNavigation(refreshHistory, storage = browserStorage()) {
     },
     forget(ids, { cwd, engine } = {}) {
       for (const id of ids) drafts.forgetSession(id);
+      onForget?.(ids);
       if (target.id !== void 0 && ids.has(target.id)) set(createTarget(read(engineKey) || engine || void 0, cwd ?? (read(cwdKey) || void 0)));
       else {
         try {
@@ -44113,6 +44409,250 @@ function createNavigation(refreshHistory, storage = browserStorage()) {
       }
     }
   };
+}
+
+// session-cache.mts
+var MAX_BUSY_UPDATES = 64;
+function createSessionSnapshotCache({
+  maxEntries = 12,
+  maxMessagesPerSession = 1e3,
+  maxTotalMessages = 3e3,
+  maxMetaEntries = 32
+} = {}) {
+  const snapshots = /* @__PURE__ */ new Map();
+  const metas = /* @__PURE__ */ new Map();
+  let totalMessages = 0;
+  const touchSnapshot = (id, entry) => {
+    snapshots.delete(id);
+    snapshots.set(id, entry);
+  };
+  const touchMeta = (id, entry) => {
+    metas.delete(id);
+    metas.set(id, entry);
+  };
+  const evictOldestSnapshots = () => {
+    while (snapshots.size > maxEntries || totalMessages > maxTotalMessages) {
+      const oldest = snapshots.entries().next();
+      if (oldest.done) break;
+      const [oldestId, oldestSession] = oldest.value;
+      snapshots.delete(oldestId);
+      totalMessages -= oldestSession.messages?.length ?? 0;
+    }
+  };
+  const evictOldestMetas = () => {
+    while (metas.size > maxMetaEntries) {
+      const oldest = metas.keys().next();
+      if (oldest.done) break;
+      metas.delete(oldest.value);
+    }
+  };
+  const setMeta = (meta) => {
+    if (!meta.id) return;
+    const previous = metas.get(meta.id);
+    const merged = {
+      ...previous ?? {},
+      ...meta
+    };
+    touchMeta(meta.id, merged);
+    evictOldestMetas();
+  };
+  const set = (session) => {
+    if (!session.id) return;
+    const previousMeta = metas.get(session.id);
+    setMeta({
+      id: session.id,
+      engine: session.engine,
+      cwd: session.cwd,
+      title: session.title,
+      parentId: session.parentId,
+      handoffFrom: session.handoffFrom,
+      handoffContext: session.handoffContext,
+      configId: session.configId ?? previousMeta?.configId,
+      accountLabel: previousMeta?.accountLabel,
+      configName: previousMeta?.configName,
+      peers: previousMeta?.peers
+    });
+    const count = session.messages?.length ?? 0;
+    const existing = snapshots.get(session.id);
+    if (existing) {
+      totalMessages -= existing.messages?.length ?? 0;
+      snapshots.delete(session.id);
+    }
+    if (count > maxMessagesPerSession) return;
+    const keepUpdates = session.busy && session.updates && session.updates.length <= MAX_BUSY_UPDATES ? session.updates : [];
+    const compact = { ...session, updates: keepUpdates };
+    touchSnapshot(session.id, compact);
+    totalMessages += count;
+    evictOldestSnapshots();
+  };
+  const get = (id) => {
+    if (!id) return null;
+    const entry = snapshots.get(id);
+    if (!entry) return null;
+    touchSnapshot(id, entry);
+    return entry;
+  };
+  const getMeta = (id) => {
+    if (!id) return null;
+    const entry = metas.get(id);
+    if (!entry) return null;
+    touchMeta(id, entry);
+    return entry;
+  };
+  const evict = (ids) => {
+    for (const id of ids) {
+      const existing = snapshots.get(id);
+      if (existing) {
+        totalMessages -= existing.messages?.length ?? 0;
+        snapshots.delete(id);
+      }
+      metas.delete(id);
+    }
+  };
+  const clear = () => {
+    snapshots.clear();
+    metas.clear();
+    totalMessages = 0;
+  };
+  return { get, set, getMeta, setMeta, evict, clear };
+}
+
+// session-prefetch.mts
+var DEFAULT_TTL_MS = 5e3;
+var DEFAULT_MAX_BUFFERED = 200;
+function parseSnapshot(data) {
+  if (typeof data !== "string") return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const event2 = parsed;
+  if (event2.type !== "snapshot" || !event2.data || typeof event2.data !== "object") return null;
+  const snapshot2 = event2.data;
+  return typeof snapshot2.id === "string" && snapshot2.id ? snapshot2 : null;
+}
+function createSessionPrefetcher({
+  openEvents: openEvents2,
+  cache,
+  ttlMs = DEFAULT_TTL_MS,
+  maxBuffered = DEFAULT_MAX_BUFFERED
+}) {
+  const entries2 = /* @__PURE__ */ new Map();
+  const closeQuietly = (source2) => {
+    source2.onmessage = null;
+    source2.onerror = null;
+    try {
+      source2.close();
+    } catch {
+    }
+  };
+  const dropReady = (id, entry) => {
+    clearTimeout(entry.timer);
+    if (entries2.get(id) === entry) entries2.delete(id);
+    closeQuietly(entry.source);
+  };
+  const settlePending = (id, entry, result) => {
+    if (entry.settled) return;
+    entry.settled = true;
+    if (result === null && entries2.get(id) === entry) entries2.delete(id);
+    entry.resolve(result);
+  };
+  const prefetch = (id) => {
+    if (!id) return Promise.resolve(null);
+    const existing = entries2.get(id);
+    if (existing?.kind === "ready") return Promise.resolve(existing.snapshot);
+    if (existing?.kind === "pending") return existing.promise;
+    const cached = cache.get(id);
+    if (cached) return Promise.resolve(cached);
+    let source2;
+    try {
+      source2 = openEvents2(id);
+    } catch {
+      return Promise.resolve(null);
+    }
+    let resolve;
+    const promise = new Promise((r2) => {
+      resolve = r2;
+    });
+    const pending2 = { kind: "pending", source: source2, promise, resolve, settled: false };
+    entries2.set(id, pending2);
+    source2.onerror = () => {
+      const current = entries2.get(id);
+      if (current === pending2) {
+        closeQuietly(source2);
+        settlePending(id, pending2, null);
+      } else if (current?.kind === "ready" && current.source === source2) {
+        current.errored = true;
+      }
+    };
+    source2.onmessage = ({ data }) => {
+      const current = entries2.get(id);
+      if (current === pending2) {
+        const snapshot2 = parseSnapshot(data);
+        if (!snapshot2) return;
+        cache.set(snapshot2);
+        const ready = {
+          kind: "ready",
+          source: source2,
+          snapshot: snapshot2,
+          buffered: [],
+          errored: false,
+          timer: setTimeout(() => dropReady(id, ready), ttlMs)
+        };
+        entries2.set(id, ready);
+        settlePending(id, pending2, snapshot2);
+        return;
+      }
+      if (current?.kind === "ready" && current.source === source2) {
+        if (typeof data === "string" && current.buffered.length < maxBuffered) {
+          current.buffered.push(data);
+        }
+      }
+    };
+    return promise;
+  };
+  const hasReady = (id) => {
+    if (!id) return false;
+    return entries2.get(id)?.kind === "ready";
+  };
+  const peekSnapshot = (id) => {
+    if (!id) return null;
+    const entry = entries2.get(id);
+    return entry?.kind === "ready" ? entry.snapshot : null;
+  };
+  const claim = (id) => {
+    const entry = entries2.get(id);
+    if (!entry || entry.kind !== "ready") return null;
+    clearTimeout(entry.timer);
+    entries2.delete(id);
+    entry.source.onmessage = null;
+    entry.source.onerror = null;
+    return {
+      source: entry.source,
+      snapshot: entry.snapshot,
+      buffered: entry.buffered,
+      errored: entry.errored
+    };
+  };
+  const cancel = (id) => {
+    const entry = entries2.get(id);
+    if (!entry) return;
+    entries2.delete(id);
+    if (entry.kind === "ready") {
+      clearTimeout(entry.timer);
+      closeQuietly(entry.source);
+    } else {
+      closeQuietly(entry.source);
+      settlePending(id, entry, null);
+    }
+  };
+  const dispose = () => {
+    for (const id of [...entries2.keys()]) cancel(id);
+  };
+  return { prefetch, hasReady, peekSnapshot, claim, cancel, dispose };
 }
 
 // skins/claude-style.ts
@@ -46261,6 +46801,9 @@ var en5 = {
   "sessionPanel.folderMore": "+{count} more folder(s)",
   "sessionPanel.noOutput": "No output",
   "sessionPanel.noExitCode": "No exit code",
+  "sessionPanel.jobExitShort": "Exit {code}",
+  "sessionPanel.copyCommand": "Copy command",
+  "sessionPanel.copyOutput": "Copy output",
   "sessionPanel.commandLine": "Command {n}",
   "sessionPanel.defaultWorkspace": "Default workspace",
   "cmd.permission": "Permission",
@@ -46731,6 +47274,9 @@ var zh5 = {
   "sessionPanel.folderMore": "\u53E6\u6709 {count} \u4E2A\u76EE\u5F55",
   "sessionPanel.noOutput": "\u65E0\u8F93\u51FA",
   "sessionPanel.noExitCode": "\u65E0\u9000\u51FA\u7801",
+  "sessionPanel.jobExitShort": "\u9000\u51FA {code}",
+  "sessionPanel.copyCommand": "\u590D\u5236\u547D\u4EE4",
+  "sessionPanel.copyOutput": "\u590D\u5236\u8F93\u51FA",
   "sessionPanel.commandLine": "\u547D\u4EE4 {n}",
   "sessionPanel.defaultWorkspace": "\u9ED8\u8BA4\u5DE5\u4F5C\u533A",
   "cmd.permission": "\u6743\u9650",
@@ -54970,10 +55516,142 @@ var session_panel_default = `.dchat-panel-frame {
   color: var(--dsw-alias-state-error-primary);
 }
 
-.dchat-panel-job-content {
-  max-height: 240px;
-  overflow: auto;
+/* Guard against host Button.module.css (.button/.sm, specificity 0,1,0) ordering
+   after this stylesheet and adding flex gap/padding to the collapsed toggle. */
+.dchat-header-actions [data-session-panel-toggle] {
+  gap: 0;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dchat-header-actions [data-session-panel-toggle][aria-expanded='true'] {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (hover: hover) {
+  .dchat-header-actions [data-session-panel-toggle][aria-expanded='true']:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-active);
+  }
+
+  .dchat-header-actions [data-session-panel-toggle][aria-disabled='true']:hover:not(:disabled) {
+    background: transparent;
+  }
+}
+
+.dchat-panel-job-drawer {
+  margin: 2px 6px 6px 26px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-bg-module-platform, var(--dsw-alias-interactive-bg-hover));
+  overflow: hidden;
   font-size: 12px;
+}
+
+.dchat-panel-job-cmd-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 5px 6px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.dchat-panel-job-drawer-cmd {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 64px;
+  overflow: auto;
+}
+
+.dchat-panel-job-drawer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 6px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.dchat-panel-job-drawer-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dchat-panel-job-drawer-exit {
+  color: var(--dsw-alias-state-error-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.dchat-panel-job-drawer-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
+.dchat-panel-job-drawer-copy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.dchat-panel-job-drawer-copy:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -1px;
+  color: var(--dsw-alias-label-primary);
+}
+
+@media (hover: hover) {
+  .dchat-panel-job-drawer-copy:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.dchat-panel-job-drawer-output {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 180px;
+  overflow: auto;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dchat-panel-job-drawer-empty {
+  padding: 6px 8px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 
 .dchat-panel-job-cmd {
@@ -55250,7 +55928,15 @@ function apply(ctx) {
       return isBloomSwitcher(component) ? component : null;
     }
   };
-  const navigation = createNavigation(history.refresh);
+  const sessionCache = createSessionSnapshotCache();
+  const sessionPrefetcher = createSessionPrefetcher({ openEvents, cache: sessionCache });
+  const panelController = createDirectSessionPanelController();
+  ctx.effect(() => () => sessionPrefetcher.dispose(), "direct-chat: dispose session prefetcher");
+  ctx.effect(() => () => panelController.dispose(), "direct-chat: dispose session panel controller");
+  const navigation = createNavigation(history.refresh, void 0, (ids) => {
+    sessionCache.evict(ids);
+    for (const id of ids) sessionPrefetcher.cancel(id);
+  });
   const archiveListeners = /* @__PURE__ */ new Set();
   let archiveSnapshot = null;
   const archiveRequest = {
@@ -55421,8 +56107,8 @@ function apply(ctx) {
   };
   const openDirect = (id) => {
     nativeGroupDraftSource.cancel();
-    ctx.layout.selectPanel(mainPanelId);
     navigation.open(id);
+    ctx.layout.selectPanel(mainPanelId);
   };
   const openHandoff = (source2, engine, id, alreadyOpen = false) => openHandoffWithDraft(
     nativeDraft.draft,
@@ -55541,6 +56227,10 @@ function apply(ctx) {
       startNative,
       instantHandoff,
       workspaceSource,
+      history,
+      sessionCache,
+      sessionPrefetcher,
+      panelController,
       hostHome: ctx.get("remote")?.$host.home,
       environmentsSource: ctx.workspaces.environments,
       unavailableDirectoriesSource: ctx.workspaces.unavailableDirectories,

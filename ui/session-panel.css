@@ -203,10 +203,142 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
-.dchat-panel-job-content {
-  max-height: 240px;
-  overflow: auto;
+/* Guard against host Button.module.css (.button/.sm, specificity 0,1,0) ordering
+   after this stylesheet and adding flex gap/padding to the collapsed toggle. */
+.dchat-header-actions [data-session-panel-toggle] {
+  gap: 0;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dchat-header-actions [data-session-panel-toggle][aria-expanded='true'] {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (hover: hover) {
+  .dchat-header-actions [data-session-panel-toggle][aria-expanded='true']:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-active);
+  }
+
+  .dchat-header-actions [data-session-panel-toggle][aria-disabled='true']:hover:not(:disabled) {
+    background: transparent;
+  }
+}
+
+.dchat-panel-job-drawer {
+  margin: 2px 6px 6px 26px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-bg-module-platform, var(--dsw-alias-interactive-bg-hover));
+  overflow: hidden;
   font-size: 12px;
+}
+
+.dchat-panel-job-cmd-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 5px 6px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.dchat-panel-job-drawer-cmd {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 64px;
+  overflow: auto;
+}
+
+.dchat-panel-job-drawer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 6px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.dchat-panel-job-drawer-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dchat-panel-job-drawer-exit {
+  color: var(--dsw-alias-state-error-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.dchat-panel-job-drawer-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
+.dchat-panel-job-drawer-copy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.dchat-panel-job-drawer-copy:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -1px;
+  color: var(--dsw-alias-label-primary);
+}
+
+@media (hover: hover) {
+  .dchat-panel-job-drawer-copy:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.dchat-panel-job-drawer-output {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 180px;
+  overflow: auto;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dchat-panel-job-drawer-empty {
+  padding: 6px 8px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 
 .dchat-panel-job-cmd {

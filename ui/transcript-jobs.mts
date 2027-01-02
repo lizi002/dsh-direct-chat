@@ -13,10 +13,9 @@ export function soleForegroundJob(live: readonly Tool[], id: string) {
 export function transcriptJobs(live: readonly Tool[], messages: readonly Message[], previous?: ReadonlyMap<string, Tool>) {
   const jobs = new Map<string, Tool>()
   for (const tool of live) {
+    if (!isBackgroundTool(tool)) continue
     const key = tool.toolCallId ?? `live-${jobs.size}`
-    if (runningCommand(tool) || isBackgroundTool(tool) || previous?.has(key)) {
-      jobs.set(key, tool)
-    }
+    jobs.set(key, tool)
   }
   for (const message of messages) {
     if (!message.tools) continue
@@ -24,7 +23,7 @@ export function transcriptJobs(live: readonly Tool[], messages: readonly Message
       const key = tool?.toolCallId
       if (!key || jobs.has(key)) continue
       const observed = previous?.get(key)
-      if (!observed && !runningCommand(tool) && !isBackgroundTool(tool)) continue
+      if (!isBackgroundTool(tool) && !isBackgroundTool(observed)) continue
       // A folded row only supplies status; keep the output already shown in the jobs panel.
       jobs.set(key, observed && message.activityRef && !tool.execution ? { ...observed, ...tool } : tool)
     }

@@ -1,5 +1,5 @@
 import {
-  useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore,
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type ComponentProps, type ComponentType, type ReactNode,
 } from 'react'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -7,11 +7,11 @@ import type { EnvironmentResource, EnvironmentView, WorkspaceId } from '@deepsee
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
-  IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCordisPluginOutlineRegular, IconCubeOutlineRegular,
-  IconFilesDiffOutlineRegular, IconFolderCloseRegular, IconGitBranchOutlineRegular, IconInfoOutlineRegular,
-  IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular, IconTerminalOutlineRegular, IconUsersOutlineRegular,
-  IconWarningTriangleOutlineRegular, MarqueeText, Menu, StateDot, TerminalBlock, Tooltip, useHoverMarquee,
-  type TerminalBlockLabels,
+  IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconCopyOutlineRegular,
+  IconCordisPluginOutlineRegular, IconCubeOutlineRegular, IconFilesDiffOutlineRegular, IconFolderCloseRegular,
+  IconGitBranchOutlineRegular, IconInfoOutlineRegular, IconSettingsOutlineRegular, IconSlidersTwoOutlineRegular,
+  IconTerminalOutlineRegular, IconUsersOutlineRegular, IconWarningTriangleOutlineRegular, MarqueeText, Menu,
+  StateDot, Tooltip, useHoverMarquee, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { HostObservable, PropsRenderFactories, Translate } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-responsive/client'
@@ -31,7 +31,7 @@ import { HandoffOriginBadge } from './HandoffModal.tsx'
 import { runningJobStatus } from './running-jobs.mts'
 import { buildSessionConfigMenuEntries, type SessionConfigMenuControl } from './session-config-menus.tsx'
 import { sameCwd } from './sidebar-history.mts'
-import { CommandDetails, describeTool } from './TranscriptActivity.tsx'
+import { describeTool } from './TranscriptActivity.tsx'
 import type { WorkspaceController } from './workspace-diff-view.mts'
 import { workspaceEntryTarget } from './workspace-entry-menu.mts'
 
@@ -93,22 +93,153 @@ function combineExecutionOutput(execution: ReturnType<typeof describeTool>['exec
   return stdout ?? stderr
 }
 
-function buildTerminalLabels(t: Translate, panelT: ReturnType<typeof createSessionPanelTranslator>): TerminalBlockLabels {
-  return {
-    commandLine: n => t('sessionPanel.commandLine', { n }),
-    signal: signal => String(signal),
-    exitCode: code => t('activity.exitCode', { code }),
-    noExitCode: t('sessionPanel.noExitCode'),
-    running: panelT('activity.status.running'),
-    failed: panelT('activity.status.failed'),
-    done: panelT('activity.status.done'),
-    copy: t('copy'),
-    copied: t('copied'),
-    noOutput: t('sessionPanel.noOutput'),
-    collapseAria: panelT('activity.fold.less'),
-    collapse: panelT('activity.fold.less'),
-    expandAria: () => panelT('activity.fold.more'),
-    expand: () => panelT('activity.fold.more'),
+async function copyText(text: string): Promise<boolean> {
+  if (!text) return false
+  try {
+    if (typeof writeClipboard === 'function') {
+      const ok = await writeClipboard(text)
+      if (ok !== false) return true
+    }
+  } catch {}
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {}
+  return false
+}
+
+function PanelJobDrawer({
+  command, label, detailedCommand, execution, running, failed, t,
+}: {
+  command: string
+  label: string
+  detailedCommand: boolean
+  execution: ReturnType<typeof describeTool>['execution']
+  running: boolean
+  failed: boolean
+  t: Translate
+}) {
+  const output = combineExecutionOutput(execution)
+  const exitCode = !running && typeof execution?.exitCode === 'number' && Number.isSafeInteger(execution.exitCode)
+    ? execution.exitCode
+    : undefined
+  const showNonZeroExit = failed && exitCode !== undefined && exitCode !== 0
+  const showCommandRow = Boolean(command && (detailedCommand || command !== label))
+  const truncatedText = [
+    execution?.commandTruncated && t('activity.commandTruncated'),
+    execution?.outputTruncated && t('activity.outputTruncated'),
+  ].filter(Boolean).join(' · ')
+  const outputRef = useRef<HTMLPreElement>(null)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [copied, setCopied] = useState<'cmd' | 'out' | null>(null)
+
+  useLayoutEffect(() => {
+    const node = outputRef.current
+    if (node) node.scrollTop = node.scrollHeight
+  }, [output])
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) clearTimeout(timerRef.current)
+  }, [])
+
+  const triggerCopy = useCallback((kind: 'cmd' | 'out', text: string) => {
+    void copyText(text).then(ok => {
+      if (!ok) return
+      if (timerRef.current !== null) clearTimeout(timerRef.current)
+      setCopied(kind)
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null
+        setCopied(current => current === kind ? null : current)
+      }, 1500)
+    })
+  }, [])
+
+  const showCopyCommandInBar = Boolean(command && !showCommandRow)
+  const showCopyOutput = Boolean(output)
+  const showBar = showNonZeroExit || Boolean(truncatedText) || showCopyCommandInBar || showCopyOutput
+
+  return (
+    <div className="dchat-panel-job-drawer" data-panel-job-drawer="">
+      {showCommandRow && (
+        <div className="dchat-panel-job-cmd-row">
+          <code className="dchat-panel-job-drawer-cmd">{command}</code>
+          <button
+            type="button"
+            className="dchat-panel-job-drawer-copy"
+            aria-label={t('sessionPanel.copyCommand')}
+            title={t(copied === 'cmd' ? 'copied' : 'sessionPanel.copyCommand')}
+            onClick={() => triggerCopy('cmd', command)}
+          >
+            {copied === 'cmd' ? <IconCheckOutlineRegular size={12} /> : <IconCopyOutlineRegular size={12} />}
+          </button>
+        </div>
+      )}
+      {showBar && (
+        <div className="dchat-panel-job-drawer-bar">
+          <span className="dchat-panel-job-drawer-meta">
+            {showNonZeroExit && <span className="dchat-panel-job-drawer-exit">{t('sessionPanel.jobExitShort', { code: exitCode })}</span>}
+            {truncatedText && <span>{truncatedText}</span>}
+          </span>
+          <span className="dchat-panel-job-drawer-actions">
+            {showCopyCommandInBar && (
+              <button
+                type="button"
+                className="dchat-panel-job-drawer-copy"
+                aria-label={t('sessionPanel.copyCommand')}
+                title={t(copied === 'cmd' ? 'copied' : 'sessionPanel.copyCommand')}
+                onClick={() => triggerCopy('cmd', command)}
+              >
+                {copied === 'cmd' ? <IconCheckOutlineRegular size={12} /> : <IconCopyOutlineRegular size={12} />}
+              </button>
+            )}
+            {showCopyOutput && (
+              <button
+                type="button"
+                className="dchat-panel-job-drawer-copy"
+                aria-label={t('sessionPanel.copyOutput')}
+                title={t(copied === 'out' ? 'copied' : 'sessionPanel.copyOutput')}
+                onClick={() => triggerCopy('out', output!)}
+              >
+                {copied === 'out' ? <IconCheckOutlineRegular size={12} /> : <IconCopyOutlineRegular size={12} />}
+              </button>
+            )}
+          </span>
+        </div>
+      )}
+      {output
+        ? <pre ref={outputRef} className="dchat-panel-job-drawer-output">{output}</pre>
+        : <div className="dchat-panel-job-drawer-empty">{t('sessionPanel.noOutput')}</div>}
+    </div>
+  )
+}
+
+const PANEL_INSPECTION_CACHE_LIMIT = 32
+const panelInspectionCache = new Map<string, { gitInfo: GitReadyInfo | null; diffSummary: DiffSummary | null }>()
+
+function readCachedInspection(key: string, cwd?: string): { gitInfo: GitReadyInfo | null; diffSummary: DiffSummary | null } | null {
+  const exact = panelInspectionCache.get(key)
+  if (exact) {
+    panelInspectionCache.delete(key)
+    panelInspectionCache.set(key, exact)
+    return exact
+  }
+  if (!cwd) return null
+  const suffix = `\0${cwd}`
+  for (const [entryKey, value] of panelInspectionCache) {
+    if (entryKey.endsWith(suffix) && value.gitInfo) return { gitInfo: value.gitInfo, diffSummary: null }
+  }
+  return null
+}
+
+function writeCachedInspection(key: string, value: { gitInfo: GitReadyInfo | null; diffSummary: DiffSummary | null }) {
+  panelInspectionCache.delete(key)
+  panelInspectionCache.set(key, value)
+  while (panelInspectionCache.size > PANEL_INSPECTION_CACHE_LIMIT) {
+    const oldest = panelInspectionCache.keys().next()
+    if (oldest.done) break
+    panelInspectionCache.delete(oldest.value)
   }
 }
 
@@ -120,15 +251,18 @@ function usePanelWorkspaceInspection({
   active: boolean
   busy: boolean
 }): { gitInfo: GitReadyInfo | null; diffSummary: DiffSummary | null } {
+  const key = `${sessionId}\0${cwd ?? ''}`
   const [state, setState] = useState<{
     key: string
     gitInfo: GitReadyInfo | null
     diffSummary: DiffSummary | null
-  }>({ key: '', gitInfo: null, diffSummary: null })
+  }>(() => {
+    const cached = readCachedInspection(key, cwd)
+    return cached ? { key, ...cached } : { key: '', gitInfo: null, diffSummary: null }
+  })
   const requestRef = useRef<AbortController | null>(null)
   const lastRefreshRef = useRef<{ key: string; at: number }>({ key: '', at: 0 })
   const prevBusyRef = useRef(busy)
-  const key = `${sessionId}\0${cwd ?? ''}`
 
   const refresh = useCallback((force = false) => {
     if (!active || !cwd) return
@@ -143,7 +277,9 @@ function usePanelWorkspaceInspection({
         const info = await getGitBranches(cwd, controller.signal)
         if (controller.signal.aborted) return
         if (!info?.isGit) {
-          setState({ key, gitInfo: null, diffSummary: null })
+          const next = { gitInfo: null, diffSummary: null }
+          writeCachedInspection(key, next)
+          setState({ key, ...next })
           return
         }
         let diffSummary: DiffSummary | null = null
@@ -161,7 +297,9 @@ function usePanelWorkspaceInspection({
           if (controller.signal.aborted) return
           diffSummary = null
         }
-        setState({ key, gitInfo: info, diffSummary })
+        const next = { gitInfo: info, diffSummary }
+        writeCachedInspection(key, next)
+        setState({ key, ...next })
       } catch {
         if (!controller.signal.aborted) setState({ key, gitInfo: null, diffSummary: null })
       }
@@ -188,8 +326,9 @@ function usePanelWorkspaceInspection({
     if (wasBusy && !busy && active && cwd) refresh(true)
   }, [active, busy, cwd, refresh])
 
-  if (!cwd || state.key !== key) return { gitInfo: null, diffSummary: null }
-  return { gitInfo: state.gitInfo, diffSummary: state.diffSummary }
+  if (!cwd) return { gitInfo: null, diffSummary: null }
+  if (state.key === key) return { gitInfo: state.gitInfo, diffSummary: state.diffSummary }
+  return readCachedInspection(key, cwd) ?? { gitInfo: null, diffSummary: null }
 }
 
 function PanelEnvironmentRow({
@@ -665,7 +804,6 @@ export function DirectSessionPanel({
   )
   const closeOverlay = useCallback((sid: SessionId) => controller.state.closeOverlay(sid), [controller])
   const panelT = useMemo(() => createSessionPanelTranslator(t), [t])
-  const terminalLabels = useMemo(() => buildTerminalLabels(t, panelT), [t, panelT])
   const browseFiles = useMemo(
     () => (diffController ? () => diffController.browseFiles() : undefined),
     [diffController],
@@ -888,51 +1026,34 @@ export function DirectSessionPanel({
     if (name === 'conversation.session.panel.activity.item.content' && opts?.entryKey === 'jobs') {
       const tool = toolsById.get(String(owner.itemId ?? ''))
       if (!tool) return null
-      const { execution, title, command, summary } = describeTool(tool, t)
+      const { execution, title, command, detailedCommand, summary } = describeTool(tool, t)
       const status = runningJobStatus(tool)
-      const running = status === 'running'
-      const label = command || summary || title || t('permission.tool')
-      if (typeof TerminalBlock === 'function') {
-        return (
-          <div className="dchat-panel-job-content">
-            <TerminalBlock
-              command={label}
-              output={combineExecutionOutput(execution)}
-              exitCode={running ? undefined : execution?.exitCode}
-              running={running}
-              copyText={label}
-              runStateDot={false}
-              maxLines={Number.POSITIVE_INFINITY}
-              labels={terminalLabels}
-            />
-          </div>
-        )
-      }
+      const label = summary || command || title || t('permission.tool')
       return (
-        <div className="dchat-panel-job-content">
-          <CommandDetails
-            execution={{ ...execution, command: label, input: undefined, inputTruncated: undefined }}
-            exitCode={running ? undefined : execution?.exitCode}
-            running={running}
-            failed={status === 'failed'}
-            stopped={status === 'stopped'}
-            t={t}
-          />
-        </div>
+        <PanelJobDrawer
+          command={command}
+          label={label}
+          detailedCommand={detailedCommand}
+          execution={execution}
+          running={status === 'running'}
+          failed={status === 'failed'}
+          t={t}
+        />
       )
     }
     if (name === 'conversation.session.panel.activity.item.details' && opts?.entryKey === 'jobs') {
       const tool = toolsById.get(String(owner.itemId ?? ''))
       if (!tool) return null
-      const { command } = describeTool(tool, t)
-      if (!command) return null
+      const { command, summary, title } = describeTool(tool, t)
+      const label = summary || command || title || t('permission.tool')
+      if (!command || command === label) return null
       return <code className="dchat-panel-job-cmd">{truncateJobCommand(command)}</code>
     }
     return opts?.fallback ?? null
   }, [
     browseFiles, diffController, diffSummary, editWorkspace, engines, foldersExpanded, gitInfo, hostHome,
     matchedWorkspaceId, metadata, openChild, openDirect, openNative, otherFolders, panelT, renderFactorySlot,
-    resolvedContextMenu, returningPeerId, runtimeSummary?.busy, sessionId, t, terminalLabels, toolsById,
+    resolvedContextMenu, returningPeerId, runtimeSummary?.busy, sessionId, t, toolsById,
     unavailableDirs, unavailableOtherCount, workspaceAccessHook, workspaceTitle,
   ])
 

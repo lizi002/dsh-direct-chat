@@ -240,6 +240,7 @@ test('session panel keeps transcript scrollbar pinned at right edge and aligns c
             export const IconChevronRightOutlineRegular = Icon
             export const IconChevronUpOutlineRegular = Icon
             export const IconClockOutlineRegular = Icon
+            export const IconCopyOutlineRegular = Icon
             export const IconCordisPluginOutlineRegular = Icon
             export const IconCubeOutlineRegular = Icon
             export const IconDatabaseOutlineRegular = Icon
@@ -268,6 +269,7 @@ test('session panel keeps transcript scrollbar pinned at right edge and aligns c
             export const observeComposition = () => ({ guards: () => false, dispose: () => {} })
             export const useRowDragPreview = () => ({ start() {}, clear: () => true })
             export const relativeTime = () => ''
+            export const writeClipboard = async () => true
           `,
         }))
         builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-store$/ }, () => ({
@@ -745,7 +747,7 @@ test('Quick Ask stops auto-scrolling when user scrolls up during streaming and r
   assert.deepEqual(pageErrors, [])
 })
 
-test('DirectSessionPanel renders actionable directory, branch/worktree, local changes, config, peers, and job TerminalBlock', async t => {
+test('DirectSessionPanel renders actionable directory, branch/worktree, local changes, config, peers, and slim job drawer', async t => {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url))
   const result = await build({
     stdin: {
@@ -980,6 +982,7 @@ test('DirectSessionPanel renders actionable directory, branch/worktree, local ch
             export const IconChevronRightOutlineRegular = Icon
             export const IconChevronUpOutlineRegular = Icon
             export const IconClockOutlineRegular = Icon
+            export const IconCopyOutlineRegular = Icon
             export const IconCordisPluginOutlineRegular = Icon
             export const IconCubeOutlineRegular = Icon
             export const IconDatabaseOutlineRegular = Icon
@@ -1005,6 +1008,7 @@ test('DirectSessionPanel renders actionable directory, branch/worktree, local ch
             export const observeComposition = () => ({ guards: () => false, dispose: () => {} })
             export const useRowDragPreview = () => ({ start() {}, clear: () => true })
             export const relativeTime = () => ''
+            export const writeClipboard = async () => true
           `,
         }))
         builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-store$/ }, () => ({
@@ -1028,7 +1032,13 @@ test('DirectSessionPanel renders actionable directory, branch/worktree, local ch
                 subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
               }
             }
-            export const shallowEqual = (a, b) => Object.is(a, b)
+            export function shallowEqual(left, right) {
+              if (Object.is(left, right)) return true
+              if (!left || !right) return false
+              const lk = Object.keys(left)
+              const rk = Object.keys(right)
+              return lk.length === rk.length && lk.every(k => Object.hasOwn(right, k) && Object.is(left[k], right[k]))
+            }
           `,
         }))
         builder.onResolve({ filter: /^\.\/(HandoffModal|TranscriptActivity|engine-catalog|chat-api|forge-changes-data|workspace-entry-menu|sidebar-history)\.(?:tsx|mts)$/ }, ({ path }) => ({
@@ -1154,13 +1164,14 @@ test('DirectSessionPanel renders actionable directory, branch/worktree, local ch
   await page.locator('[data-session-panel-peer-return="p2"]').click()
   await page.locator('[data-session-panel-peer="p2"] button[data-row-part="body"]').click()
 
-  // Expanding a background job renders TerminalBlock
+  // Expanding a background job renders the slim drawer instead of TerminalBlock
   const jobRow = page.locator('[data-session-panel-section="jobs"] button').filter({ hasText: 'npm run build' })
   await jobRow.click()
-  const term = page.locator('[data-terminal-block]')
-  await term.waitFor()
-  assert.match(await term.innerText(), /npm run build/)
-  assert.match(await term.innerText(), /build ok/)
+  const drawer = page.locator('[data-panel-job-drawer]')
+  await drawer.waitFor()
+  assert.equal(await page.locator('[data-terminal-block]').count(), 0)
+  assert.match(await drawer.innerText(), /npm run build/)
+  assert.match(await drawer.innerText(), /build ok/)
 
   const recorded = await page.evaluate(() => (window as unknown as {
     __panelEvents: {
@@ -1404,5 +1415,793 @@ test('SessionConfigSettings pins built-in native default card, applies configs i
     __cfgEvents: { changes: string[]; applied: number }
   }).__cfgEvents)
   assert.deepEqual(recorded, { changes: ['cfg-1', 'default'], applied: 2 })
+  assert.deepEqual(pageErrors, [])
+})
+
+test('DirectSessionPanel and toggle stay docked without flicker or enter motion across session switches', async t => {
+  const resolveDir = fileURLToPath(new URL('.', import.meta.url))
+  const result = await build({
+    stdin: {
+      resolveDir,
+      loader: 'tsx',
+      contents: `
+        import { useMemo, useState } from 'react'
+        import { createRoot } from 'react-dom/client'
+        import { DirectSessionPanel, DirectSessionPanelToggle } from './SessionPanel.tsx'
+        import { createDirectSessionPanelController } from './direct-session-panel.mts'
+        import { zh } from './copy.mts'
+        import sessionPanelStyles from './session-panel.css'
+
+        const t = (key, params) => (zh[key] ?? key).replace(/\\{(\\w+)\\}/g, (_, name) => String(params?.[name] ?? ''))
+        const emptyList = []
+        const emptyEnvs = { subscribe: () => () => {}, getSnapshot: () => emptyList }
+        const emptyMissing = new Set()
+        const emptyMissingSrc = { subscribe: () => () => {}, getSnapshot: () => emptyMissing }
+        const workspaces = { items: [] }
+        const useWorkspaces = select => select(workspaces)
+
+        const records = window.__switchProbe = { vanished: 0, entered: 0, toggleDisabled: 0, samples: 0 }
+        const observer = new MutationObserver(() => {
+          const panel = document.querySelector('[data-session-panel]')
+          if (window.__switchProbeActive) {
+            records.samples++
+            if (!panel || panel.getAttribute('data-session-panel') !== 'docked') records.vanished++
+            if (panel?.getAttribute('data-session-panel-motion') === 'enter') records.entered++
+            const toggle = document.querySelector('[data-session-panel-toggle]')
+            if (toggle?.getAttribute('aria-disabled') === 'true' || toggle?.hasAttribute('disabled')) records.toggleDisabled++
+          }
+        })
+        observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-session-panel', 'data-session-panel-motion', 'aria-disabled', 'disabled'] })
+
+        function Fixture() {
+          const [sessionId, setSessionId] = useState('s1')
+          const controller = useMemo(() => createDirectSessionPanelController(), [])
+          const metadata = useMemo(() => ({
+            id: sessionId,
+            engine: 'codex',
+            title: 'Session ' + sessionId,
+            cwd: '/home/dev/work/app',
+          }), [sessionId])
+          window.__switchTo = next => {
+            window.__switchProbeActive = true
+            setSessionId(next)
+          }
+          return (
+            <div>
+              <header><DirectSessionPanelToggle sessionId={sessionId} controller={controller} t={t} /></header>
+              <div data-conversation-content="" data-conversation-variant="main" data-session-panel-reserve="" style={{ position: 'relative', width: 900, height: 600 }}>
+                <div data-chat-aside="" style={{ position: 'relative', width: '100%', '--dsh-chat-aside-gutter': '400px' }}>
+                  <DirectSessionPanel
+                    key={sessionId}
+                    sessionId={sessionId}
+                    controller={controller}
+                    metadata={metadata}
+                    runtimeSummary={null}
+                    engines={[{ id: 'codex', label: 'Codex' }]}
+                    openChild={() => {}}
+                    hostHome="/home/dev"
+                    useWorkspaces={useWorkspaces}
+                    useWorkspaceAccess={() => false}
+                    useRemoteAccess={() => false}
+                    environmentsSource={emptyEnvs}
+                    unavailableDirectoriesSource={emptyMissingSrc}
+                    t={t}
+                  />
+                </div>
+              </div>
+            </div>
+          )
+        }
+
+        const style = document.createElement('style')
+        style.textContent = sessionPanelStyles
+        document.head.appendChild(style)
+        createRoot(document.querySelector('main')).render(<Fixture />)
+      `,
+    },
+    bundle: true,
+    outfile: 'switch-fixture.js',
+    write: false,
+    jsx: 'automatic',
+    loader: { '.css': 'text', '.module.css': 'local-css' },
+    plugins: [{
+      name: 'switch-fixture-deps',
+      setup(builder) {
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-util-workspace-path$/ }, () => ({
+          path: native.resolve('@deepseek-ai/dsh-util-workspace-path/src/index.ts'),
+        }))
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-api-workspace-controller\/default-workspace$/ }, () => ({
+          path: native.resolve('@deepseek-ai/dsh-api-workspace-controller/src/default-workspace.ts'),
+        }))
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-(?:client-ui-(?:chat|conversation|session-panel|theme))\/src\// }, ({ path }) => ({
+          path: native.resolve(path),
+        }))
+        builder.onLoad({ filter: /SessionPanel\.tsx$/ }, async ({ path }) => {
+          if (!path.includes('dsh-client-ui-session-panel')) return
+          const source = await readFile(path, 'utf8')
+          return {
+            contents: replaceExact(source,
+              "import { ENVIRONMENT_SECTION_ID } from './sections.ts'",
+              "const ENVIRONMENT_SECTION_ID = 'environment'",
+              'Avoid bundling ui-slots through SessionPanel sections.ts'),
+            loader: 'tsx',
+          }
+        })
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives(?:\/client)?$/ }, () => ({
+          path: 'primitives',
+          namespace: 'switch-fixture',
+        }))
+        builder.onLoad({ filter: /^primitives$/, namespace: 'switch-fixture' }, () => ({
+          resolveDir,
+          loader: 'tsx',
+          contents: `
+            const Icon = () => null
+            export const Button = ({ variant, size, ...props }) => <button type="button" {...props} />
+            export const Tag = ({ tone, children, ...props }) => <span {...props}>{children}</span>
+            export const Menu = () => null
+            export const Tooltip = ({ label, children }) => <span data-tooltip-label={label}>{children}</span>
+            export const HoverCard = ({ anchor, children }) => <>{anchor ?? children}</>
+            export const HoverCardGroup = ({ children }) => <>{children}</>
+            export const StateDot = () => null
+            export const MarqueeText = ({ children, ...props }) => <span {...props}>{children}</span>
+            export const useHoverMarquee = () => ({})
+            export const TerminalBlock = () => null
+            export const IconCheckOutlineRegular = Icon
+            export const IconChevronDownOutlineRegular = Icon
+            export const IconChevronRightOutlineRegular = Icon
+            export const IconChevronUpOutlineRegular = Icon
+            export const IconClockOutlineRegular = Icon
+            export const IconCopyOutlineRegular = Icon
+            export const IconCordisPluginOutlineRegular = Icon
+            export const IconCubeOutlineRegular = Icon
+            export const IconDatabaseOutlineRegular = Icon
+            export const IconDragHandleOutlineRegular = Icon
+            export const IconFilesDiffOutlineRegular = Icon
+            export const IconFlatListOutlineRegular = Icon
+            export const IconFolderCloseRegular = Icon
+            export const IconFolderOpenOutlineRegular = Icon
+            export const IconGitBranchOutlineRegular = Icon
+            export const IconInfoOutlineRegular = Icon
+            export const IconLinkOutlineRegular = Icon
+            export const IconPlusOutlineRegular = Icon
+            export const IconRightUpOutlineRegular = Icon
+            export const IconSettingsOutlineRegular = Icon
+            export const IconSlidersTwoOutlineRegular = Icon
+            export const IconStopFillRegular = Icon
+            export const IconTerminalOutlineRegular = Icon
+            export const IconUsersOutlineRegular = Icon
+            export const IconWarningTriangleOutlineRegular = Icon
+            export const isBehindModal = () => false
+            export const observeComposition = () => ({ guards: () => false, dispose: () => {} })
+            export const useRowDragPreview = () => ({ start() {}, clear: () => true })
+            export const relativeTime = () => ''
+            export const writeClipboard = async () => true
+          `,
+        }))
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-store$/ }, () => ({
+          path: 'store',
+          namespace: 'switch-fixture',
+        }))
+        builder.onLoad({ filter: /^store$/, namespace: 'switch-fixture' }, () => ({
+          resolveDir,
+          loader: 'ts',
+          contents: `
+            export function createSnapshotStore(initial) {
+              let value = initial
+              const listeners = new Set()
+              return {
+                getSnapshot: () => value,
+                set(next) {
+                  if (Object.is(value, next)) return
+                  value = next
+                  for (const listener of [...listeners]) listener()
+                },
+                subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+              }
+            }
+            export function shallowEqual(left, right) {
+              if (Object.is(left, right)) return true
+              if (!left || !right) return false
+              const lk = Object.keys(left)
+              const rk = Object.keys(right)
+              return lk.length === rk.length && lk.every(k => Object.hasOwn(right, k) && Object.is(left[k], right[k]))
+            }
+          `,
+        }))
+        builder.onResolve({ filter: /^\.\/(HandoffModal|TranscriptActivity|engine-catalog|chat-api|forge-changes-data|workspace-entry-menu|sidebar-history)\.(?:tsx|mts)$/ }, ({ path }) => ({
+          path,
+          namespace: 'switch-local',
+        }))
+        builder.onLoad({ filter: /HandoffModal\.tsx$/, namespace: 'switch-local' }, () => ({
+          resolveDir, loader: 'tsx', contents: `export const HandoffOriginBadge = () => null`,
+        }))
+        builder.onLoad({ filter: /TranscriptActivity\.tsx$/, namespace: 'switch-local' }, () => ({
+          resolveDir, loader: 'tsx', contents: `export const CommandDetails = () => null; export const describeTool = () => ({ execution: undefined, locations: [], title: undefined, command: undefined, detailedCommand: false, summary: undefined })`,
+        }))
+        builder.onLoad({ filter: /engine-catalog\.mts$/, namespace: 'switch-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const engineLabel = (_engines, id) => id; export const accountChoiceLabel = (item, fallback) => item?.label || fallback`,
+        }))
+        builder.onLoad({ filter: /chat-api\.mts$/, namespace: 'switch-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const getGitBranches = async () => ({ isGit: false }); export const postChatSend = async () => ({ ok: true })`,
+        }))
+        builder.onLoad({ filter: /forge-changes-data\.mts$/, namespace: 'switch-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const readForgeDiff = async () => ({ base: null, omitted: 0, files: [] })`,
+        }))
+        builder.onLoad({ filter: /workspace-entry-menu\.mts$/, namespace: 'switch-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const workspaceEntryTarget = 'direct-chat.workspace-entry'`,
+        }))
+        builder.onLoad({ filter: /sidebar-history\.mts$/, namespace: 'switch-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const sameCwd = (a, b) => a === b`,
+        }))
+      },
+    }],
+  })
+
+  const jsFile = result.outputFiles.find(file => file.path.endsWith('.js'))
+  const cssFile = result.outputFiles.find(file => file.path.endsWith('.css'))
+  assert.ok(jsFile && cssFile)
+
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+  page.setDefaultTimeout(5000)
+  const pageErrors: string[] = []
+  page.on('pageerror', err => pageErrors.push(String(err)))
+  await page.addInitScript(() => { localStorage.setItem('dsh.sessionPanel.pinned', 'true') })
+  await page.route('**/*', route => {
+    if (new URL(route.request().url()).pathname === '/') {
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><html><head><style>body { --dsh-scrollbar-width: 5px; margin: 0; } ${cssFile.text}</style></head><body><main></main></body></html>`,
+      })
+    }
+    return route.abort()
+  })
+  await page.goto('http://fixture.test/')
+  await page.addScriptTag({ content: jsFile.text })
+
+  try {
+    await page.locator('[data-session-panel="docked"]').waitFor()
+  } catch (err) {
+    assert.deepEqual(pageErrors, [], `switch fixture errors: ${pageErrors.join('\n')}`)
+    throw err
+  }
+  await page.waitForTimeout(50)
+  await page.evaluate(() => (window as unknown as { __switchTo(id: string): void }).__switchTo('s2'))
+  await page.waitForTimeout(100)
+
+  assert.equal(await page.locator('[data-session-panel="docked"]').count(), 1)
+  assert.equal(await page.locator('[data-session-panel-toggle]').getAttribute('aria-disabled'), null)
+  const probe = await page.evaluate(() => (window as unknown as {
+    __switchProbe: { vanished: number; entered: number; toggleDisabled: number; samples: number }
+  }).__switchProbe)
+  assert.equal(probe.vanished, 0, `expected panel to stay docked across switch, got ${JSON.stringify(probe)}`)
+  assert.equal(probe.entered, 0, `expected no enter animation on switch, got ${JSON.stringify(probe)}`)
+  assert.equal(probe.toggleDisabled, 0, `expected toggle never disabled across switch, got ${JSON.stringify(probe)}`)
+  assert.deepEqual(pageErrors, [])
+})
+
+test('idle SessionPanelToggle stays 28x28 even when host Button.module.css loads after plugin styles', async t => {
+  const resolveDir = fileURLToPath(new URL('.', import.meta.url))
+  const buttonCss = await readFile(native.resolve('@deepseek-ai/dsh-client-ui-primitives/src/client/Button.module.css'), 'utf8')
+  const result = await build({
+    stdin: {
+      resolveDir,
+      loader: 'tsx',
+      contents: `
+        import { useEffect, useMemo } from 'react'
+        import { createRoot } from 'react-dom/client'
+        import { DirectSessionPanelToggle } from './SessionPanel.tsx'
+        import { createDirectSessionPanelController } from './direct-session-panel.mts'
+        import { zh } from './copy.mts'
+        import sessionPanelStyles from './session-panel.css'
+
+        const t = (key, params) => (zh[key] ?? key).replace(/\\{(\\w+)\\}/g, (_, name) => String(params?.[name] ?? ''))
+
+        function Fixture() {
+          const controller = useMemo(() => createDirectSessionPanelController(), [])
+          useEffect(() => {
+            controller.syncSessionData('s1', {
+              agents: [],
+              runtimeSummary: { id: 's1', ready: true, busy: false, pending: null, nativeConflict: false, stop: null, tools: [] },
+              openChild: () => {},
+              describeTool: () => ({ locations: [] }),
+              t,
+            })
+            return () => controller.dispose()
+          }, [controller])
+          return (
+            <header>
+              <div className="dchat-header-actions" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <DirectSessionPanelToggle sessionId="s1" controller={controller} t={t} />
+              </div>
+            </header>
+          )
+        }
+
+        // Plugin styles first, matching the host reordering Button.module.css later in <head>.
+        const pluginStyle = document.createElement('style')
+        pluginStyle.textContent = sessionPanelStyles
+        document.head.appendChild(pluginStyle)
+        createRoot(document.querySelector('main')).render(<Fixture />)
+      `,
+    },
+    bundle: true,
+    outfile: 'toggle-width-fixture.js',
+    write: false,
+    jsx: 'automatic',
+    loader: { '.css': 'text', '.module.css': 'local-css' },
+    plugins: [{
+      name: 'toggle-width-deps',
+      setup(builder) {
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-util-workspace-path$/ }, () => ({
+          path: native.resolve('@deepseek-ai/dsh-util-workspace-path/src/index.ts'),
+        }))
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-api-workspace-controller\/default-workspace$/ }, () => ({
+          path: native.resolve('@deepseek-ai/dsh-api-workspace-controller/src/default-workspace.ts'),
+        }))
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-(?:client-ui-(?:chat|conversation|session-panel|theme))\/src\// }, ({ path }) => ({
+          path: native.resolve(path),
+        }))
+        builder.onLoad({ filter: /SessionPanel\.tsx$/ }, async ({ path }) => {
+          if (!path.includes('dsh-client-ui-session-panel')) return
+          const source = await readFile(path, 'utf8')
+          return {
+            contents: replaceExact(source,
+              "import { ENVIRONMENT_SECTION_ID } from './sections.ts'",
+              "const ENVIRONMENT_SECTION_ID = 'environment'",
+              'Avoid bundling ui-slots through SessionPanel sections.ts'),
+            loader: 'tsx',
+          }
+        })
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives(?:\/client)?$/ }, () => ({
+          path: 'primitives',
+          namespace: 'toggle-width-fixture',
+        }))
+        builder.onLoad({ filter: /^primitives$/, namespace: 'toggle-width-fixture' }, () => ({
+          resolveDir,
+          loader: 'tsx',
+          contents: `
+            const Icon = ({ size = 16 }) => <svg width={size} height={size} aria-hidden="true" />
+            export const Button = ({ variant = 'ghost', size = 'md', className, ...props }) => (
+              <button type="button" className={['button', variant, size, className].filter(Boolean).join(' ')} {...props} />
+            )
+            export const Tag = ({ tone, children, ...props }) => <span {...props}>{children}</span>
+            export const Menu = () => null
+            export const Tooltip = ({ label, children }) => <>{children}</>
+            export const HoverCard = ({ anchor, children }) => <>{anchor ?? children}</>
+            export const HoverCardGroup = ({ children }) => <>{children}</>
+            export const StateDot = () => null
+            export const MarqueeText = ({ children, ...props }) => <span {...props}>{children}</span>
+            export const useHoverMarquee = () => ({})
+            export const IconCheckOutlineRegular = Icon
+            export const IconChevronDownOutlineRegular = Icon
+            export const IconChevronRightOutlineRegular = Icon
+            export const IconChevronUpOutlineRegular = Icon
+            export const IconClockOutlineRegular = Icon
+            export const IconCopyOutlineRegular = Icon
+            export const IconCordisPluginOutlineRegular = Icon
+            export const IconCubeOutlineRegular = Icon
+            export const IconDatabaseOutlineRegular = Icon
+            export const IconDragHandleOutlineRegular = Icon
+            export const IconFilesDiffOutlineRegular = Icon
+            export const IconFlatListOutlineRegular = Icon
+            export const IconFolderCloseRegular = Icon
+            export const IconGitBranchOutlineRegular = Icon
+            export const IconInfoOutlineRegular = Icon
+            export const IconLinkOutlineRegular = Icon
+            export const IconPlusOutlineRegular = Icon
+            export const IconRightUpOutlineRegular = Icon
+            export const IconSettingsOutlineRegular = Icon
+            export const IconSlidersTwoOutlineRegular = Icon
+            export const IconStopFillRegular = Icon
+            export const IconTerminalOutlineRegular = Icon
+            export const IconUsersOutlineRegular = Icon
+            export const IconWarningTriangleOutlineRegular = Icon
+            export const isBehindModal = () => false
+            export const observeComposition = () => ({ guards: () => false, dispose: () => {} })
+            export const useRowDragPreview = () => ({ start() {}, clear: () => true })
+            export const relativeTime = () => ''
+            export const writeClipboard = async () => true
+          `,
+        }))
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-store$/ }, () => ({
+          path: 'store',
+          namespace: 'toggle-width-fixture',
+        }))
+        builder.onLoad({ filter: /^store$/, namespace: 'toggle-width-fixture' }, () => ({
+          resolveDir,
+          loader: 'ts',
+          contents: `
+            export function createSnapshotStore(initial) {
+              let value = initial
+              const listeners = new Set()
+              return {
+                getSnapshot: () => value,
+                set(next) {
+                  if (Object.is(value, next)) return
+                  value = next
+                  for (const listener of [...listeners]) listener()
+                },
+                subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+              }
+            }
+            export function shallowEqual(left, right) {
+              if (Object.is(left, right)) return true
+              if (!left || !right) return false
+              const lk = Object.keys(left)
+              const rk = Object.keys(right)
+              return lk.length === rk.length && lk.every(k => Object.hasOwn(right, k) && Object.is(left[k], right[k]))
+            }
+          `,
+        }))
+        builder.onResolve({ filter: /^\.\/(HandoffModal|TranscriptActivity|engine-catalog|chat-api|forge-changes-data|workspace-entry-menu|sidebar-history)\.(?:tsx|mts)$/ }, ({ path }) => ({
+          path,
+          namespace: 'toggle-local',
+        }))
+        builder.onLoad({ filter: /HandoffModal\.tsx$/, namespace: 'toggle-local' }, () => ({
+          resolveDir, loader: 'tsx', contents: `export const HandoffOriginBadge = () => null`,
+        }))
+        builder.onLoad({ filter: /TranscriptActivity\.tsx$/, namespace: 'toggle-local' }, () => ({
+          resolveDir, loader: 'tsx', contents: `export const describeTool = () => ({ execution: undefined, locations: [], title: undefined, command: undefined, detailedCommand: false, summary: undefined })`,
+        }))
+        builder.onLoad({ filter: /engine-catalog\.mts$/, namespace: 'toggle-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const engineLabel = (_engines, id) => id; export const accountChoiceLabel = (item, fallback) => item?.label || fallback`,
+        }))
+        builder.onLoad({ filter: /chat-api\.mts$/, namespace: 'toggle-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const getGitBranches = async () => ({ isGit: false }); export const postChatSend = async () => ({ ok: true })`,
+        }))
+        builder.onLoad({ filter: /forge-changes-data\.mts$/, namespace: 'toggle-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const readForgeDiff = async () => ({ base: null, omitted: 0, files: [] })`,
+        }))
+        builder.onLoad({ filter: /workspace-entry-menu\.mts$/, namespace: 'toggle-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const workspaceEntryTarget = 'direct-chat.workspace-entry'`,
+        }))
+        builder.onLoad({ filter: /sidebar-history\.mts$/, namespace: 'toggle-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const sameCwd = (a, b) => a === b`,
+        }))
+      },
+    }],
+  })
+
+  const jsFile = result.outputFiles.find(file => file.path.endsWith('.js'))
+  const cssFile = result.outputFiles.find(file => file.path.endsWith('.css'))
+  assert.ok(jsFile && cssFile)
+
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 900, height: 400 } })
+  const pageErrors: string[] = []
+  page.on('pageerror', err => pageErrors.push(String(err)))
+  await page.route('**/*', route => {
+    if (new URL(route.request().url()).pathname === '/') {
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><html><head><style>${cssFile.text}</style><style data-late-button="">${buttonCss}</style></head><body><main></main></body></html>`,
+      })
+    }
+    return route.abort()
+  })
+  await page.goto('http://fixture.test/')
+  await page.addScriptTag({ content: jsFile.text })
+  // Re-append late Button.module.css AFTER the injected plugin stylesheet to mirror DocumentStyles ordering.
+  await page.evaluate(() => {
+    const late = document.querySelector('style[data-late-button]')
+    if (late) document.head.appendChild(late)
+  })
+
+  const metrics = await page.evaluate(() => {
+    const btn = document.querySelector('[data-session-panel-toggle]')!
+    const rect = btn.getBoundingClientRect()
+    const cs = getComputedStyle(btn)
+    return { width: rect.width, height: rect.height, padding: cs.padding, gap: cs.gap }
+  })
+  assert.equal(metrics.width, 28, `expected idle toggle width 28px, got ${JSON.stringify(metrics)}`)
+  assert.equal(metrics.height, 28, `expected idle toggle height 28px, got ${JSON.stringify(metrics)}`)
+  assert.equal(metrics.padding, '0px')
+  assert.equal(metrics.gap, '0px')
+  assert.deepEqual(pageErrors, [])
+})
+
+test('background jobs show only background tools with clean summaries, slim drawer, and deduplicated hover details', async t => {
+  const resolveDir = fileURLToPath(new URL('.', import.meta.url))
+  const result = await build({
+    stdin: {
+      resolveDir,
+      loader: 'tsx',
+      contents: `
+        import { useLayoutEffect, useMemo, useState } from 'react'
+        import { createRoot } from 'react-dom/client'
+        import { DirectSessionPanel } from './SessionPanel.tsx'
+        import { createDirectSessionPanelController } from './direct-session-panel.mts'
+        import { transcriptJobs } from './transcript-jobs.mts'
+        import { zh } from './copy.mts'
+        import sessionPanelStyles from './session-panel.css'
+
+        const t = (key, params) => (zh[key] ?? key).replace(/\\{(\\w+)\\}/g, (_, name) => String(params?.[name] ?? ''))
+        const emptyList = []
+        const emptyEnvs = { subscribe: () => () => {}, getSnapshot: () => emptyList }
+        const emptyMissing = new Set()
+        const emptyMissingSrc = { subscribe: () => () => {}, getSnapshot: () => emptyMissing }
+        const workspaces = { items: [] }
+        const useWorkspaces = select => select(workspaces)
+
+        const sharedController = createDirectSessionPanelController()
+        const fgTool = { toolCallId: 'fg', kind: 'execute', status: 'in_progress', execution: { command: 'git status' } }
+        const bgDone = { toolCallId: 'bg-done', kind: 'execute', status: 'completed', execution: { command: "/bin/bash -lc 'npm run build'", background: true, exitCode: 0, output: 'built ok' } }
+        const bgFail = { toolCallId: 'bg-fail', kind: 'execute', status: 'failed', execution: { command: 'pytest', background: true, exitCode: 2 } }
+        const filtered = [...transcriptJobs([fgTool, bgDone, bgFail], []).values()]
+        const runtimeSummary = { id: 's1', ready: true, busy: false, pending: null, nativeConflict: false, stop: null, tools: filtered }
+
+        function describeTool(tool) {
+          const cmd = tool.execution?.command || ''
+          if (cmd.includes('npm run build')) {
+            return { execution: tool.execution, locations: [], title: 'Run', command: cmd, detailedCommand: true, summary: 'npm run build' }
+          }
+          return { execution: tool.execution, locations: [], title: 'Run', command: cmd, detailedCommand: false, summary: cmd }
+        }
+
+        function PanelHost({ sessionId }) {
+          useLayoutEffect(() => sharedController.hub.hold(sessionId), [sessionId])
+          useLayoutEffect(() => {
+            sharedController.syncSessionData(sessionId, {
+              agents: [],
+              runtimeSummary,
+              openChild: () => {},
+              describeTool,
+              t,
+            })
+          }, [sessionId])
+          const metadata = useMemo(() => ({ id: sessionId, engine: 'codex', title: 'Jobs', cwd: '/home/dev/app' }), [sessionId])
+          return (
+            <div data-conversation-content="" data-conversation-variant="main" data-session-panel-reserve="" style={{ position: 'relative', width: 900, height: 600 }}>
+              <div data-chat-aside="" style={{ position: 'relative', width: '100%', '--dsh-chat-aside-gutter': '400px' }}>
+                <DirectSessionPanel
+                  key={sessionId}
+                  sessionId={sessionId}
+                  controller={sharedController}
+                  metadata={metadata}
+                  runtimeSummary={runtimeSummary}
+                  engines={[{ id: 'codex', label: 'Codex' }]}
+                  openChild={() => {}}
+                  hostHome="/home/dev"
+                  useWorkspaces={useWorkspaces}
+                  useWorkspaceAccess={() => false}
+                  useRemoteAccess={() => false}
+                  environmentsSource={emptyEnvs}
+                  unavailableDirectoriesSource={emptyMissingSrc}
+                  t={t}
+                />
+              </div>
+            </div>
+          )
+        }
+
+        function Fixture() {
+          const [mounted, setMounted] = useState(true)
+          const [sessionId, setSessionId] = useState('s1')
+          window.__remountWith = next => {
+            setMounted(false)
+            setTimeout(() => { setSessionId(next); setMounted(true) }, 0)
+          }
+          window.__panelState = () => ({
+            lastKnownFits: sharedController.state.lastKnownFits(),
+            frame0Jobs: document.querySelectorAll('[data-session-panel-section="jobs"] [data-activity-item]').length,
+          })
+          return mounted ? <PanelHost sessionId={sessionId} /> : null
+        }
+
+        const style = document.createElement('style')
+        style.textContent = sessionPanelStyles
+        document.head.appendChild(style)
+        createRoot(document.querySelector('main')).render(<Fixture />)
+      `,
+    },
+    bundle: true,
+    outfile: 'jobs-fixture.js',
+    write: false,
+    jsx: 'automatic',
+    loader: { '.css': 'text', '.module.css': 'local-css' },
+    plugins: [{
+      name: 'jobs-fixture-deps',
+      setup(builder) {
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-util-workspace-path$/ }, () => ({
+          path: native.resolve('@deepseek-ai/dsh-util-workspace-path/src/index.ts'),
+        }))
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-api-workspace-controller\/default-workspace$/ }, () => ({
+          path: native.resolve('@deepseek-ai/dsh-api-workspace-controller/src/default-workspace.ts'),
+        }))
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-(?:client-ui-(?:chat|conversation|session-panel|theme))\/src\// }, ({ path }) => ({
+          path: native.resolve(path),
+        }))
+        builder.onLoad({ filter: /SessionPanel\.tsx$/ }, async ({ path }) => {
+          if (!path.includes('dsh-client-ui-session-panel')) return
+          const source = await readFile(path, 'utf8')
+          return {
+            contents: replaceExact(source,
+              "import { ENVIRONMENT_SECTION_ID } from './sections.ts'",
+              "const ENVIRONMENT_SECTION_ID = 'environment'",
+              'Avoid bundling ui-slots through SessionPanel sections.ts'),
+            loader: 'tsx',
+          }
+        })
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives(?:\/client)?$/ }, () => ({
+          path: 'primitives',
+          namespace: 'jobs-fixture',
+        }))
+        builder.onLoad({ filter: /^primitives$/, namespace: 'jobs-fixture' }, () => ({
+          resolveDir,
+          loader: 'tsx',
+          contents: `
+            const Icon = () => null
+            export const Button = ({ variant, size, ...props }) => <button type="button" {...props} />
+            export const Tag = ({ tone, children, ...props }) => <span {...props}>{children}</span>
+            export const Menu = () => null
+            export const Tooltip = ({ label, children }) => <>{children}</>
+            export const HoverCard = ({ anchor, content, children }) => (
+              <div data-hover-wrap="">{anchor ?? children}{content ? <div hidden data-hover-content="">{content}</div> : null}</div>
+            )
+            export const HoverCardGroup = ({ children }) => <>{children}</>
+            export const StateDot = () => null
+            export const MarqueeText = ({ children, ...props }) => <span {...props}>{children}</span>
+            export const useHoverMarquee = () => ({})
+            export const IconCheckOutlineRegular = Icon
+            export const IconChevronDownOutlineRegular = Icon
+            export const IconChevronRightOutlineRegular = Icon
+            export const IconChevronUpOutlineRegular = Icon
+            export const IconClockOutlineRegular = Icon
+            export const IconCopyOutlineRegular = Icon
+            export const IconCordisPluginOutlineRegular = Icon
+            export const IconCubeOutlineRegular = Icon
+            export const IconDatabaseOutlineRegular = Icon
+            export const IconDragHandleOutlineRegular = Icon
+            export const IconFilesDiffOutlineRegular = Icon
+            export const IconFlatListOutlineRegular = Icon
+            export const IconFolderCloseRegular = Icon
+            export const IconGitBranchOutlineRegular = Icon
+            export const IconInfoOutlineRegular = Icon
+            export const IconLinkOutlineRegular = Icon
+            export const IconPlusOutlineRegular = Icon
+            export const IconRightUpOutlineRegular = Icon
+            export const IconSettingsOutlineRegular = Icon
+            export const IconSlidersTwoOutlineRegular = Icon
+            export const IconStopFillRegular = Icon
+            export const IconTerminalOutlineRegular = Icon
+            export const IconUsersOutlineRegular = Icon
+            export const IconWarningTriangleOutlineRegular = Icon
+            export const isBehindModal = () => false
+            export const observeComposition = () => ({ guards: () => false, dispose: () => {} })
+            export const useRowDragPreview = () => ({ start() {}, clear: () => true })
+            export const relativeTime = () => ''
+            export const writeClipboard = async text => { window.__copied = text; return true }
+          `,
+        }))
+        builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-store$/ }, () => ({
+          path: 'store',
+          namespace: 'jobs-fixture',
+        }))
+        builder.onLoad({ filter: /^store$/, namespace: 'jobs-fixture' }, () => ({
+          resolveDir,
+          loader: 'ts',
+          contents: `
+            export function createSnapshotStore(initial) {
+              let value = initial
+              const listeners = new Set()
+              return {
+                getSnapshot: () => value,
+                set(next) {
+                  if (Object.is(value, next)) return
+                  value = next
+                  for (const listener of [...listeners]) listener()
+                },
+                subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+              }
+            }
+            export function shallowEqual(left, right) {
+              if (Object.is(left, right)) return true
+              if (!left || !right) return false
+              const lk = Object.keys(left)
+              const rk = Object.keys(right)
+              return lk.length === rk.length && lk.every(k => Object.hasOwn(right, k) && Object.is(left[k], right[k]))
+            }
+          `,
+        }))
+        builder.onResolve({ filter: /^\.\/(HandoffModal|TranscriptActivity|engine-catalog|chat-api|forge-changes-data|workspace-entry-menu|sidebar-history)\.(?:tsx|mts)$/ }, ({ path }) => ({
+          path,
+          namespace: 'jobs-local',
+        }))
+        builder.onLoad({ filter: /HandoffModal\.tsx$/, namespace: 'jobs-local' }, () => ({
+          resolveDir, loader: 'tsx', contents: `export const HandoffOriginBadge = () => null`,
+        }))
+        builder.onLoad({ filter: /TranscriptActivity\.tsx$/, namespace: 'jobs-local' }, () => ({
+          resolveDir,
+          loader: 'tsx',
+          contents: `export const describeTool = tool => {
+            const cmd = tool.execution?.command || ''
+            if (cmd.includes('npm run build')) {
+              return { execution: tool.execution, locations: [], title: 'Run', command: cmd, detailedCommand: true, summary: 'npm run build' }
+            }
+            return { execution: tool.execution, locations: [], title: 'Run', command: cmd, detailedCommand: false, summary: cmd }
+          }`,
+        }))
+        builder.onLoad({ filter: /engine-catalog\.mts$/, namespace: 'jobs-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const engineLabel = (_engines, id) => id; export const accountChoiceLabel = (item, fallback) => item?.label || fallback`,
+        }))
+        builder.onLoad({ filter: /chat-api\.mts$/, namespace: 'jobs-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const getGitBranches = async () => ({ isGit: false }); export const postChatSend = async () => ({ ok: true })`,
+        }))
+        builder.onLoad({ filter: /forge-changes-data\.mts$/, namespace: 'jobs-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const readForgeDiff = async () => ({ base: null, omitted: 0, files: [] })`,
+        }))
+        builder.onLoad({ filter: /workspace-entry-menu\.mts$/, namespace: 'jobs-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const workspaceEntryTarget = 'direct-chat.workspace-entry'`,
+        }))
+        builder.onLoad({ filter: /sidebar-history\.mts$/, namespace: 'jobs-local' }, () => ({
+          resolveDir, loader: 'ts', contents: `export const sameCwd = (a, b) => a === b`,
+        }))
+      },
+    }],
+  })
+
+  const jsFile = result.outputFiles.find(file => file.path.endsWith('.js'))
+  const cssFile = result.outputFiles.find(file => file.path.endsWith('.css'))
+  assert.ok(jsFile && cssFile)
+
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 900, height: 600 } })
+  const pageErrors: string[] = []
+  page.on('pageerror', err => pageErrors.push(String(err)))
+  await page.addInitScript(() => { localStorage.setItem('dsh.sessionPanel.pinned', 'true') })
+  await page.route('**/*', route => {
+    if (new URL(route.request().url()).pathname === '/') {
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><html><head><style>${cssFile.text}</style></head><body><main></main></body></html>`,
+      })
+    }
+    return route.abort()
+  })
+  await page.goto('http://fixture.test/')
+  await page.addScriptTag({ content: jsFile.text })
+
+  await page.locator('[data-session-panel="docked"]').waitFor()
+  const initialState = await page.evaluate(() => (window as unknown as { __panelState(): { lastKnownFits: boolean; frame0Jobs: number } }).__panelState())
+  assert.equal(initialState.lastKnownFits, true)
+  assert.equal(initialState.frame0Jobs, 2)
+
+  // Foreground command is excluded; only background jobs render.
+  const rows = page.locator('[data-session-panel-section="jobs"] [data-activity-item]')
+  assert.equal(await rows.count(), 2)
+  const doneRow = page.locator('[data-activity-item="job:bg-done"]')
+  const failRow = page.locator('[data-activity-item="job:bg-fail"]')
+  assert.equal((await doneRow.locator('[data-activity-text]').innerText()).trim(), 'npm run build')
+  assert.equal(await doneRow.locator('[data-activity-time]').count(), 0)
+  assert.equal((await failRow.locator('[data-activity-time]').innerText()).trim(), '退出 2')
+
+  // Short command hover card does not duplicate command <code>; wrapped command shows exactly one <code>.
+  assert.equal(await failRow.locator('[data-hover-content] .dchat-panel-job-cmd').count(), 0)
+  assert.equal(await doneRow.locator('[data-hover-content] .dchat-panel-job-cmd').count(), 1)
+
+  // Expand done job -> slim drawer with full command + output + copy button.
+  await doneRow.locator('button').first().click()
+  const doneDrawer = doneRow.locator('[data-panel-job-drawer]')
+  assert.equal(await doneDrawer.count(), 1)
+  assert.equal(await doneDrawer.locator('.dchat-panel-job-drawer-output').innerText(), 'built ok')
+  await doneDrawer.getByRole('button', { name: '复制输出' }).click()
+  assert.equal(await page.evaluate(() => (window as unknown as { __copied: string }).__copied), 'built ok')
+
+  // Expand failed job -> quiet "无输出" line, no bulky output box.
+  await failRow.locator('button').first().click()
+  const failDrawer = failRow.locator('[data-panel-job-drawer]')
+  assert.equal(await failDrawer.locator('.dchat-panel-job-drawer-empty').innerText(), '无输出')
+
+  // Unmount and remount panel host with plugin-scoped controller: lastKnownFits stays true.
+  await page.evaluate(() => (window as unknown as { __remountWith(id: string): void }).__remountWith('s2'))
+  await page.waitForTimeout(50)
+  await page.locator('[data-session-panel="docked"]').waitFor()
+  const remountState = await page.evaluate(() => (window as unknown as { __panelState(): { lastKnownFits: boolean; frame0Jobs: number } }).__panelState())
+  assert.equal(remountState.lastKnownFits, true)
+  assert.equal(remountState.frame0Jobs, 2)
   assert.deepEqual(pageErrors, [])
 })

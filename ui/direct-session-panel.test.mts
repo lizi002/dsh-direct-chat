@@ -71,6 +71,7 @@ const zhT: Translate = (key: string, params?: Record<string, unknown>) => {
     'sessionPanel.collaboration': '协作',
     'agents.parallel': '并行任务',
     'activity.exitCode': '退出码 {code}',
+    'sessionPanel.jobExitShort': '退出 {code}',
     'permission.tool': '工具请求',
   }
   return (map[key] ?? key).replace(/\{(\w+)\}/g, (_, k: string) => String(params?.[k] ?? `{${k}}`))
@@ -85,6 +86,7 @@ const enT: Translate = (key: string, params?: Record<string, unknown>) => {
     'sessionPanel.collaboration': 'Collaboration',
     'agents.parallel': 'Parallel task',
     'activity.exitCode': 'Exit code {code}',
+    'sessionPanel.jobExitShort': 'Exit {code}',
     'permission.tool': 'Tool request',
   }
   return (map[key] ?? key).replace(/\{(\w+)\}/g, (_, k: string) => String(params?.[k] ?? `{${k}}`))
@@ -96,7 +98,7 @@ const fakeDescribe: DescribeToolFn = tool => ({
   title: tool.title ?? undefined,
   command: tool.execution?.command,
   detailedCommand: Boolean(tool.execution?.stdout),
-  summary: undefined,
+  summary: tool.execution?.command?.startsWith('/bin/bash -lc ') ? 'npm test' : undefined,
 })
 
 test('agentActivityItems maps statuses, timed running agents, and goto actions', () => {
@@ -126,7 +128,7 @@ test('agentActivityItems maps statuses, timed running agents, and goto actions',
   assert.equal(items[4].weight, 0)
 })
 
-test('jobActivityItems maps background jobs with expand action, weights, and exit code', () => {
+test('jobActivityItems prefers clean summary, enables live running timer, hides exit code 0, and avoids duplicate command text', () => {
   const items = jobActivityItems({
     id: 's1',
     ready: true,
@@ -135,9 +137,14 @@ test('jobActivityItems maps background jobs with expand action, weights, and exi
     nativeConflict: false,
     stop: null,
     tools: [
-      { toolCallId: 'j1', status: 'in_progress', execution: { command: 'npm test', background: true, stdout: 'ok' } },
-      { toolCallId: 'j2', status: 'completed', execution: { command: 'ls', exitCode: 0 } },
-      { toolCallId: 'j3', status: 'failed', execution: { command: 'exit 2', exitCode: 2 } },
+      {
+        toolCallId: 'j1',
+        status: 'in_progress',
+        locations: [{ path: '/work/app' }],
+        execution: { command: '/bin/bash -lc "npm test"', background: true, stdout: 'ok' },
+      },
+      { toolCallId: 'j2', status: 'completed', execution: { command: 'ls', background: true, exitCode: 0 } },
+      { toolCallId: 'j3', status: 'failed', execution: { command: 'exit 2', background: true, exitCode: 2 } },
     ],
   }, fakeDescribe, zhT)
 
@@ -146,14 +153,19 @@ test('jobActivityItems maps background jobs with expand action, weights, and exi
   assert.equal(items[0].status, 'running')
   assert.equal(items[0].weight, undefined)
   assert.equal(items[0].text, 'npm test')
+  assert.equal(items[0].time, undefined)
   assert.equal(items[0].action?.kind, 'expand')
+  assert.equal(items[0].details?.title, 'npm test')
   assert.equal(items[0].details?.statusText, undefined)
+  assert.deepEqual(items[0].details?.description, ['/work/app'])
   assert.equal(items[1].status, 'done')
   assert.equal(items[1].weight, 0)
-  assert.equal(items[1].time, '退出码 0')
+  assert.equal(items[1].time, null)
   assert.equal(items[1].details?.statusText, undefined)
+  assert.equal(items[1].details?.description, undefined)
   assert.equal(items[2].status, 'failed')
   assert.equal(items[2].weight, 0)
+  assert.equal(items[2].time, '退出 2')
   assert.equal(items[2].details?.statusText, '退出码 2')
 })
 
@@ -209,6 +221,7 @@ test('session-panel.css pins transcript scrollbar and aligns composer/chrome/asi
   assert.match(css, /\.dchat:not\(\[data-blank\]\)\s+\.dchat-input-region\[data-composer-seat\]\s*\{[^}]*--dsh-chat-end-inset:\s*inherit;[^}]*padding-inline-end:\s*calc\(var\(--dsh-chat-end-inset,\s*0px\)\s*\+\s*var\(--dchat-scrollbar-gutter,\s*0px\)\)/s)
   assert.match(css, /\.dchat-panel-frame\s*>\s*\[data-chat-aside\]\s*\{[^}]*right:\s*var\(--dchat-scrollbar-gutter,\s*0px\);[^}]*inset-inline-end:\s*var\(--dchat-scrollbar-gutter,\s*0px\);[^}]*margin-inline-end:\s*0;/s)
   assert.match(css, /\.dchat-transcript-chrome\s*\{[^}]*inset-inline-end:\s*calc\(var\(--dsh-chat-end-inset,\s*0px\)\s*\+\s*var\(--dchat-scrollbar-gutter,\s*0px\)\)/s)
+  assert.match(css, /\.dchat-header-actions\s+\[data-session-panel-toggle\]\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0;/s)
 })
 
 test('DirectSessionPanel and PanelView are keyed by sessionId so dock probes rebind on session switch', () => {
@@ -216,4 +229,54 @@ test('DirectSessionPanel and PanelView are keyed by sessionId so dock probes reb
   const sessionPanel = readFileSync(fileURLToPath(new URL('./SessionPanel.tsx', import.meta.url)), 'utf8')
   assert.match(directChat, /<DirectSessionPanel\s+key=\{target\.id\}\s+sessionId=\{target\.id\}/)
   assert.match(sessionPanel, /<PanelView\s+key=\{sessionId\}\s+sessionId=\{brandedId\}/)
+})
+
+test('sticky dock-probe state preserves viewport fit across session switches and updates on resize', () => {
+  const origResizeObserver = globalThis.ResizeObserver
+  const callbacks = new Map<object, ResizeObserverCallback>()
+  class FakeResizeObserver {
+    cb: ResizeObserverCallback
+    target: object | null = null
+    constructor(cb: ResizeObserverCallback) { this.cb = cb }
+    observe(target: object) { this.target = target; callbacks.set(target, this.cb) }
+    unobserve(target: object) { callbacks.delete(target) }
+    disconnect() { if (this.target) callbacks.delete(this.target) }
+  }
+  globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
+  try {
+    const controller = createDirectSessionPanelController()
+    const s1 = 's1' as never
+    const s2 = 's2' as never
+    const probe1 = controller.state.createProbeRef(s1, 'p1')
+    const el1 = { getBoundingClientRect: () => ({ width: 1 }) } as unknown as HTMLElement
+    probe1(el1)
+    assert.equal(controller.state.probes.getSnapshot().get('p1'), true)
+    assert.equal(controller.state.dockable.getSnapshot().get(s1), true)
+
+    // Unmount s1, then read s2 / p2 before p2 attaches: sticky fit prevents flicker.
+    probe1(null)
+    assert.equal(controller.state.probes.getSnapshot().get('p2'), true)
+    assert.equal(controller.state.dockable.getSnapshot().get(s2), true)
+
+    // Attach s2 with wide synchronous rect: stays true immediately.
+    const probe2 = controller.state.createProbeRef(s2, 'p2')
+    const el2 = { getBoundingClientRect: () => ({ width: 1 }) } as unknown as HTMLElement
+    probe2(el2)
+    assert.equal(controller.state.probes.getSnapshot().get('p2'), true)
+    assert.equal(controller.state.dockable.getSnapshot().get(s2), true)
+
+    // ResizeObserver reports narrow viewport: updates cleanly to false.
+    const cb2 = callbacks.get(el2)
+    assert.ok(cb2)
+    cb2([{ contentRect: { width: 0 } } as ResizeObserverEntry], {} as ResizeObserver)
+    assert.equal(controller.state.probes.getSnapshot().get('p2'), false)
+    assert.equal(controller.state.dockable.getSnapshot().get(s2), false)
+    assert.equal(controller.state.dockable.getSnapshot().get('s3' as never), false)
+    assert.equal(controller.state.probes.getSnapshot().get('p3'), false)
+
+    probe2(null)
+    controller.dispose()
+  } finally {
+    globalThis.ResizeObserver = origResizeObserver
+  }
 })

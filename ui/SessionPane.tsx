@@ -144,7 +144,7 @@ function localizeError(t: SessionPaneProps['t'], value: unknown, code: unknown) 
 const configCatalogErrors = new Set(['config_mcp_binding_conflict', 'config_resources_unavailable', 'session_config_unsupported', 'config_source_changed'])
 
 
-export function SessionPane({ queueDock, questionComposer, composerControls, onAgentSummary, onRuntimeSummary, target, navigation, startNative, instantHandoff, openDirect, openNative, performanceSettings, submissionSettings, onSession, renderFactorySlot, renderSlot, workspaceSource, engine, engines, engineStatus, engineSource, reloadEngines, diffController, configId, selectDraftConfig, canAutoOpenPlan = false, t }: SessionPaneProps) {
+export function SessionPane({ queueDock, questionComposer, composerControls, onAgentSummary, onRuntimeSummary, target, navigation, startNative, instantHandoff, openDirect, openNative, performanceSettings, submissionSettings, onSession, renderFactorySlot, renderSlot, workspaceSource, engine, engines, engineStatus, engineSource, reloadEngines, diffController, bindDiffTarget, configId, selectDraftConfig, sessionCache, sessionPrefetcher, knownCwd, canAutoOpenPlan = false, t }: SessionPaneProps) {
   const blank = !target.id
   const instantState = useSyncExternalStore(instantHandoff.subscribe, instantHandoff.getSnapshot)
   const [settingsModal, setSettingsModal] = useState<'accounts' | 'configs' | null>(null)
@@ -191,10 +191,17 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const sendWorktree = useMemo(() => createWorktreePrompt(cwd, worktreeBase), [cwd, worktreeBase])
   const preparation = blank && !draftConfigBlocked && prepared?.key === prepKey && prepared.attempt === prepareAttempt ? prepared : null
   const id = target.id ?? preparation?.session?.id
-  const [feed, setFeed] = useState<Session | null>(null)
+  const [feed, setFeed] = useState<Session | null>(() => (
+    target.id ? sessionCache?.get(target.id) ?? sessionPrefetcher?.peekSnapshot(target.id) ?? null : null
+  ))
   const session = feed?.id === id ? feed : preparation?.session ??
     (target.id && prepared?.session?.id === target.id ? prepared.session : null)
-  const [stream, setStream] = useState<{ id:string; phase:'connecting' | 'ready' | 'disconnected' } | null>(null)
+  useEffect(() => {
+    if (feed?.id) sessionCache?.set(feed)
+  }, [feed, sessionCache])
+  const [stream, setStream] = useState<{ id:string; phase:'connecting' | 'ready' | 'disconnected' } | null>(() => (
+    target.id && sessionPrefetcher?.hasReady(target.id) ? { id: target.id, phase: 'ready' } : null
+  ))
   const connection = stream && stream.id === id ? stream.phase : 'connecting'
   const [connectAttempt, setConnectAttempt] = useState(0)
   const composer = navigation.draftFor(target, engine)
@@ -298,7 +305,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const agyReviewRef = useRef<{ approve(artifact: ReviewArtifact): Promise<boolean>; sendFeedback(artifact: ReviewArtifact, note: string): Promise<boolean> }>({ approve: async () => false, sendFeedback: async () => false })
   const [dismissedReviews, setDismissedReviews] = useState<Record<string, Record<string, number>>>({})
   const diffId = blank && !cwd ? undefined : id
-  const diffCwd = diffId ? session?.cwd || (blank ? cwd : diffController?.knownCwd(diffId)) : undefined
+  const diffCwd = diffId ? session?.cwd || (blank ? cwd : knownCwd || diffController?.knownCwd(diffId)) : undefined
 
   reviewInput.current = format => {
     if (!input.current || pending === 'prompt' || stagedCommand || draft.trimStart().startsWith('/')) return false
@@ -352,8 +359,8 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
 
   useEffect(() => {
     if (!id) return
-    setStream({ id, phase: 'connecting' })
-    const source = openEvents(id)
+    const claimed = connectAttempt === 0 ? sessionPrefetcher?.claim(id) ?? null : null
+    const source = claimed ? claimed.source : openEvents(id)
     const replies = createReplyStream<Session>(event => {
       if (event.type === 'snapshot') {
         setStream({ id, phase: 'ready' })
@@ -362,6 +369,21 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
       setFeed(previous => applyEvent(previous?.id === id ? previous : null, event))
       if (event.type === 'done' || event.type === 'error') void navigation.refreshHistory?.()
     })
+    if (claimed) {
+      setStream({ id, phase: claimed.errored ? 'disconnected' : 'ready' })
+      setInvalidEvent(false)
+      replies.push({ type: 'snapshot', data: claimed.snapshot })
+      for (const raw of claimed.buffered) {
+        try {
+          replies.push(JSON.parse(raw))
+        } catch {
+          replies.flush()
+          setInvalidEvent(true)
+        }
+      }
+    } else {
+      setStream({ id, phase: 'connecting' })
+    }
     source.onerror = () => {
       replies.flush()
       setStream({ id, phase: 'disconnected' })
@@ -378,7 +400,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
       source.close()
       replies.cancel()
     }
-  }, [id, connectAttempt, onSession, navigation])
+  }, [id, connectAttempt, onSession, navigation, sessionPrefetcher])
 
   useLayoutEffect(() => {
     setActiveTurn(null)
@@ -469,6 +491,25 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   }, [busy, session?.runStartedAt, id])
   const runStartedAt = busy ? (session?.runStartedAt ?? fallbackStartedAt) : undefined
   const ready = connection === 'ready'
+  const [connectingStale, setConnectingStale] = useState(false)
+  useEffect(() => {
+    if (ready || !session || connection !== 'connecting') {
+      setConnectingStale(false)
+      return
+    }
+    const timer = setTimeout(() => setConnectingStale(true), 300)
+    return () => clearTimeout(timer)
+  }, [ready, session, connection, id])
+  const visualReady = ready || (Boolean(session) && connection === 'connecting' && !connectingStale)
+  const [showConnecting, setShowConnecting] = useState(false)
+  useEffect(() => {
+    if (ready || Boolean(session) || Boolean(preparation?.error) || connection === 'disconnected') {
+      setShowConnecting(false)
+      return
+    }
+    const timer = setTimeout(() => setShowConnecting(true), 250)
+    return () => clearTimeout(timer)
+  }, [ready, session, preparation?.error, connection, id])
   const chatSend = session?.chatSend
   const capabilities = session?.capabilities ?? {}
   const currentEngine = session?.engine ?? (blank ? engine : undefined)
@@ -508,13 +549,19 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     approve: (artifact: ReviewArtifact) => agyReviewRef.current.approve(artifact),
     sendFeedback: (artifact: ReviewArtifact, note: string) => agyReviewRef.current.sendFeedback(artifact, note),
   }), [canActAgyReview, busy, readOnly])
-  useLayoutEffect(() => diffController?.bindTarget(diffId && diffCwd ? {
-    id: diffId,
-    cwd: diffCwd,
-    addReviewToInput: format => reviewInput.current(format),
-    ...(session?.engine === 'agy' ? { reviewArtifacts: agyArtifacts, reviewControl: agyReviewControl } : {}),
-  } : null),
-    [diffController, diffId, diffCwd, session?.engine, agyArtifacts, agyReviewControl])
+  useLayoutEffect(() => {
+    const next: Parameters<typeof diffController.bindTarget>[0] = diffId && diffCwd ? {
+      id: diffId,
+      cwd: diffCwd,
+      addReviewToInput: format => reviewInput.current(format),
+      ...(session?.engine === 'agy' ? { reviewArtifacts: agyArtifacts, reviewControl: agyReviewControl } : {}),
+    } : null
+    if (bindDiffTarget) {
+      bindDiffTarget(next)
+      return
+    }
+    return diffController?.bindTarget(next)
+  }, [diffController, bindDiffTarget, diffId, diffCwd, session?.engine, agyArtifacts, agyReviewControl])
   const commandKey = stagedCommand && `cmd.${stagedCommand}`
   const commandTitle = commandKey && t(commandKey)
   const stagedTitle = commandTitle === commandKey ? null : commandTitle
@@ -776,6 +823,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     }
   }
   const configDisabled = !ready || busy || Boolean(pending)
+  const configVisuallyDisabled = !visualReady || busy || Boolean(pending)
   const autoPreparing = Boolean(id && autoPrepareState.activeId === id)
   const hasModelOptions = Boolean(model || effort || speed)
   const composerReady = session?.composerReady === true
@@ -816,6 +864,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
       : liveConfig.choices
   ), [blank, sessionConfigs, draftEngineId, liveConfig.choices])
   const namedConfigDisabled = blank ? Boolean(pending) || busy : configDisabled || !liveConfig.canSwitch
+  const namedConfigVisuallyDisabled = blank ? Boolean(pending) || busy : configVisuallyDisabled || !liveConfig.canSwitch
   const hasAnyConfigs = useMemo(() => engines.some(item => item.profiles?.some(profile => (profile.sessionConfigs?.length ?? 0) > 0)), [engines])
   const configBlockedReason = resolveSessionConfigBlockedReason({
     blank,
@@ -843,11 +892,11 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     selectedId: selectedConfigId,
     choices: configChoices,
     hasAnyConfigs,
-    disabled: namedConfigDisabled,
+    disabled: namedConfigVisuallyDisabled,
     blockedReason: configBlockedReason,
     change: changeSessionConfig,
     manage: openConfig,
-  }), [selectedConfigId, configChoices, hasAnyConfigs, namedConfigDisabled, configBlockedReason, changeSessionConfig, openConfig])
+  }), [selectedConfigId, configChoices, hasAnyConfigs, namedConfigVisuallyDisabled, configBlockedReason, changeSessionConfig, openConfig])
   const canStartParallel = !blank && capabilities.parallel === true
   const commands = session?.updates?.some(item => item.update?.sessionUpdate === 'available_commands_update')
     ? activity.commands : projectActivity(preparation?.session?.updates ?? []).commands
@@ -961,6 +1010,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     : busy || pending ? 'manualHandoff.sourceBusy'
     : !id || !currentEngine || !(session?.cwd || cwd) ? 'manualHandoff.sourceUnavailable'
     : !canCreateRequestId() ? 'request.randomUnavailable' : ''
+  const visualManualSendBlocked = !ready && visualReady && manualSendBlocked === 'connecting' ? '' : manualSendBlocked
   const openManualHandoff: ComponentProps<typeof ManualHandoffAction>['open'] = request => {
     if (manualSendBlocked) return
     setManualHandoffRequest({
@@ -1018,8 +1068,14 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   const currentAccountLabel = displayedAccount?.label || displayedAccount?.account
   const currentConfigName = resolveSessionConfigDisplayName(selectedConfigId, configChoices)
   const currentPeers = chatSend?.peers
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!blank && id && session) {
+      sessionCache?.setMeta({
+        id, engine: session.engine, cwd: session.cwd, title: session.title,
+        parentId: session.parentId, handoffFrom: session.handoffFrom, handoffContext: session.handoffContext,
+        accountLabel: currentAccountLabel, configId: selectedConfigId, configName: currentConfigName,
+        peers: currentPeers,
+      })
       onSession({
         id, engine: session.engine, cwd: session.cwd, title: session.title,
         parentId: session.parentId, handoffFrom: session.handoffFrom, handoffContext: session.handoffContext,
@@ -1030,18 +1086,18 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     }
   }, [blank, id, session?.engine, session?.cwd, session?.title, session?.parentId,
     session?.handoffFrom, session?.handoffContext, currentAccountLabel, selectedConfigId, currentConfigName,
-    sessionConfigControl, currentPeers, openConfig, openMcp, onSession])
+    sessionConfigControl, currentPeers, openConfig, openMcp, onSession, sessionCache])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!blank && id) onAgentSummary({ id, agents, ready, error: connectionError })
   }, [blank, id, agents, ready, connectionError, onAgentSummary])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!blank && id && onRuntimeSummary) {
       onRuntimeSummary({
         id,
         tools: runtimeTools.tools,
-        ready,
+        ready: visualReady,
         busy,
         pending,
         readOnly,
@@ -1049,7 +1105,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
         stop: busy && ready && !stopBlocked ? stopCurrentTurn : null,
       })
     }
-  }, [blank, id, runtimeTools.tools, busy, ready, pending, readOnly, stopBlocked, nativeConflict, stopCurrentTurn, onRuntimeSummary])
+  }, [blank, id, runtimeTools.tools, busy, ready, visualReady, pending, readOnly, stopBlocked, nativeConflict, stopCurrentTurn, onRuntimeSummary])
 
   const resolvedActiveTurn = (followingTail ? null : activeTurn) ?? turnItems.at(-1)?.turn ?? null
   const showLiveActivity = hasLiveActivity && (transcriptPolicyState.stepGrouping !== 'collapsed' || transcriptPolicyState.liveProcessDetail)
@@ -1112,7 +1168,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
           usageAction={footer?.usage ? <TurnUsagePanel usage={footer.usage} t={t} /> : null}
           extraActions={<>
             {sendIndex !== undefined && <ManualHandoffAction message={allMessages[sendIndex]}
-              messageIndex={sendIndex} sourceSessionId={id} blockedReason={manualSendBlocked && t(manualSendBlocked)}
+              messageIndex={sendIndex} sourceSessionId={id} blockedReason={visualManualSendBlocked && t(visualManualSendBlocked)}
               open={openManualHandoff} t={t} />}
             {id && currentEngine && renderSlot?.(directChatMessageActionsSlot, {
               sessionId: id, engine: currentEngine, cwd: session?.cwd || cwd,
@@ -1182,7 +1238,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
               ? turnReplyIndices(turn, allMessages, 'final')
               : null
             const actions = turnMessageActions(turn, allMessages, presentation, range.start, replies)
-            const fork = forkTranscriptReply(session, turn, actions, { ready, pending, historical: turnIndex < transcriptTurns.length - 1 })
+            const fork = forkTranscriptReply(session, turn, actions, { ready: visualReady, pending, historical: turnIndex < transcriptTurns.length - 1 })
             const firstAssistant = turn.assistantIndices.find(i => inTranscriptRange(i, range) && (!replies || replies.has(i)))
             const activitySummary = presentation.liveGroup ? turnActivitySummary(turn, allMessages) : null
             const summary = activitySummary?.tools
@@ -1572,12 +1628,12 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
             {otherOptions.map(option => <ConfigMenu nativeComposerHooks={nativeComposerHooks} key={option.id} option={option} change={changeConfig}
               open={option.category === 'mode' ? modeMenuOpen : undefined}
               onOpenChange={option.category === 'mode' ? setModeMenuOpen : undefined}
-              disabled={configDisabled} t={t} />)}
+              disabled={configVisuallyDisabled} t={t} />)}
             {modeOption && planMode.active && (() => {
               const exitTarget = lastNonPlanModeRef.current.get(planModeSessionKey) ?? planMode.fallbackValue
               return <button type="button" className="dchat-plan-chip"
                 aria-label={t('planMode.exitAria')} title={t('planMode.exitTitle')}
-                disabled={configDisabled || !exitTarget}
+                disabled={configVisuallyDisabled || !exitTarget}
                 onClick={() => { if (exitTarget) void changeConfig(modeOption.id, exitTarget) }}>
                 <span className="dchat-plan-chip-glyph" aria-hidden="true">
                   <IconPlanOutlineRegular size={14} className="dchat-plan-chip-rest" />
@@ -1587,7 +1643,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
               </button>
             })()}
             {displayedAccount && <SessionAccount engine={currentEngine} account={displayedAccount}
-              disabled={blank ? Boolean(pending) || busy : configDisabled || readOnly}
+              disabled={blank ? Boolean(pending) || busy : configVisuallyDisabled || readOnly}
               change={id => blank ? selectDraftProfile(engine, id) : perform('account', { profileId: id })}
               manage={() => setSettingsModal('accounts')}
               sessionConfig={sessionConfigControl}
@@ -1642,7 +1698,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
               refreshModels={id && capabilities.refreshModels ? force => sessionAction(id,'refresh-models',{force}) : undefined}
               controls={controls} model={model} effort={effort} speed={speed} commands={teamCommands}
               chooseCommand={commandPicker.stageNative} change={changeModel} triggerRef={modelTriggerRef}
-              disabled={configDisabled} t={t} /> :
+              disabled={configVisuallyDisabled} t={t} /> :
               !readOnly && !connectionError && !draftConfigBlocked && (ready
                 ? <Button size="sm" className="dchat-option-trigger" title={t('model.reload')}
                     aria-label={t('model.reload')} disabled={configDisabled || autoPreparing}
@@ -1654,7 +1710,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
                       ? <><StateDot state="ongoing" /><span>{t('model.loading')}</span></>
                       : <><IconDataOutlineRegular size={16} /><span>{t('model.pending')}</span></>}
                   </Button>
-                : <span className="dchat-status" role="status"><StateDot state="ongoing" />{t('connecting')}</span>)}
+                : showConnecting ? <span className="dchat-status" role="status"><StateDot state="ongoing" />{t('connecting')}</span> : null)}
             {promptBusy && (!hasDraft || waitingForSteer) ? <button type="button" className={inputLayout.primary + ' dchat-send'}
               title={t('stop.current')} aria-label={t('stop.current')}
               disabled={!ready || stopBlocked} onClick={() => perform('cancel')}>
@@ -1681,7 +1737,7 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
       })()}
       <div className={inputLayout.dock + ' dchat-session-footer'}>
         {(needsEngine || readOnly) && displayedAccount && <SessionAccount engine={currentEngine} account={displayedAccount}
-          disabled={blank ? Boolean(pending) || busy : configDisabled || readOnly}
+          disabled={blank ? Boolean(pending) || busy : configVisuallyDisabled || readOnly}
           change={id => blank ? selectDraftProfile(engine, id) : perform('account', { profileId: id })}
           manage={() => setSettingsModal('accounts')}
           sessionConfig={sessionConfigControl} t={t} />}

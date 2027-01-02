@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { Button, IconChevronLeftOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import chatLayout from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/ChatView.module.css'
 import { ConversationWidthControls } from '@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationWidthControls.tsx'
@@ -20,6 +22,19 @@ import { describeTool } from './TranscriptActivity.tsx'
 import { ConversationHeader } from '@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationHeader.tsx'
 import type { Metadata, RuntimeSummary } from './chat-panel.ts'
 import type { DirectChatProps } from './chat-panel.ts'
+import type { SessionSummary } from './chat-api.mts'
+
+const emptyHistory: { byCwd: ReadonlyMap<string, readonly SessionSummary[]> } = { byCwd: new Map() }
+const subscribeNoop = () => () => {}
+const readEmptyHistory = () => emptyHistory
+
+function findHistoryRow(byCwd: ReadonlyMap<string, readonly SessionSummary[]>, id: string): SessionSummary | undefined {
+  for (const rows of byCwd.values()) {
+    const found = rows.find(row => row.id === id)
+    if (found) return found
+  }
+  return undefined
+}
 
 // The native header reads only blank/defined state before rendering its two slots.
 const ChatHeader = ConversationHeader as ComponentType<{
@@ -35,6 +50,7 @@ const RIGHTBAR_DEFAULT_RATIO = 0.45
 const RIGHTBAR_MAX_RATIO = 0.7
 const RIGHTBAR_CENTER_MIN = 360
 const RIGHTBAR_WIDTH_KEY = 'dsh-direct-chat.rightbar-width'
+const COLD_SWITCH_HOLD_MS = 150
 
 function clampRightbarWidth(width: number, maxWidth = 1200) {
   return Math.min(maxWidth, Math.max(RIGHTBAR_MIN, Math.round(width)))
@@ -60,11 +76,48 @@ function readDraftConfigs(): Record<string, unknown> {
   } catch { return {} }
 }
 
-export function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, renderFactorySlot, renderSlot, useContextMenu, workspaceSource, hostHome, environmentsSource, unavailableDirectoriesSource, checkFolders, editWorkspace, engineSource, diffController, renderRightbar, performanceSettings, submissionSettings, queueDock, questionComposer, composerControls, statusStore, nativeFailures, nativeSessions, useSessions, useSessionStatus, useWorkspaces, useWorkspaceAccess, useRemoteAccess, usePanelInfo, openDirect, openNative, t }: DirectChatProps) {
+export function DirectChat({ bloomSwitcher, navigation, startNative, instantHandoff, renderFactorySlot, renderSlot, useContextMenu, workspaceSource, hostHome, environmentsSource, unavailableDirectoriesSource, checkFolders, editWorkspace, engineSource, history, sessionCache, sessionPrefetcher, panelController: injectedPanelController, diffController, renderRightbar, performanceSettings, submissionSettings, queueDock, questionComposer, composerControls, statusStore, nativeFailures, nativeSessions, useSessions, useSessionStatus, useWorkspaces, useWorkspaceAccess, useRemoteAccess, usePanelInfo, openDirect, openNative, t }: DirectChatProps) {
   useVisualViewportSync()
   const BloomSwitcher = useSyncExternalStore(bloomSwitcher.subscribe, bloomSwitcher.getSnapshot)
-  const target = useSyncExternalStore(navigation.subscribe, navigation.getSnapshot)
+  const navTarget = useSyncExternalStore(navigation.subscribe, navigation.getSnapshot)
+  const [presented, setPresented] = useState(navTarget)
+  const canSwapImmediately = !sessionPrefetcher
+    || presented === navTarget
+    || presented.id === navTarget.id
+    || !navTarget.id
+    || !presented.id
+    || Boolean(sessionCache?.get(navTarget.id))
+    || sessionPrefetcher.hasReady(navTarget.id)
+  if (canSwapImmediately && presented !== navTarget) setPresented(navTarget)
+  const target = canSwapImmediately ? navTarget : presented
+  useEffect(() => {
+    if (canSwapImmediately || !sessionPrefetcher || !navTarget.id) return
+    const prefetchId = navTarget.id
+    let active = true
+    const commit = () => {
+      if (!active) return
+      active = false
+      setPresented(current => current === navTarget ? current : navTarget)
+    }
+    const timer = setTimeout(() => {
+      if (!sessionPrefetcher.hasReady(prefetchId)) sessionPrefetcher.cancel(prefetchId)
+      commit()
+    }, COLD_SWITCH_HOLD_MS)
+    void sessionPrefetcher.prefetch(prefetchId).then(() => {
+      clearTimeout(timer)
+      commit()
+    }, () => {
+      clearTimeout(timer)
+      commit()
+    })
+    return () => {
+      active = false
+      clearTimeout(timer)
+      if (navigation.getSnapshot().id !== prefetchId) sessionPrefetcher.cancel(prefetchId)
+    }
+  }, [canSwapImmediately, sessionPrefetcher, navTarget, navigation])
   const { engines, status: engineStatus } = useSyncExternalStore(engineSource.subscribe, engineSource.getSnapshot)
+  const historyState = useSyncExternalStore(history?.subscribe ?? subscribeNoop, history?.getSnapshot ?? readEmptyHistory)
   const [draftConfigs, setDraftConfigs] = useState(readDraftConfigs)
   const selectDraftConfig = (engine: string | undefined, cwd: string | undefined, configId: string) => {
     const key = draftConfigKey(engine, cwd, target.groupId && sameCwd(target.cwd ?? '', cwd ?? '') ? target.groupId : undefined)
@@ -85,8 +138,27 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
   const [runtimeSummary, setRuntimeSummary] = useState<RuntimeSummary | null>(null)
   const shellRef = useRef<HTMLDivElement>(null)
   const [shellWidth, setShellWidth] = useState(() => typeof window !== 'undefined' ? window.innerWidth : 1200)
-  const panelController = useMemo(() => createDirectSessionPanelController(), [])
-  useEffect(() => () => panelController.dispose(), [panelController])
+  const localPanelController = useMemo(
+    () => injectedPanelController ? null : createDirectSessionPanelController(),
+    [injectedPanelController],
+  )
+  const panelController = injectedPanelController ?? localPanelController!
+  useEffect(() => {
+    if (!localPanelController) return
+    return () => localPanelController.dispose()
+  }, [localPanelController])
+  const diffReleaseRef = useRef<(() => void) | null>(null)
+  const bindDiffTarget = useCallback((next: Parameters<typeof diffController.bindTarget>[0]) => {
+    diffReleaseRef.current = diffController.bindTarget(next)
+  }, [diffController])
+  useEffect(() => () => {
+    diffReleaseRef.current?.()
+    diffReleaseRef.current = null
+  }, [diffController])
+  const panelPinned = useSyncExternalStore(
+    panelController.state.visibility.subscribe,
+    () => panelController.state.visibility.getSnapshot().pinned,
+  )
   const [rightbarWidth, setRightbarWidth] = useState(readSavedRightbarWidth)
   const [draggingSplit, setDraggingSplit] = useState(false)
   const dragOriginRef = useRef<{ x: number; width: number } | null>(null)
@@ -141,7 +213,26 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
     try { localStorage.setItem(RIGHTBAR_WIDTH_KEY, String(latestRightbarWidthRef.current)) } catch {}
   }
 
-  const current = metadata?.id === target.id ? metadata : null
+  const current: Metadata | null = useMemo(() => {
+    if (!target.id) return null
+    if (metadata?.id === target.id) return metadata
+    const cachedMeta = sessionCache?.getMeta(target.id)
+    const historyRow = findHistoryRow(historyState.byCwd, target.id)
+    if (!cachedMeta && !historyRow) return null
+    return {
+      id: target.id,
+      engine: cachedMeta?.engine ?? historyRow?.engine ?? '',
+      cwd: cachedMeta?.cwd ?? historyRow?.cwd ?? '',
+      title: cachedMeta?.title || historyRow?.title || '',
+      parentId: cachedMeta?.parentId ?? historyRow?.parentId,
+      handoffFrom: cachedMeta?.handoffFrom,
+      handoffContext: cachedMeta?.handoffContext,
+      accountLabel: cachedMeta?.accountLabel,
+      configId: cachedMeta?.configId,
+      configName: cachedMeta?.configName,
+      peers: cachedMeta?.peers,
+    }
+  }, [target.id, metadata, sessionCache, historyState.byCwd])
   const currentAgents = agentSummary?.id === target.id ? agentSummary : null
   const currentRuntime = runtimeSummary?.id === target.id ? runtimeSummary : null
   const engine = engineStatus === 'ready' && !engines.some(item => item.id === target.engine && item.status?.installed !== false)
@@ -154,7 +245,11 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
     parent.current = current
     navigation.open(id)
   }, [current, navigation])
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!target.id) return
+    return panelController.hub.hold(brandString<SessionId>(target.id))
+  }, [panelController, target.id])
+  useLayoutEffect(() => {
     panelController.syncLabels(t)
     if (!target.id) return
     panelController.syncSessionData(target.id, {
@@ -226,10 +321,15 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
     }
   }, [column, scroller, target.id])
   // The transition must be present when the grid track changes, before a
-  // child layout effect can measure the new width. Don't animate resizes.
-  const [split, setSplit] = useState({ open: showSplitPane, width: shellWidth, moving: false })
-  if (split.open !== showSplitPane || split.width !== shellWidth) {
-    setSplit({ open: showSplitPane, width: shellWidth, moving: split.width === shellWidth })
+  // child layout effect can measure the new width. Don't animate resizes or session switches.
+  const [split, setSplit] = useState({ open: showSplitPane, width: shellWidth, sessionId: target.id, moving: false })
+  if (split.open !== showSplitPane || split.width !== shellWidth || split.sessionId !== target.id) {
+    setSplit({
+      open: showSplitPane,
+      width: shellWidth,
+      sessionId: target.id,
+      moving: split.width === shellWidth && split.sessionId === target.id && split.open !== showSplitPane,
+    })
   }
   useEffect(() => {
     if (!split.moving) return
@@ -285,7 +385,8 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
           if (name === 'conversation.session.header') return headerActions
           return null
         }} />
-      <div ref={setColumn} className={conversationLayout.body} data-conversation-region="chat" data-conversation-content="" data-conversation-variant="main">
+      <div ref={setColumn} className={conversationLayout.body} data-conversation-region="chat" data-conversation-content="" data-conversation-variant="main"
+        data-session-panel-reserve={panelPinned && target.id ? '' : undefined}>
         <div ref={setScroller} className={conversationLayout.scrollBody + ' dchat-scroll-body'}>
           <div className="dchat-panel-frame">
             {target.id && <div className={chatLayout.asideSlot} data-chat-aside="">
@@ -300,8 +401,9 @@ export function DirectChat({ bloomSwitcher, navigation, startNative, instantHand
                 diffController={diffController} t={t} />
             </div>}
             <SessionPane key={target.key ?? target.id ?? target.engine} target={target} navigation={navigation} startNative={startNative} instantHandoff={instantHandoff} openDirect={openDirect} openNative={openNative} performanceSettings={performanceSettings} submissionSettings={submissionSettings}
-              engine={engine} engines={engines} engineStatus={engineStatus} engineSource={engineSource} reloadEngines={engineSource.refresh} diffController={diffController} canAutoOpenPlan={canShowSplit}
+              engine={engine} engines={engines} engineStatus={engineStatus} engineSource={engineSource} reloadEngines={engineSource.refresh} diffController={diffController} bindDiffTarget={bindDiffTarget} canAutoOpenPlan={canShowSplit}
               configId={draftConfigId} selectDraftConfig={selectDraftConfig}
+              sessionCache={sessionCache} sessionPrefetcher={sessionPrefetcher} knownCwd={current?.cwd}
               queueDock={queueDock} questionComposer={questionComposer} composerControls={composerControls} onAgentSummary={setAgentSummary} onRuntimeSummary={setRuntimeSummary} onSession={setMetadata}
               renderFactorySlot={renderFactorySlot} renderSlot={renderSlot} workspaceSource={workspaceSource} t={t} />
           </div>

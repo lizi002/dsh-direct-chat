@@ -43,12 +43,15 @@ import { writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
 import { nativeDirectoryDownloadMenu, nativeWorkspaceDownloadMenu, workspaceEntryMenu } from './workspace-entry-menu.mts'
 import { installNativeFolderJump } from './native-folder-nav.mts'
 import { DirectChat } from './DirectChat.tsx'
-import { clearNativeHandoff, listEngines } from './chat-api.mts'
+import { clearNativeHandoff, listEngines, openEvents } from './chat-api.mts'
 import { ChatSendCollaborationBar, NativeChatSendApproval } from './ChatSend.tsx'
 import { createNativeSessionMentions, NativeSessionMention } from './NativeSessionMention.tsx'
 import { createEngineCatalog } from './engine-catalog.mts'
 import { createDirectStatusStore } from './direct-status-store.mts'
 import { createNavigation } from './navigation.mts'
+import { createSessionSnapshotCache } from './session-cache.mts'
+import { createSessionPrefetcher } from './session-prefetch.mts'
+import { createDirectSessionPanelController } from './direct-session-panel.mts'
 import { configureHostIntegration } from './host-integration.mts'
 import { createComposerControls } from './composer-controls.ts'
 import { claudeStyle } from './skins/claude-style.ts'
@@ -162,7 +165,15 @@ export function apply(ctx: Context) {
       return isBloomSwitcher(component) ? component : null
     },
   }
-  const navigation = createNavigation(history.refresh)
+  const sessionCache = createSessionSnapshotCache()
+  const sessionPrefetcher = createSessionPrefetcher({ openEvents, cache: sessionCache })
+  const panelController = createDirectSessionPanelController()
+  ctx.effect(() => () => sessionPrefetcher.dispose(), 'direct-chat: dispose session prefetcher')
+  ctx.effect(() => () => panelController.dispose(), 'direct-chat: dispose session panel controller')
+  const navigation = createNavigation(history.refresh, undefined, ids => {
+    sessionCache.evict(ids)
+    for (const id of ids) sessionPrefetcher.cancel(id)
+  })
   const archiveListeners = new Set<Listener>()
   let archiveSnapshot: ArchiveRequest | null = null
   const archiveRequest = {
@@ -319,8 +330,8 @@ export function apply(ctx: Context) {
   }
   const openDirect = (id: string) => {
     nativeGroupDraftSource.cancel()
-    ctx.layout.selectPanel(mainPanelId)
     navigation.open(id)
+    ctx.layout.selectPanel(mainPanelId)
   }
   const openHandoff = (source: HandoffRequest, engine: string, id: string, alreadyOpen = false) => openHandoffWithDraft(
     nativeDraft.draft, navigation, source, engine, id, alreadyOpen ? undefined : engine === 'native' ? openNative : openDirect,
@@ -410,7 +421,7 @@ export function apply(ctx: Context) {
       [directChatToolCardSlot]: { kind: 'list', scope: 'root' },
       [directChatComposerActionsSlot]: { kind: 'list', scope: 'root', inline: true },
     },
-    inject: () => ({ ...sessionPetProps(), navigation, startNative, instantHandoff, workspaceSource,
+    inject: () => ({ ...sessionPetProps(), navigation, startNative, instantHandoff, workspaceSource, history, sessionCache, sessionPrefetcher, panelController,
       hostHome: ctx.get('remote')?.$host.home, environmentsSource: ctx.workspaces.environments,
       unavailableDirectoriesSource: ctx.workspaces.unavailableDirectories,
       checkFolders: (resources: readonly EnvironmentResource[]) => { void ctx.workspaces.checkResources(resources) },

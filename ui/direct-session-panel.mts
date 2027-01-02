@@ -9,8 +9,10 @@ import {
 } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/activities.ts'
 import { islandSource } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/island.ts'
 import { en as panelEn, zh as panelZh, type NS as PanelNS, type SessionPanelKey } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/locales.ts'
-import { SessionPanelState } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/visibility.ts'
-import type { SessionPanelSection } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/slots.ts'
+import { PINNED_STORAGE_KEY } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/visibility.ts'
+import type {
+  SessionPanelDockable, SessionPanelProbes, SessionPanelSection, SessionPanelVisibility,
+} from '@deepseek-ai/dsh-client-ui-session-panel/src/client/slots.ts'
 
 export const ENVIRONMENT_SECTION_ID = 'environment'
 
@@ -110,22 +112,18 @@ export function jobActivityItems(
     const statusKey = runningJobStatus(tool)
     const status = JOB_STATUS_MAP[statusKey]
     const described = describeTool(tool, t)
-    const label = described.command || described.summary || described.title || t('permission.tool')
+    const label = described.summary || described.command || described.title || t('permission.tool')
     const exitCode = described.execution?.exitCode
+    const hasNonZeroExit = typeof exitCode === 'number' && Number.isSafeInteger(exitCode) && exitCode !== 0
     const location = described.locations[0]?.path ?? described.locations[0]?.uri
     const time = status === 'running'
-      ? null
-      : typeof exitCode === 'number' && Number.isSafeInteger(exitCode)
-        ? t('activity.exitCode', { code: exitCode })
+      ? undefined
+      : status === 'failed' && hasNonZeroExit
+        ? t('sessionPanel.jobExitShort', { code: exitCode })
         : null
-    const description = [
-      described.detailedCommand && described.command ? described.command : null,
-      location,
-    ].filter((line): line is string => Boolean(line))
+    const description = [location].filter((line): line is string => Boolean(line))
     const stop = runtimeSummary ? stopForRunningJob(runtimeSummary, tool) : undefined
-    const statusText = typeof exitCode === 'number' && Number.isSafeInteger(exitCode) && exitCode !== 0
-      ? t('activity.exitCode', { code: exitCode })
-      : undefined
+    const statusText = hasNonZeroExit ? t('activity.exitCode', { code: exitCode }) : undefined
     return {
       id: jobItemId(tool, index),
       status,
@@ -135,7 +133,7 @@ export function jobActivityItems(
       action: { kind: 'expand' },
       onStop: stop,
       details: {
-        title: null,
+        title: label,
         statusText,
         description: description.length ? description : undefined,
       },
@@ -182,8 +180,186 @@ type SessionDataInput = {
   t: Translate
 }
 
+function makeStickyMap<K, V>(base: ReadonlyMap<K, V>, fallback: V | undefined): ReadonlyMap<K, V> {
+  if (fallback === undefined) return base
+  return {
+    get size() { return base.size },
+    has: (key: K) => base.has(key),
+    get: (key: K) => base.has(key) ? base.get(key) : fallback,
+    forEach: (callbackfn, thisArg) => base.forEach(callbackfn, thisArg),
+    entries: () => base.entries(),
+    keys: () => base.keys(),
+    values: () => base.values(),
+    [Symbol.iterator]: () => base[Symbol.iterator](),
+  }
+}
+
+/**
+ * Drop-in replacement for SessionPanelState that measures dock probes synchronously
+ * on attach and retains the last observed viewport fit across keyed session switches.
+ */
+function createDirectPanelState() {
+  const pinned = createSnapshotStore<unknown>(true, { persist: { name: PINNED_STORAGE_KEY } })
+  const overlay = createSnapshotStore<SessionId | null>(null)
+  const room = createSnapshotStore<SessionPanelDockable>(new Map())
+  const fits = createSnapshotStore<SessionPanelProbes>(new Map())
+  const owners = new Map<string, SessionId>()
+  const detachers = new Set<() => void>()
+  const probeListeners = new Set<() => void>()
+  const roomListeners = new Set<() => void>()
+  let lastKnownFits: boolean | undefined
+  let currentVisibility: SessionPanelVisibility = { pinned: pinned.getSnapshot() !== false, overlay: null }
+  let stickyFitsView: ReadonlyMap<string, boolean> = makeStickyMap(fits.getSnapshot(), undefined)
+  let stickyRoomView: ReadonlyMap<SessionId, boolean> = makeStickyMap(room.getSnapshot(), undefined)
+  let unfollow: () => void = () => {}
+
+  const visibility: ObservableSnapshot<SessionPanelVisibility> = {
+    getSnapshot: () => {
+      const nextPinned = pinned.getSnapshot() !== false
+      const nextOverlay = overlay.getSnapshot()
+      if (nextPinned !== currentVisibility.pinned || nextOverlay !== currentVisibility.overlay) {
+        currentVisibility = { pinned: nextPinned, overlay: nextOverlay }
+      }
+      return currentVisibility
+    },
+    subscribe: listener => {
+      const offPinned = pinned.subscribe(listener)
+      const offOverlay = overlay.subscribe(listener)
+      return () => { offPinned(); offOverlay() }
+    },
+  }
+
+  const probes: ObservableSnapshot<SessionPanelProbes> = {
+    getSnapshot: () => stickyFitsView,
+    subscribe: listener => {
+      probeListeners.add(listener)
+      return () => { probeListeners.delete(listener) }
+    },
+  }
+
+  const dockable: ObservableSnapshot<SessionPanelDockable> = {
+    getSnapshot: () => stickyRoomView,
+    subscribe: listener => {
+      roomListeners.add(listener)
+      return () => { roomListeners.delete(listener) }
+    },
+  }
+
+  const stopFollowing = () => {
+    unfollow()
+    unfollow = () => {}
+  }
+
+  const closeOverlay = (sessionId: SessionId) => {
+    if (overlay.getSnapshot() === sessionId) setOverlay(null)
+  }
+
+  const setOverlay = (sessionId: SessionId | null) => {
+    stopFollowing()
+    overlay.set(sessionId)
+    if (sessionId === null) return
+    const check = () => {
+      if (room.getSnapshot().get(sessionId) !== false) closeOverlay(sessionId)
+    }
+    unfollow = dockable.subscribe(check)
+  }
+
+  const report = (sessionId: SessionId, probe: string, value: boolean | null, rememberFit = false) => {
+    const prevLast = lastKnownFits
+    if (rememberFit && value !== null) lastKnownFits = value
+    const prevFits = fits.getSnapshot()
+    let fitsChanged = false
+    if (prevFits.get(probe) !== (value ?? undefined)) {
+      const next = new Map(prevFits)
+      if (value === null) {
+        next.delete(probe)
+        owners.delete(probe)
+      } else {
+        next.set(probe, value)
+        owners.set(probe, sessionId)
+      }
+      fits.set(next)
+      fitsChanged = true
+    }
+    if (fitsChanged || prevLast !== lastKnownFits) {
+      stickyFitsView = makeStickyMap(fits.getSnapshot(), lastKnownFits)
+      for (const listener of [...probeListeners]) listener()
+    }
+
+    let any: boolean | undefined
+    const latestFits = fits.getSnapshot()
+    for (const [id, owner] of owners) {
+      if (owner === sessionId) any = any === true || latestFits.get(id) === true
+    }
+    const prevRoom = room.getSnapshot()
+    let roomChanged = false
+    if (prevRoom.get(sessionId) !== any) {
+      const next = new Map(prevRoom)
+      if (any === undefined) next.delete(sessionId)
+      else next.set(sessionId, any)
+      room.set(next)
+      roomChanged = true
+    }
+    if (roomChanged || prevLast !== lastKnownFits) {
+      stickyRoomView = makeStickyMap(room.getSnapshot(), lastKnownFits)
+      for (const listener of [...roomListeners]) listener()
+    }
+  }
+
+  const attach = (sessionId: SessionId, probe: string, element: HTMLElement): () => void => {
+    const rectWidth = typeof element.getBoundingClientRect === 'function' ? element.getBoundingClientRect().width : 0
+    const initialFits = rectWidth >= 1
+    report(sessionId, probe, initialFits, initialFits)
+    const measure: ResizeObserverCallback = entries => {
+      for (const entry of entries) report(sessionId, probe, entry.contentRect.width >= 1, true)
+    }
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
+    observer?.observe(element)
+    const detach = () => {
+      if (!detachers.delete(detach)) return
+      observer?.disconnect()
+      report(sessionId, probe, null, false)
+    }
+    detachers.add(detach)
+    return detach
+  }
+
+  return {
+    visibility,
+    dockable,
+    probes,
+    lastKnownFits: () => lastKnownFits === true,
+    readProbeFits: (probe: string) => stickyFitsView.get(probe) === true,
+    readSessionDockable: (sessionId: SessionId) => stickyRoomView.get(sessionId),
+    createProbeRef(sessionId: SessionId, probe: string) {
+      let detach: (() => void) | undefined
+      return (element: HTMLElement | null) => {
+        detach?.()
+        detach = element === null ? undefined : attach(sessionId, probe, element)
+      }
+    },
+    toggle(sessionId: SessionId) {
+      const isDockable = stickyRoomView.get(sessionId) ?? lastKnownFits
+      if (isDockable === undefined) return
+      if (isDockable) {
+        pinned.set(!visibility.getSnapshot().pinned)
+        setOverlay(null)
+        return
+      }
+      setOverlay(overlay.getSnapshot() === sessionId ? null : sessionId)
+    },
+    closeOverlay,
+    dispose() {
+      stopFollowing()
+      for (const detach of [...detachers]) detach()
+      probeListeners.clear()
+      roomListeners.clear()
+    },
+  }
+}
+
 export function createDirectSessionPanelController() {
-  const state = new SessionPanelState()
+  const state = createDirectPanelState()
   const hub = new SessionPanelActivityHub()
   const storedOrder = createSnapshotStore<unknown>([], { persist: { name: SECTION_ORDER_STORAGE_KEY } })
 
