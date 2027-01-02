@@ -1,7 +1,7 @@
 export type ChatSendGrant = { id: string; title: string; engine: string; cwd: string }
 export type ChatSendTarget = ChatSendGrant & { busy: boolean }
 
-export type ChatSendPeerState = 'running' | 'done' | 'error' | 'idle'
+export type ChatSendPeerState = 'running' | 'done' | 'interrupted' | 'error' | 'idle'
 export type ChatSendPeer = {
   id: string
   targetId: string
@@ -11,6 +11,9 @@ export type ChatSendPeer = {
   state: ChatSendPeerState
   canReturn: boolean
   autoReturn?: boolean
+  autoReturned?: boolean
+  autoReturnError?: string
+  canToggleAutoReturn?: boolean
   lastSentAt: number
 }
 
@@ -39,6 +42,7 @@ export type ChatSendAction = { sourceSessionId: string } & (
   | { action: 'cancel'; requestId: string }
   | { action: 'revoke'; grantId: string }
   | { action: 'return'; peerId: string }
+  | { action: 'autoReturn'; peerId: string; enabled: boolean }
 )
 
 export type ChatSendDraft = { text?: string; selectedId?: string; autoReturn?: boolean }
@@ -97,6 +101,29 @@ export function chatSendErrorMessage(reason: unknown, t: (key: string) => string
   if (code === 'handoff_target_conflict') return t('manualHandoff.targetConflict')
   const message = code ? t(code) : ''
   return message && message !== code ? message : t('request.failed')
+}
+
+export function chatSendAutoReturnErrorText(reason: string, t: (key: string) => string): string {
+  if (reason === 'handoff_target_busy') return t('manualHandoff.targetBusy')
+  if (reason === 'handoff_target_conflict') return t('manualHandoff.targetConflict')
+  const message = reason ? t(reason) : ''
+  if (message && message !== reason) return message
+  return reason.trim() || t('request.failed')
+}
+
+export function petChatSendPayload(
+  req: Pick<ChatSendStatusItem, 'sourceSessionId' | 'id' | 'text'>,
+  target: Pick<ChatSendTarget, 'id' | 'engine'>,
+  autoReturnEnabled = readAutoReturnPreference(),
+): ChatSendAction {
+  return {
+    sourceSessionId: req.sourceSessionId,
+    requestId: req.id,
+    action: 'send',
+    targetSessionId: target.id,
+    text: req.text,
+    ...(autoReturnEnabled && target.engine !== 'native' ? { autoReturn: true } : {}),
+  }
 }
 
 export function canPetSendDirectly(request: Pick<ChatSendStatusItem, 'pinned' | 'targets' | 'textTruncated'>): boolean {

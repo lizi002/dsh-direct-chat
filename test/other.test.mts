@@ -1055,7 +1055,7 @@ async function codexSteeringTurn(t: TestContext) {
       discardQueueFiles() {}, queuedAttachments: () => [],
     },
     open: async () => turnAdapter, release() {}, releaseUnconfirmed() {}, requireWritable() {}, canDrain: () => false,
-    resolvePrompt() {}, reviewArtifacts: () => [], refreshEngine: async () => {}, refreshAfterTurn() {}, scheduleRelease() {},
+    resolvePrompt() {}, reviewArtifacts: () => [], syncNativeTitle: async () => {}, refreshAfterTurn() {}, scheduleRelease() {},
     prepareHistory() {}, shareSettledHistory() {}, save() {}, taskState() {}, broadcastGlobalStatus() {}, snapshot: () => ({}),
     emit() {}, finishActivity() {}, settlePendingQuestions: () => false,
     broadcast(_, type, data) {

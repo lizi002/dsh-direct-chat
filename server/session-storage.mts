@@ -34,7 +34,7 @@ export type SessionRecord = {
   capabilities?: { update: TranscriptUpdate }[]; capabilitiesMedia?: EngineSession['capabilities']; composerCapabilitiesVersion?: number
   dshProfileName?: string; dshModel?: string; dshReasoningEffort?: string
   imported?: boolean; hasWebTurns?: boolean; remoteId?: string; previousRemoteIds?: string[]; resumable?: boolean
-  nativeParent?: string; nativeTitle?: string; nativeRenamed?: boolean; nativeTailStart?: number
+  nativeParent?: string; nativeTitle?: string; nativeRenamed?: boolean; pendingNativeTitle?: string; nativeTailStart?: number
   archived?: boolean; sourceModified?: number; transcriptVersion?: number; historyNotice?: string
   agyHistoryProfileId?: string; agyReviewDismissedAt?: number; claudeTerminalTail?: { since: number; start: number; modified: number }
   parentId?: string; isChild?: boolean; requestId?: string; taskStatus?: string; taskDetail?: string

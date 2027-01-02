@@ -581,6 +581,9 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
     if (mode!==undefined && mode!=='local') throw reject(400,'Unknown rename mode')
     if (supported==='local' && mode==='local') {
       storePreferences(record.id,{...preferences.get(record.id),title})
+      const live=sessions.get(record.id)
+      if (live?.clients.size) broadcast(live,'snapshot',snapshot(live))
+      chatSend.refreshTitles([record.id,changeKey(record)])
       return {title}
     }
     if (supported!=='native') {
@@ -608,21 +611,59 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       const ids=new Set([record.id,key,...aliases.map(s=>s.record.id)])
       if (localFallback) {
         // Forked Claude sessions have local messages before their first native
-        // turn creates a transcript, so the native CLI has nothing to rename yet.
+        // turn creates a transcript, so queue the title until the transcript lands.
         for (const id of ids) storePreferences(id,{...preferences.get(id),title})
-        for (const s of aliases) if (s.clients.size) broadcast(s,'snapshot',snapshot(s))
+        for (const s of aliases) {
+          s.record.pendingNativeTitle=title
+          save(s)
+          if (s.clients.size) broadcast(s,'snapshot',snapshot(s))
+        }
+        chatSend.refreshTitles(ids)
         return {title}
       }
       forgetTitles(ids)
       for (const s of aliases) {
         s.record.nativeTitle=title
         s.record.nativeRenamed=true
+        delete s.record.pendingNativeTitle
         save(s)
         if (s.clients.size) broadcast(s,'snapshot',snapshot(s))
       }
+      chatSend.refreshTitles(ids)
       await catalog.refreshEngine(record.engine)
       return {title}
     } finally { renameChanges.delete(key) }
+  }
+  async function syncNativeTitle(s: LiveSession, adapter: Adapter | null | undefined, handoffTitle = '') {
+    const pending = s.record.pendingNativeTitle?.trim() || ''
+    const fallbackHandoff = !s.record.nativeRenamed ? handoffTitle.trim() : ''
+    const targetTitle = pending || fallbackHandoff
+    if (!targetTitle || !s.record.remoteId) return
+    const provider = engines.get(s.record.engine)
+    if (typeof adapter?.rename !== 'function' && typeof provider?.rename !== 'function') return
+    const key = changeKey(s.record)
+    if (renameChanges.has(key)) return
+    renameChanges.set(key, s.record.engine)
+    try {
+      if (typeof adapter?.rename === 'function') await adapter.rename(targetTitle)
+      else await provider!.rename!({remoteId:s.record.remoteId,cwd:s.record.cwd,title:targetTitle,signal:controller.signal,...historyLaunch(s.record,provider)})
+      if (pending && s.record.pendingNativeTitle?.trim() !== pending) return
+      const aliases = [...sessions.values()].filter(other => other.record.id === s.record.id || changeKey(other.record) === key)
+      const ids = new Set([s.record.id, key, ...aliases.map(other => other.record.id)])
+      forgetTitles(ids)
+      for (const alias of aliases) {
+        alias.record.nativeTitle = targetTitle
+        alias.record.nativeRenamed = true
+        delete alias.record.pendingNativeTitle
+        if (alias !== s) {
+          save(alias)
+          if (alias.clients.size) broadcast(alias, 'snapshot', snapshot(alias))
+        }
+      }
+      chatSend.refreshTitles(ids)
+      await catalog.refreshEngine(s.record.engine).catch(() => {})
+    } catch {}
+    finally { renameChanges.delete(key) }
   }
   function cleanNativeTitle(title: unknown) {
     if (typeof title !== 'string') return undefined
@@ -630,9 +671,10 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
     return cleaned || undefined
   }
   function displayTitle(record: Row, indexed?: Entry) {
+    const pendingTitle = cleanNativeTitle(record.pendingNativeTitle)
     const indexedTitle = cleanNativeTitle(indexed?.nativeTitle)
     const recordNativeTitle = cleanNativeTitle(record.nativeTitle)
-    return preferences.get(record.id)?.title ?? ((record.forkedFrom || record.handoffFrom) && !record.nativeRenamed ? record.title : undefined) ?? indexedTitle ?? recordNativeTitle ?? record.title
+    return pendingTitle ?? preferences.get(record.id)?.title ?? ((record.forkedFrom || record.handoffFrom) && !record.nativeRenamed ? record.title : undefined) ?? indexedTitle ?? recordNativeTitle ?? record.title
   }
   function forkTitle(record: SessionRecord) {
     const title=displayTitle(record) ?? record.engine
@@ -1036,6 +1078,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
     if (title === s.record.nativeTitle) return false
     s.record.nativeTitle=title
     if (notify && s.clients.size) broadcast(s,'snapshot',snapshot(s))
+    chatSend.refreshTitles([s.record.id,changeKey(s.record)])
     return true
   }
   function nativeSyncBusy(s: LiveSession, owner?: BindingChange) {
@@ -1775,7 +1818,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       if (sideQuestionText(input.text) !== undefined) throw reject(400, 'Use the side question action for /btw')
       return engines.get(engine)?.resolvePrompt?.(input)
     },
-    refreshEngine: engine => catalog.refreshEngine(engine),
+    syncNativeTitle,
     refreshAfterTurn(s) {
       void refreshIndexedAgents(s).then(() => ensureAgentPoll(s)).catch(() => {})
       // Start the viewer's comparison while the user is reading the reply.
@@ -1855,6 +1898,15 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
     peersFile:join(viewDir,'chat-peers.json'),
     signal:controller.signal,
     nativeBusy:id => ctx.agents?.get?.(id)?.status === 'running',
+    titleFor(targetId, engine) {
+      if (engine==='native') {
+        const raw = nativeSessionHeader(ctx.sessions?.get?.(targetId.slice('native:'.length)))?.title
+        return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+      }
+      const s = sessions.get(targetId)
+      const raw = s ? displayTitle(s.record) : preferences.get(targetId)?.title
+      return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+    },
     busy:s => Boolean(activeSession(s) || s.record.queue.length || s.closing || hasPendingTools(s) || hasRunningAgents(s)),
     changed(s) {
       if (controller.signal.aborted) return
@@ -1862,6 +1914,11 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       broadcastGlobalStatus()
     },
     deliver:input => residency.reading(load => deliverChatMessage(input,{...delivery,lookup:lookupSession.bind(undefined,load)})),
+    withLoaded: (records, run) => residency.reading(async load => {
+      const loads = records.map(load).filter((p): p is Promise<void> => Boolean(p))
+      if (loads.length) await Promise.all(loads)
+      await run()
+    }),
   })
   function nativeGroupWorkspace(sessionId: string) {
     const ws = ctx.workspaceRegistry?.list?.()?.find(item => item.sessionIds?.includes(sessionId))
@@ -2183,6 +2240,20 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       fork.adapterLaunch=accountLaunch(fork.record,definition)
       for(const event of events) emit(fork,...event)
       save(fork)
+      if (fork.record.remoteId && fork.record.title && (typeof adapter.rename === 'function' || typeof definition.rename === 'function')) {
+        try {
+          if (typeof adapter.rename === 'function') await adapter.rename(fork.record.title)
+          else await definition.rename!({remoteId:fork.record.remoteId,cwd:fork.record.cwd,title:fork.record.title,signal:controller.signal,...historyLaunch(fork.record,definition)})
+          fork.record.nativeTitle=fork.record.title
+          fork.record.nativeRenamed=true
+          delete fork.record.pendingNativeTitle
+          save(fork)
+          await catalog.refreshEngine(fork.record.engine).catch(()=>{})
+        } catch {
+          fork.record.pendingNativeTitle=fork.record.title
+          save(fork)
+        }
+      }
       const sourceGroupId = sessionGroupFor('direct', record.id, record.cwd, record)
       if (sourceGroupId) assignSessionGroup('direct', fork.record.id, fork.record.cwd, sourceGroupId)
       scheduleRelease(fork)

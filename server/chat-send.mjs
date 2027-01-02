@@ -28,7 +28,7 @@ function isKnownReply(value) {
   return isObject(value) && typeof value.deliveryId === "string" && typeof value.key === "string";
 }
 function isPersistedPeer(value) {
-  return isObject(value) && typeof value.id === "string" && Boolean(value.id) && typeof value.sourceId === "string" && Boolean(value.sourceId) && typeof value.sourceEngine === "string" && typeof value.sourceCwd === "string" && typeof value.targetId === "string" && Boolean(value.targetId) && typeof value.title === "string" && typeof value.engine === "string" && typeof value.cwd === "string" && typeof value.lastSentAt === "number" && Number.isFinite(value.lastSentAt) && (value.lastDeliveryId === void 0 || typeof value.lastDeliveryId === "string") && (value.returnedReplyKey === void 0 || typeof value.returnedReplyKey === "string") && (value.knownReply === void 0 || isKnownReply(value.knownReply)) && (value.autoReturn === void 0 || typeof value.autoReturn === "boolean") && (value.autoReturnedDeliveryId === void 0 || typeof value.autoReturnedDeliveryId === "string") && (value.autoReturnSkippedKey === void 0 || typeof value.autoReturnSkippedKey === "string");
+  return isObject(value) && typeof value.id === "string" && Boolean(value.id) && typeof value.sourceId === "string" && Boolean(value.sourceId) && typeof value.sourceEngine === "string" && typeof value.sourceCwd === "string" && typeof value.targetId === "string" && Boolean(value.targetId) && typeof value.title === "string" && typeof value.engine === "string" && typeof value.cwd === "string" && typeof value.lastSentAt === "number" && Number.isFinite(value.lastSentAt) && (value.lastDeliveryId === void 0 || typeof value.lastDeliveryId === "string") && (value.returnedReplyKey === void 0 || typeof value.returnedReplyKey === "string") && (value.knownReply === void 0 || isKnownReply(value.knownReply)) && (value.knownInterruptedDeliveryId === void 0 || typeof value.knownInterruptedDeliveryId === "string") && (value.autoReturn === void 0 || typeof value.autoReturn === "boolean") && (value.autoReturnedDeliveryId === void 0 || typeof value.autoReturnedDeliveryId === "string") && (value.autoReturnSkippedKey === void 0 || typeof value.autoReturnSkippedKey === "string") && (value.autoReturnError === void 0 || typeof value.autoReturnError === "string");
 }
 function loadPersistedPeers(file) {
   if (!file) return [];
@@ -59,9 +59,11 @@ function savePersistedPeers(file, peers) {
           ...entry.lastDeliveryId !== void 0 ? { lastDeliveryId: entry.lastDeliveryId } : {},
           ...entry.returnedReplyKey !== void 0 ? { returnedReplyKey: entry.returnedReplyKey } : {},
           ...entry.knownReply !== void 0 ? { knownReply: entry.knownReply } : {},
+          ...entry.knownInterruptedDeliveryId !== void 0 ? { knownInterruptedDeliveryId: entry.knownInterruptedDeliveryId } : {},
           ...entry.autoReturn ? { autoReturn: true } : {},
           ...entry.autoReturnedDeliveryId !== void 0 ? { autoReturnedDeliveryId: entry.autoReturnedDeliveryId } : {},
-          ...entry.autoReturnSkippedKey !== void 0 ? { autoReturnSkippedKey: entry.autoReturnSkippedKey } : {}
+          ...entry.autoReturnSkippedKey !== void 0 ? { autoReturnSkippedKey: entry.autoReturnSkippedKey } : {},
+          ...entry.autoReturnError !== void 0 ? { autoReturnError: entry.autoReturnError } : {}
         });
       }
     }
@@ -115,6 +117,30 @@ function latestReplyForDelivery(messages, deliveryId) {
   if (messageTextIssue(text)) return void 0;
   return { index, rawText, text, key: `${deliveryId}:${index}` };
 }
+function deliveryTurnInterrupted(messages, deliveryId) {
+  let sentIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "user" && messages[i]?.manualHandoff?.deliveryId === deliveryId) {
+      sentIdx = i;
+      break;
+    }
+  }
+  if (sentIdx < 0) return false;
+  let turnUserIdx = sentIdx;
+  for (let i = messages.length - 1; i > sentIdx; i--) {
+    if (messages[i]?.role === "user") {
+      turnUserIdx = i;
+      break;
+    }
+  }
+  const assistantIndices = [];
+  for (let i = turnUserIdx + 1; i < messages.length; i++) {
+    if (messages[i]?.role === "user") break;
+    if (messages[i]?.role === "assistant") assistantIndices.push(i);
+  }
+  const tail = assistantIndices.at(-1);
+  return tail !== void 0 && messages[tail]?.interrupted === true;
+}
 function matchesSourceMessage(actual, expected) {
   if (!actual || !expected) return false;
   if (actual === expected) return true;
@@ -138,11 +164,12 @@ function query(args, userText, linkedIds) {
     multiple: ids.length > 1
   };
 }
-function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, changed, nativeChanged, deliver, peersFile, signal: hostSignal }) {
+function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, titleFor, changed, nativeChanged, deliver, withLoaded, peersFile, signal: hostSignal }) {
   const used = /* @__PURE__ */ new WeakMap();
   const pending = /* @__PURE__ */ new Map();
   const peers = /* @__PURE__ */ new Map();
   const autoReturning = /* @__PURE__ */ new Set();
+  const coldChecked = /* @__PURE__ */ new Map();
   const persistPeers = () => savePersistedPeers(peersFile, peers);
   for (const entry of loadPersistedPeers(peersFile)) {
     let map = peers.get(entry.sourceId);
@@ -180,6 +207,7 @@ function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, chan
       for (const entry of [...bucket.values()]) removeEntry(entry);
     }
     peers.clear();
+    coldChecked.clear();
   }
   hostSignal?.addEventListener("abort", clearAll, { once: true });
   function linkedTargetIds(sourceId) {
@@ -191,8 +219,18 @@ function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, chan
     const to = sessions.get(t.id);
     return Boolean(to && isBusy(to));
   }
+  function resolveTitle(targetId, engine, fallback) {
+    const live = titleFor?.(targetId, engine)?.trim();
+    if (live) return live;
+    if (engine !== "native") {
+      const record = sessions.get(targetId)?.record;
+      const local = record?.nativeTitle?.trim() || record?.title?.trim();
+      if (local) return local;
+    }
+    return fallback;
+  }
   function liveTargets(targets) {
-    return targets.map((t) => ({ ...t, busy: targetBusy(t) }));
+    return targets.map((t) => ({ ...t, busy: targetBusy(t), title: resolveTitle(t.id, t.engine, t.title) }));
   }
   function peerSnapshot(entry) {
     let state = "idle";
@@ -212,20 +250,38 @@ function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, chan
             if (reply && reply.key !== entry.returnedReplyKey) {
               state = "done";
               canReturn = true;
-            } else if (to.record.lastError && to.unreadError) {
-              state = "error";
+              entry.knownInterruptedDeliveryId = void 0;
+            } else if (entry.lastDeliveryId && deliveryTurnInterrupted(messages, entry.lastDeliveryId)) {
+              entry.knownInterruptedDeliveryId = entry.lastDeliveryId;
+              state = "interrupted";
+            } else {
+              if (entry.lastDeliveryId && entry.knownInterruptedDeliveryId === entry.lastDeliveryId) {
+                entry.knownInterruptedDeliveryId = void 0;
+              }
+              if (to.record.lastError && to.unreadError) {
+                state = "error";
+              }
             }
           } else if (entry.lastDeliveryId && entry.knownReply?.deliveryId === entry.lastDeliveryId && entry.knownReply.key !== entry.returnedReplyKey) {
             state = "done";
             canReturn = true;
+          } else if (entry.lastDeliveryId && entry.knownInterruptedDeliveryId === entry.lastDeliveryId) {
+            state = "interrupted";
           } else if (to.record.lastError && to.unreadError) {
             state = "error";
           }
         }
       }
     }
-    const title = (entry.engine !== "native" ? sessions.get(entry.targetId)?.record.title : void 0) || entry.title;
-    const autoReturn = entry.autoReturn === true && entry.engine !== "native" && Boolean(entry.lastDeliveryId) && entry.autoReturnedDeliveryId !== entry.lastDeliveryId && (entry.returnedReplyKey === void 0 || entry.knownReply?.key !== entry.returnedReplyKey);
+    const title = resolveTitle(entry.targetId, entry.engine, entry.title);
+    const autoReturn = entry.autoReturn === true && entry.engine !== "native" && Boolean(entry.lastDeliveryId) && entry.autoReturnedDeliveryId !== entry.lastDeliveryId && !entry.autoReturnError && (entry.returnedReplyKey === void 0 || entry.knownReply?.key !== entry.returnedReplyKey);
+    const autoReturned = Boolean(
+      entry.lastDeliveryId && entry.autoReturnedDeliveryId === entry.lastDeliveryId && entry.returnedReplyKey?.startsWith(entry.lastDeliveryId + ":") && !canReturn && !entry.autoReturnError
+    );
+    const autoReturnError = canReturn && entry.autoReturnError ? entry.autoReturnError : void 0;
+    const canToggleAutoReturn = Boolean(
+      entry.engine !== "native" && entry.lastDeliveryId && entry.autoReturnedDeliveryId !== entry.lastDeliveryId && !(entry.returnedReplyKey && entry.returnedReplyKey.startsWith(entry.lastDeliveryId + ":")) && !entry.autoReturnError && (state === "running" || state === "done" && canReturn)
+    );
     return {
       id: entry.id,
       targetId: entry.targetId,
@@ -235,6 +291,9 @@ function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, chan
       state,
       canReturn,
       ...autoReturn ? { autoReturn: true } : {},
+      ...autoReturned ? { autoReturned: true } : {},
+      ...autoReturnError ? { autoReturnError } : {},
+      ...canToggleAutoReturn ? { canToggleAutoReturn: true } : {},
       lastSentAt: entry.lastSentAt
     };
   }
@@ -258,13 +317,13 @@ function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, chan
       lastSentAt: Date.now(),
       returnedReplyKey: void 0,
       knownReply: void 0,
+      knownInterruptedDeliveryId: void 0,
       autoReturn: input.autoReturn === true && input.target.engine !== "native" ? true : void 0,
       autoReturnedDeliveryId: void 0,
-      autoReturnSkippedKey: void 0
+      autoReturnSkippedKey: void 0,
+      autoReturnError: void 0
     };
-    const snap = peerSnapshot(entry);
-    entry.lastState = snap.state;
-    entry.lastCanReturn = snap.canReturn;
+    applySnapCache(entry, peerSnapshot(entry));
     map.set(input.target.id, entry);
     persistPeers();
   }
@@ -356,6 +415,23 @@ function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, chan
       notifySource(matched[1]);
       return;
     }
+    if (data.action === "autoReturn") {
+      if (typeof data.peerId !== "string" || typeof data.enabled !== "boolean") throw invalid();
+      const peerMap = peers.get(id);
+      const peer = peerMap && [...peerMap.values()].find((entry2) => entry2.id === data.peerId);
+      if (!peer || !isNativeSource(id) && liveSource(peer) !== s) throw expired();
+      if (peer.engine === "native" || !peer.lastDeliveryId || peer.autoReturnedDeliveryId === peer.lastDeliveryId || peer.returnedReplyKey && peer.returnedReplyKey.startsWith(peer.lastDeliveryId + ":")) throw expired();
+      peer.autoReturn = data.enabled ? true : void 0;
+      if (data.enabled) {
+        peer.autoReturnError = void 0;
+        peer.autoReturnSkippedKey = void 0;
+      }
+      applySnapCache(peer, peerSnapshot(peer));
+      persistPeers();
+      notifySource(peer);
+      if (data.enabled) triggerAutoReturn(peer);
+      return;
+    }
     if (data.action === "return") {
       const peerMap = peers.get(id);
       const peer = peerMap && [...peerMap.values()].find((entry2) => entry2.id === data.peerId);
@@ -393,9 +469,13 @@ function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, chan
       });
       peer.returnedReplyKey = reply.key;
       peer.autoReturn = false;
+      peer.autoReturnError = void 0;
       const snap = peerSnapshot(peer);
       peer.lastState = snap.state;
       peer.lastCanReturn = snap.canReturn;
+      peer.lastAutoReturn = snap.autoReturn;
+      peer.lastAutoReturned = snap.autoReturned;
+      peer.lastAutoReturnError = snap.autoReturnError;
       persistPeers();
       notifySource(peer);
       return;
@@ -644,6 +724,14 @@ function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, chan
     const ids = linkedTargetIds(sourceId);
     return ids.size > 0 && Boolean(selectedSession([...ids], targetId));
   }
+  function applySnapCache(entry, snap) {
+    entry.lastState = snap.state;
+    entry.lastCanReturn = snap.canReturn;
+    entry.lastAutoReturn = snap.autoReturn;
+    entry.lastAutoReturned = snap.autoReturned;
+    entry.lastAutoReturnError = snap.autoReturnError;
+    entry.lastCanToggleAutoReturn = snap.canToggleAutoReturn;
+  }
   function triggerAutoReturn(entry) {
     if (hostSignal?.aborted) return;
     if (entry.autoReturn !== true || entry.engine === "native" || !entry.lastDeliveryId) return;
@@ -655,49 +743,88 @@ function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, chan
     if (isNativeSource(entry.sourceId)) {
       if (nativeBusy?.(entry.sourceId.slice("native:".length))) return;
     } else if (!sourceSession || isBusy(sourceSession)) return;
-    const messages = loadedMessages(to.record);
-    if (!messages) return;
-    const reply = latestReplyForDelivery(messages, entry.lastDeliveryId);
-    if (!reply || reply.key === entry.returnedReplyKey) return;
-    if (messages[reply.index]?.interrupted === true) return;
-    if (entry.autoReturnSkippedKey === reply.key) return;
-    if (isErrorReplyText(reply.rawText)) {
-      entry.autoReturnSkippedKey = reply.key;
-      persistPeers();
-      return;
-    }
     const deliveryId = entry.lastDeliveryId;
     const key = `${entry.sourceId}\0${entry.targetId}\0${deliveryId}`;
     if (autoReturning.has(key)) return;
+    const hotMessages = loadedMessages(to.record);
+    if (hotMessages) {
+      const reply = latestReplyForDelivery(hotMessages, deliveryId);
+      if (!reply || reply.key === entry.returnedReplyKey) return;
+      if (hotMessages[reply.index]?.interrupted === true) return;
+      if (entry.autoReturnSkippedKey === reply.key) return;
+      if (isErrorReplyText(reply.rawText)) {
+        entry.autoReturnSkippedKey = reply.key;
+        persistPeers();
+        return;
+      }
+    } else {
+      if (!withLoaded) return;
+      if (coldChecked.get(key) === to.record.updatedAt) return;
+    }
     autoReturning.add(key);
-    entry.autoReturnedDeliveryId = deliveryId;
-    persistPeers();
+    const run = async () => {
+      if (hostSignal?.aborted || peers.get(entry.sourceId)?.get(entry.targetId) !== entry || entry.lastDeliveryId !== deliveryId) return;
+      if (entry.autoReturn !== true || entry.autoReturnedDeliveryId === deliveryId) return;
+      if (sessions.get(entry.targetId) !== to || to.closing || to.record.archived || isChild(to.record) || isBusy(to)) return;
+      if (to.record.lastError && to.unreadError) return;
+      if (isNativeSource(entry.sourceId)) {
+        if (nativeBusy?.(entry.sourceId.slice("native:".length))) return;
+      } else if (!sourceSession || liveSource(entry) !== sourceSession || isBusy(sourceSession)) return;
+      const messages = loadedMessages(to.record);
+      if (!messages) return;
+      const reply = latestReplyForDelivery(messages, deliveryId);
+      if (!reply || reply.key === entry.returnedReplyKey || messages[reply.index]?.interrupted === true) {
+        coldChecked.set(key, to.record.updatedAt);
+        return;
+      }
+      coldChecked.delete(key);
+      entry.knownReply = { deliveryId, key: reply.key };
+      if (entry.autoReturnSkippedKey === reply.key) return;
+      if (isErrorReplyText(reply.rawText)) {
+        entry.autoReturnSkippedKey = reply.key;
+        persistPeers();
+        notifySource(entry);
+        return;
+      }
+      entry.autoReturnedDeliveryId = deliveryId;
+      entry.autoReturnError = void 0;
+      persistPeers();
+      await deliver({
+        source: { kind: "direct", id: to.record.id, index: reply.index },
+        target: { id: entry.sourceId, engine: entry.sourceEngine, cwd: entry.sourceCwd },
+        text: reply.text,
+        requestId: randomUUID(),
+        check() {
+          const liveMessages = loadedMessages(to.record);
+          if (hostSignal?.aborted || sessions.get(entry.targetId) !== to || to.closing || to.record.archived || isChild(to.record) || isBusy(to) || !liveMessages || liveMessages[reply.index]?.text !== reply.rawText || liveMessages[reply.index]?.interrupted === true || peers.get(entry.sourceId)?.get(entry.targetId) !== entry || !isNativeSource(entry.sourceId) && (!sourceSession || liveSource(entry) !== sourceSession)) throw expired();
+        }
+      });
+      if (peers.get(entry.sourceId)?.get(entry.targetId) === entry && entry.lastDeliveryId === deliveryId) {
+        entry.returnedReplyKey = reply.key;
+        entry.autoReturn = false;
+        entry.autoReturnError = void 0;
+        applySnapCache(entry, peerSnapshot(entry));
+        persistPeers();
+        notifySource(entry);
+      }
+    };
     void (async () => {
       try {
-        await deliver({
-          source: { kind: "direct", id: to.record.id, index: reply.index },
-          target: { id: entry.sourceId, engine: entry.sourceEngine, cwd: entry.sourceCwd },
-          text: reply.text,
-          requestId: randomUUID(),
-          check() {
-            const liveMessages = loadedMessages(to.record);
-            if (hostSignal?.aborted || sessions.get(entry.targetId) !== to || to.closing || to.record.archived || isChild(to.record) || isBusy(to) || !liveMessages || liveMessages[reply.index]?.text !== reply.rawText || liveMessages[reply.index]?.interrupted === true || peers.get(entry.sourceId)?.get(entry.targetId) !== entry || !isNativeSource(entry.sourceId) && (!sourceSession || liveSource(entry) !== sourceSession)) throw expired();
-          }
-        });
-        if (peers.get(entry.sourceId)?.get(entry.targetId) === entry && entry.lastDeliveryId === deliveryId) {
-          entry.returnedReplyKey = reply.key;
-          entry.autoReturn = false;
-          const snap = peerSnapshot(entry);
-          entry.lastState = snap.state;
-          entry.lastCanReturn = snap.canReturn;
-          persistPeers();
-          notifySource(entry);
+        if (withLoaded) {
+          await withLoaded(sourceSession ? [to.record, sourceSession.record] : [to.record], run);
+        } else {
+          await run();
         }
       } catch (error) {
         if (peers.get(entry.sourceId)?.get(entry.targetId) === entry && entry.lastDeliveryId === deliveryId) {
-          if (requestError(error).code === "handoff_target_busy") {
+          const err = requestError(error);
+          if (err.code === "handoff_target_busy") {
             entry.autoReturnedDeliveryId = void 0;
+            entry.autoReturnError = void 0;
+          } else if (entry.autoReturnedDeliveryId === deliveryId) {
+            entry.autoReturnError = err.code || err.message || "request.failed";
           }
+          applySnapCache(entry, peerSnapshot(entry));
           persistPeers();
           notifySource(entry);
         }
@@ -709,14 +836,16 @@ function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, chan
   function syncTargets() {
     const updated = /* @__PURE__ */ new Set();
     let persistNeeded = false;
+    let notifyNative = false;
     for (const bucket of pending.values()) {
       for (const entry of bucket.values()) {
         if (!entry.session || !entry.session.clients.size) continue;
         let changedTarget = false;
         const nextTargets = entry.preview.targets.map((t) => {
           const busyNow = targetBusy(t);
-          if (busyNow !== t.busy) changedTarget = true;
-          return busyNow === t.busy ? t : { ...t, busy: busyNow };
+          const titleNow = resolveTitle(t.id, t.engine, t.title);
+          if (busyNow !== t.busy || titleNow !== t.title) changedTarget = true;
+          return busyNow === t.busy && titleNow === t.title ? t : { ...t, busy: busyNow, title: titleNow };
         });
         if (changedTarget) {
           entry.preview.targets = nextTargets;
@@ -727,20 +856,67 @@ function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, chan
     for (const map of peers.values()) {
       for (const entry of map.values()) {
         const prevKnownKey = entry.knownReply?.key;
+        const prevInterruptedId = entry.knownInterruptedDeliveryId;
         const snap = peerSnapshot(entry);
-        if (entry.knownReply?.key !== prevKnownKey) persistNeeded = true;
-        const changedState = snap.state !== entry.lastState || snap.canReturn !== entry.lastCanReturn;
-        entry.lastState = snap.state;
-        entry.lastCanReturn = snap.canReturn;
-        const src = liveSource(entry);
-        if (src && src.clients.size > 0 && changedState) {
-          updated.add(src);
+        if (entry.knownReply?.key !== prevKnownKey || entry.knownInterruptedDeliveryId !== prevInterruptedId) persistNeeded = true;
+        const titleChanged = snap.title !== entry.title;
+        if (titleChanged) {
+          entry.title = snap.title;
+          persistNeeded = true;
+        }
+        const changedState = snap.state !== entry.lastState || snap.canReturn !== entry.lastCanReturn || snap.autoReturn !== entry.lastAutoReturn || snap.autoReturned !== entry.lastAutoReturned || snap.autoReturnError !== entry.lastAutoReturnError || snap.canToggleAutoReturn !== entry.lastCanToggleAutoReturn || titleChanged;
+        applySnapCache(entry, snap);
+        if (changedState && isNativeSource(entry.sourceId)) {
+          notifyNative = true;
+        } else {
+          const src = liveSource(entry);
+          if (src && src.clients.size > 0 && changedState) {
+            updated.add(src);
+          }
         }
         triggerAutoReturn(entry);
       }
     }
     if (persistNeeded) persistPeers();
+    if (notifyNative) nativeChanged?.();
     return [...updated];
+  }
+  function refreshTitles(targetIds) {
+    const filter = targetIds ? new Set(targetIds) : null;
+    const notifyDirect = /* @__PURE__ */ new Set();
+    let notifyNative = false;
+    let peersChanged = false;
+    for (const map of peers.values()) {
+      for (const entry of map.values()) {
+        if (filter && !filter.has(entry.targetId)) continue;
+        const nextTitle = resolveTitle(entry.targetId, entry.engine, entry.title);
+        if (nextTitle === entry.title) continue;
+        entry.title = nextTitle;
+        peersChanged = true;
+        const src = liveSource(entry);
+        if (src) notifyDirect.add(src);
+        else if (isNativeSource(entry.sourceId)) notifyNative = true;
+      }
+    }
+    for (const bucket of pending.values()) {
+      for (const entry of bucket.values()) {
+        let changedTarget = false;
+        const nextTargets = entry.preview.targets.map((t) => {
+          if (filter && !filter.has(t.id)) return t;
+          const nextTitle = resolveTitle(t.id, t.engine, t.title);
+          if (nextTitle === t.title) return t;
+          changedTarget = true;
+          return { ...t, title: nextTitle };
+        });
+        if (!changedTarget) continue;
+        entry.preview.targets = nextTargets;
+        if (entry.session) notifyDirect.add(entry.session);
+        else notifyNative = true;
+      }
+    }
+    if (peersChanged) persistPeers();
+    for (const s of notifyDirect) changed(s);
+    if (notifyNative) nativeChanged?.();
   }
   function forget(sessionId) {
     let notifyNative = false;
@@ -770,11 +946,15 @@ function createChatSend({ sessions, list, recent, busy: isBusy, nativeBusy, chan
       if (src) notifyDirect.add(src);
       else if (isNativeSource(sourceId)) notifyNative = true;
     }
+    for (const key of [...coldChecked.keys()]) {
+      const [sourceId, targetId] = key.split("\0");
+      if (sourceId === sessionId || targetId === sessionId) coldChecked.delete(key);
+    }
     if (peersChanged) persistPeers();
     for (const s of notifyDirect) changed(s);
     if (notifyNative) nativeChanged?.();
   }
-  return { view, statusFor, decide, call, callNative, nativeRequests, nativePeers, nativePreview, isLinked, syncTargets, forget };
+  return { view, statusFor, decide, call, callNative, nativeRequests, nativePeers, nativePreview, isLinked, syncTargets, refreshTitles, forget };
 }
 export {
   createChatSend

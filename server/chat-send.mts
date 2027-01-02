@@ -17,7 +17,7 @@ type LoadRecord = (record: SessionRecord) => Promise<void> | undefined
 type Row = {id:string; engine:string; title?:string; cwd:string; readOnly?:boolean; archived?:boolean; busy?:boolean}
 export type ChatSendGrant = {id:string; engine:string; title:string; cwd:string}
 export type ChatSendTarget = ChatSendGrant & {busy:boolean}
-export type ChatSendPeerState = 'running' | 'done' | 'error' | 'idle'
+export type ChatSendPeerState = 'running' | 'done' | 'interrupted' | 'error' | 'idle'
 export type ChatSendPeer = {
   id:string
   targetId:string
@@ -27,6 +27,9 @@ export type ChatSendPeer = {
   state:ChatSendPeerState
   canReturn:boolean
   autoReturn?:boolean
+  autoReturned?:boolean
+  autoReturnError?:string
+  canToggleAutoReturn?:boolean
   lastSentAt:number
 }
 export type ChatSendPreview = {id:string; text:string; engine:string; title:string; pinned?:boolean; targets:ChatSendTarget[]}
@@ -46,13 +49,19 @@ type PersistedPeer = {
   lastSentAt:number
   returnedReplyKey?:string
   knownReply?:KnownReply
+  knownInterruptedDeliveryId?:string
   autoReturn?:boolean
   autoReturnedDeliveryId?:string
   autoReturnSkippedKey?:string
+  autoReturnError?:string
 }
 type PeerEntry = PersistedPeer & {
   lastState?:ChatSendPeerState
   lastCanReturn?:boolean
+  lastAutoReturn?:boolean
+  lastAutoReturned?:boolean
+  lastAutoReturnError?:string
+  lastCanToggleAutoReturn?:boolean
 }
 type PendingRequest = {
   source:ChatDelivery['source']
@@ -75,9 +84,11 @@ type Services = {
   recent(target:ReadTarget,signal:AbortSignal):Promise<RecentText>
   busy(s:LiveSession):boolean
   nativeBusy?(nativeSessionId:string):boolean
+  titleFor?(targetId:string, engine:string):string | undefined
   changed(s:LiveSession):void
   nativeChanged?():void
   deliver(input:ChatDelivery):Promise<{deliveryId:string}>
+  withLoaded?(records:readonly SessionRecord[], run:()=>Promise<void>):Promise<void>
   peersFile?:string
   signal?:AbortSignal
 }
@@ -115,9 +126,11 @@ function isPersistedPeer(value:unknown): value is PersistedPeer {
     && (value.lastDeliveryId === undefined || typeof value.lastDeliveryId === 'string')
     && (value.returnedReplyKey === undefined || typeof value.returnedReplyKey === 'string')
     && (value.knownReply === undefined || isKnownReply(value.knownReply))
+    && (value.knownInterruptedDeliveryId === undefined || typeof value.knownInterruptedDeliveryId === 'string')
     && (value.autoReturn === undefined || typeof value.autoReturn === 'boolean')
     && (value.autoReturnedDeliveryId === undefined || typeof value.autoReturnedDeliveryId === 'string')
     && (value.autoReturnSkippedKey === undefined || typeof value.autoReturnSkippedKey === 'string')
+    && (value.autoReturnError === undefined || typeof value.autoReturnError === 'string')
 }
 
 function loadPersistedPeers(file:string | undefined): PeerEntry[] {
@@ -153,9 +166,11 @@ function savePersistedPeers(file:string | undefined, peers:Map<string,Map<string
           ...(entry.lastDeliveryId !== undefined ? { lastDeliveryId: entry.lastDeliveryId } : {}),
           ...(entry.returnedReplyKey !== undefined ? { returnedReplyKey: entry.returnedReplyKey } : {}),
           ...(entry.knownReply !== undefined ? { knownReply: entry.knownReply } : {}),
+          ...(entry.knownInterruptedDeliveryId !== undefined ? { knownInterruptedDeliveryId: entry.knownInterruptedDeliveryId } : {}),
           ...(entry.autoReturn ? { autoReturn: true } : {}),
           ...(entry.autoReturnedDeliveryId !== undefined ? { autoReturnedDeliveryId: entry.autoReturnedDeliveryId } : {}),
           ...(entry.autoReturnSkippedKey !== undefined ? { autoReturnSkippedKey: entry.autoReturnSkippedKey } : {}),
+          ...(entry.autoReturnError !== undefined ? { autoReturnError: entry.autoReturnError } : {}),
         })
       }
     }
@@ -207,6 +222,31 @@ function latestReplyForDelivery(messages:readonly SessionMessage[], deliveryId:s
   return {index, rawText, text, key:`${deliveryId}:${index}`}
 }
 
+function deliveryTurnInterrupted(messages:readonly SessionMessage[], deliveryId:string): boolean {
+  let sentIdx = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user' && messages[i]?.manualHandoff?.deliveryId === deliveryId) {
+      sentIdx = i
+      break
+    }
+  }
+  if (sentIdx < 0) return false
+  let turnUserIdx = sentIdx
+  for (let i = messages.length - 1; i > sentIdx; i--) {
+    if (messages[i]?.role === 'user') {
+      turnUserIdx = i
+      break
+    }
+  }
+  const assistantIndices: number[] = []
+  for (let i = turnUserIdx + 1; i < messages.length; i++) {
+    if (messages[i]?.role === 'user') break
+    if (messages[i]?.role === 'assistant') assistantIndices.push(i)
+  }
+  const tail = assistantIndices.at(-1)
+  return tail !== undefined && messages[tail]?.interrupted === true
+}
+
 function matchesSourceMessage(actual: SessionMessage | undefined, expected: SessionMessage | undefined) {
   if (!actual || !expected) return false
   if (actual === expected) return true
@@ -239,11 +279,12 @@ function query(args:unknown,userText:string,linkedIds?:ReadonlySet<string>) {
   }
 }
 
-export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,changed,nativeChanged,deliver,peersFile,signal:hostSignal}: Services) {
+export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,titleFor,changed,nativeChanged,deliver,withLoaded,peersFile,signal:hostSignal}: Services) {
   const used = new WeakMap<Turn,Set<string>>()
   const pending = new Map<string,Map<string,PendingRequest>>()
   const peers = new Map<string,Map<string,PeerEntry>>()
   const autoReturning = new Set<string>()
+  const coldChecked = new Map<string,number>()
   const persistPeers = () => savePersistedPeers(peersFile, peers)
   for (const entry of loadPersistedPeers(peersFile)) {
     let map = peers.get(entry.sourceId)
@@ -285,6 +326,7 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       for (const entry of [...bucket.values()]) removeEntry(entry)
     }
     peers.clear()
+    coldChecked.clear()
   }
   hostSignal?.addEventListener('abort', clearAll, {once:true})
 
@@ -297,8 +339,18 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
     const to = sessions.get(t.id)
     return Boolean(to && isBusy(to))
   }
+  function resolveTitle(targetId:string, engine:string, fallback:string) {
+    const live = titleFor?.(targetId, engine)?.trim()
+    if (live) return live
+    if (engine !== 'native') {
+      const record = sessions.get(targetId)?.record
+      const local = record?.nativeTitle?.trim() || record?.title?.trim()
+      if (local) return local
+    }
+    return fallback
+  }
   function liveTargets(targets:readonly ChatSendTarget[]): ChatSendTarget[] {
-    return targets.map(t => ({...t, busy:targetBusy(t)}))
+    return targets.map(t => ({...t, busy:targetBusy(t), title:resolveTitle(t.id, t.engine, t.title)}))
   }
   function peerSnapshot(entry:PeerEntry): ChatSendPeer {
     let state: ChatSendPeerState = 'idle'
@@ -318,24 +370,52 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
             if (reply && reply.key !== entry.returnedReplyKey) {
               state = 'done'
               canReturn = true
-            } else if (to.record.lastError && to.unreadError) {
-              state = 'error'
+              entry.knownInterruptedDeliveryId = undefined
+            } else if (entry.lastDeliveryId && deliveryTurnInterrupted(messages, entry.lastDeliveryId)) {
+              entry.knownInterruptedDeliveryId = entry.lastDeliveryId
+              state = 'interrupted'
+            } else {
+              if (entry.lastDeliveryId && entry.knownInterruptedDeliveryId === entry.lastDeliveryId) {
+                entry.knownInterruptedDeliveryId = undefined
+              }
+              if (to.record.lastError && to.unreadError) {
+                state = 'error'
+              }
             }
           } else if (entry.lastDeliveryId && entry.knownReply?.deliveryId === entry.lastDeliveryId && entry.knownReply.key !== entry.returnedReplyKey) {
             state = 'done'
             canReturn = true
+          } else if (entry.lastDeliveryId && entry.knownInterruptedDeliveryId === entry.lastDeliveryId) {
+            state = 'interrupted'
           } else if (to.record.lastError && to.unreadError) {
             state = 'error'
           }
         }
       }
     }
-    const title = (entry.engine !== 'native' ? sessions.get(entry.targetId)?.record.title : undefined) || entry.title
+    const title = resolveTitle(entry.targetId, entry.engine, entry.title)
     const autoReturn = entry.autoReturn === true
       && entry.engine !== 'native'
       && Boolean(entry.lastDeliveryId)
       && entry.autoReturnedDeliveryId !== entry.lastDeliveryId
+      && !entry.autoReturnError
       && (entry.returnedReplyKey === undefined || entry.knownReply?.key !== entry.returnedReplyKey)
+    const autoReturned = Boolean(
+      entry.lastDeliveryId
+      && entry.autoReturnedDeliveryId === entry.lastDeliveryId
+      && entry.returnedReplyKey?.startsWith(entry.lastDeliveryId + ':')
+      && !canReturn
+      && !entry.autoReturnError,
+    )
+    const autoReturnError = canReturn && entry.autoReturnError ? entry.autoReturnError : undefined
+    const canToggleAutoReturn = Boolean(
+      entry.engine !== 'native'
+      && entry.lastDeliveryId
+      && entry.autoReturnedDeliveryId !== entry.lastDeliveryId
+      && !(entry.returnedReplyKey && entry.returnedReplyKey.startsWith(entry.lastDeliveryId + ':'))
+      && !entry.autoReturnError
+      && (state === 'running' || (state === 'done' && canReturn)),
+    )
     return {
       id: entry.id,
       targetId: entry.targetId,
@@ -345,6 +425,9 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       state,
       canReturn,
       ...(autoReturn ? { autoReturn: true } : {}),
+      ...(autoReturned ? { autoReturned: true } : {}),
+      ...(autoReturnError ? { autoReturnError } : {}),
+      ...(canToggleAutoReturn ? { canToggleAutoReturn: true } : {}),
       lastSentAt: entry.lastSentAt,
     }
   }
@@ -375,13 +458,13 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       lastSentAt: Date.now(),
       returnedReplyKey: undefined,
       knownReply: undefined,
+      knownInterruptedDeliveryId: undefined,
       autoReturn: input.autoReturn === true && input.target.engine !== 'native' ? true : undefined,
       autoReturnedDeliveryId: undefined,
       autoReturnSkippedKey: undefined,
+      autoReturnError: undefined,
     }
-    const snap = peerSnapshot(entry)
-    entry.lastState = snap.state
-    entry.lastCanReturn = snap.canReturn
+    applySnapCache(entry, peerSnapshot(entry))
     map.set(input.target.id, entry)
     persistPeers()
   }
@@ -484,6 +567,24 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       notifySource(matched[1])
       return
     }
+    if (data.action === 'autoReturn') {
+      if (typeof data.peerId !== 'string' || typeof data.enabled !== 'boolean') throw invalid()
+      const peerMap = peers.get(id)
+      const peer = peerMap && [...peerMap.values()].find(entry => entry.id === data.peerId)
+      if (!peer || (!isNativeSource(id) && liveSource(peer) !== s)) throw expired()
+      if (peer.engine === 'native' || !peer.lastDeliveryId || peer.autoReturnedDeliveryId === peer.lastDeliveryId ||
+          (peer.returnedReplyKey && peer.returnedReplyKey.startsWith(peer.lastDeliveryId + ':'))) throw expired()
+      peer.autoReturn = data.enabled ? true : undefined
+      if (data.enabled) {
+        peer.autoReturnError = undefined
+        peer.autoReturnSkippedKey = undefined
+      }
+      applySnapCache(peer, peerSnapshot(peer))
+      persistPeers()
+      notifySource(peer)
+      if (data.enabled) triggerAutoReturn(peer)
+      return
+    }
     if (data.action === 'return') {
       const peerMap = peers.get(id)
       const peer = peerMap && [...peerMap.values()].find(entry => entry.id === data.peerId)
@@ -526,9 +627,13 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       })
       peer.returnedReplyKey = reply.key
       peer.autoReturn = false
+      peer.autoReturnError = undefined
       const snap = peerSnapshot(peer)
       peer.lastState = snap.state
       peer.lastCanReturn = snap.canReturn
+      peer.lastAutoReturn = snap.autoReturn
+      peer.lastAutoReturned = snap.autoReturned
+      peer.lastAutoReturnError = snap.autoReturnError
       persistPeers()
       notifySource(peer)
       return
@@ -784,6 +889,14 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
     const ids = linkedTargetIds(sourceId)
     return ids.size > 0 && Boolean(selectedSession([...ids], targetId))
   }
+  function applySnapCache(entry:PeerEntry, snap:ChatSendPeer) {
+    entry.lastState = snap.state
+    entry.lastCanReturn = snap.canReturn
+    entry.lastAutoReturn = snap.autoReturn
+    entry.lastAutoReturned = snap.autoReturned
+    entry.lastAutoReturnError = snap.autoReturnError
+    entry.lastCanToggleAutoReturn = snap.canToggleAutoReturn
+  }
   function triggerAutoReturn(entry:PeerEntry) {
     if (hostSignal?.aborted) return
     if (entry.autoReturn !== true || entry.engine === 'native' || !entry.lastDeliveryId) return
@@ -795,53 +908,92 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
     if (isNativeSource(entry.sourceId)) {
       if (nativeBusy?.(entry.sourceId.slice('native:'.length))) return
     } else if (!sourceSession || isBusy(sourceSession)) return
-    const messages = loadedMessages(to.record)
-    if (!messages) return
-    const reply = latestReplyForDelivery(messages, entry.lastDeliveryId)
-    if (!reply || reply.key === entry.returnedReplyKey) return
-    if (messages[reply.index]?.interrupted === true) return
-    if (entry.autoReturnSkippedKey === reply.key) return
-    if (isErrorReplyText(reply.rawText)) {
-      entry.autoReturnSkippedKey = reply.key
-      persistPeers()
-      return
-    }
     const deliveryId = entry.lastDeliveryId
     const key = `${entry.sourceId}\0${entry.targetId}\0${deliveryId}`
     if (autoReturning.has(key)) return
+    const hotMessages = loadedMessages(to.record)
+    if (hotMessages) {
+      const reply = latestReplyForDelivery(hotMessages, deliveryId)
+      if (!reply || reply.key === entry.returnedReplyKey) return
+      if (hotMessages[reply.index]?.interrupted === true) return
+      if (entry.autoReturnSkippedKey === reply.key) return
+      if (isErrorReplyText(reply.rawText)) {
+        entry.autoReturnSkippedKey = reply.key
+        persistPeers()
+        return
+      }
+    } else {
+      if (!withLoaded) return
+      if (coldChecked.get(key) === to.record.updatedAt) return
+    }
     autoReturning.add(key)
-    entry.autoReturnedDeliveryId = deliveryId
-    persistPeers()
+    const run = async () => {
+      if (hostSignal?.aborted || peers.get(entry.sourceId)?.get(entry.targetId) !== entry || entry.lastDeliveryId !== deliveryId) return
+      if (entry.autoReturn !== true || entry.autoReturnedDeliveryId === deliveryId) return
+      if (sessions.get(entry.targetId) !== to || to.closing || to.record.archived || isChild(to.record) || isBusy(to)) return
+      if (to.record.lastError && to.unreadError) return
+      if (isNativeSource(entry.sourceId)) {
+        if (nativeBusy?.(entry.sourceId.slice('native:'.length))) return
+      } else if (!sourceSession || liveSource(entry) !== sourceSession || isBusy(sourceSession)) return
+      const messages = loadedMessages(to.record)
+      if (!messages) return
+      const reply = latestReplyForDelivery(messages, deliveryId)
+      if (!reply || reply.key === entry.returnedReplyKey || messages[reply.index]?.interrupted === true) {
+        coldChecked.set(key, to.record.updatedAt)
+        return
+      }
+      coldChecked.delete(key)
+      entry.knownReply = { deliveryId, key: reply.key }
+      if (entry.autoReturnSkippedKey === reply.key) return
+      if (isErrorReplyText(reply.rawText)) {
+        entry.autoReturnSkippedKey = reply.key
+        persistPeers()
+        notifySource(entry)
+        return
+      }
+      entry.autoReturnedDeliveryId = deliveryId
+      entry.autoReturnError = undefined
+      persistPeers()
+      await deliver({
+        source: {kind:'direct', id:to.record.id, index:reply.index},
+        target: {id:entry.sourceId, engine:entry.sourceEngine, cwd:entry.sourceCwd},
+        text: reply.text,
+        requestId: randomUUID(),
+        check() {
+          const liveMessages = loadedMessages(to.record)
+          if (hostSignal?.aborted || sessions.get(entry.targetId) !== to || to.closing || to.record.archived || isChild(to.record) ||
+              isBusy(to) || !liveMessages || liveMessages[reply.index]?.text !== reply.rawText ||
+              liveMessages[reply.index]?.interrupted === true ||
+              peers.get(entry.sourceId)?.get(entry.targetId) !== entry ||
+              (!isNativeSource(entry.sourceId) && (!sourceSession || liveSource(entry) !== sourceSession))) throw expired()
+        },
+      })
+      if (peers.get(entry.sourceId)?.get(entry.targetId) === entry && entry.lastDeliveryId === deliveryId) {
+        entry.returnedReplyKey = reply.key
+        entry.autoReturn = false
+        entry.autoReturnError = undefined
+        applySnapCache(entry, peerSnapshot(entry))
+        persistPeers()
+        notifySource(entry)
+      }
+    }
     void (async () => {
       try {
-        await deliver({
-          source: {kind:'direct', id:to.record.id, index:reply.index},
-          target: {id:entry.sourceId, engine:entry.sourceEngine, cwd:entry.sourceCwd},
-          text: reply.text,
-          requestId: randomUUID(),
-          check() {
-            const liveMessages = loadedMessages(to.record)
-            if (hostSignal?.aborted || sessions.get(entry.targetId) !== to || to.closing || to.record.archived || isChild(to.record) ||
-                isBusy(to) || !liveMessages || liveMessages[reply.index]?.text !== reply.rawText ||
-                liveMessages[reply.index]?.interrupted === true ||
-                peers.get(entry.sourceId)?.get(entry.targetId) !== entry ||
-                (!isNativeSource(entry.sourceId) && (!sourceSession || liveSource(entry) !== sourceSession))) throw expired()
-          },
-        })
-        if (peers.get(entry.sourceId)?.get(entry.targetId) === entry && entry.lastDeliveryId === deliveryId) {
-          entry.returnedReplyKey = reply.key
-          entry.autoReturn = false
-          const snap = peerSnapshot(entry)
-          entry.lastState = snap.state
-          entry.lastCanReturn = snap.canReturn
-          persistPeers()
-          notifySource(entry)
+        if (withLoaded) {
+          await withLoaded(sourceSession ? [to.record, sourceSession.record] : [to.record], run)
+        } else {
+          await run()
         }
       } catch (error) {
         if (peers.get(entry.sourceId)?.get(entry.targetId) === entry && entry.lastDeliveryId === deliveryId) {
-          if (requestError(error).code === 'handoff_target_busy') {
+          const err = requestError(error)
+          if (err.code === 'handoff_target_busy') {
             entry.autoReturnedDeliveryId = undefined
+            entry.autoReturnError = undefined
+          } else if (entry.autoReturnedDeliveryId === deliveryId) {
+            entry.autoReturnError = err.code || err.message || 'request.failed'
           }
+          applySnapCache(entry, peerSnapshot(entry))
           persistPeers()
           notifySource(entry)
         }
@@ -853,14 +1005,16 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
   function syncTargets(): LiveSession[] {
     const updated = new Set<LiveSession>()
     let persistNeeded = false
+    let notifyNative = false
     for (const bucket of pending.values()) {
       for (const entry of bucket.values()) {
         if (!entry.session || !entry.session.clients.size) continue
         let changedTarget = false
         const nextTargets = entry.preview.targets.map(t => {
           const busyNow = targetBusy(t)
-          if (busyNow !== t.busy) changedTarget = true
-          return busyNow === t.busy ? t : {...t, busy:busyNow}
+          const titleNow = resolveTitle(t.id, t.engine, t.title)
+          if (busyNow !== t.busy || titleNow !== t.title) changedTarget = true
+          return busyNow === t.busy && titleNow === t.title ? t : {...t, busy:busyNow, title:titleNow}
         })
         if (changedTarget) {
           entry.preview.targets = nextTargets
@@ -871,20 +1025,73 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
     for (const map of peers.values()) {
       for (const entry of map.values()) {
         const prevKnownKey = entry.knownReply?.key
+        const prevInterruptedId = entry.knownInterruptedDeliveryId
         const snap = peerSnapshot(entry)
-        if (entry.knownReply?.key !== prevKnownKey) persistNeeded = true
-        const changedState = snap.state !== entry.lastState || snap.canReturn !== entry.lastCanReturn
-        entry.lastState = snap.state
-        entry.lastCanReturn = snap.canReturn
-        const src = liveSource(entry)
-        if (src && src.clients.size > 0 && changedState) {
-          updated.add(src)
+        if (entry.knownReply?.key !== prevKnownKey || entry.knownInterruptedDeliveryId !== prevInterruptedId) persistNeeded = true
+        const titleChanged = snap.title !== entry.title
+        if (titleChanged) {
+          entry.title = snap.title
+          persistNeeded = true
+        }
+        const changedState = snap.state !== entry.lastState
+          || snap.canReturn !== entry.lastCanReturn
+          || snap.autoReturn !== entry.lastAutoReturn
+          || snap.autoReturned !== entry.lastAutoReturned
+          || snap.autoReturnError !== entry.lastAutoReturnError
+          || snap.canToggleAutoReturn !== entry.lastCanToggleAutoReturn
+          || titleChanged
+        applySnapCache(entry, snap)
+        if (changedState && isNativeSource(entry.sourceId)) {
+          notifyNative = true
+        } else {
+          const src = liveSource(entry)
+          if (src && src.clients.size > 0 && changedState) {
+            updated.add(src)
+          }
         }
         triggerAutoReturn(entry)
       }
     }
     if (persistNeeded) persistPeers()
+    if (notifyNative) nativeChanged?.()
     return [...updated]
+  }
+  function refreshTitles(targetIds?:Iterable<string>) {
+    const filter = targetIds ? new Set(targetIds) : null
+    const notifyDirect = new Set<LiveSession>()
+    let notifyNative = false
+    let peersChanged = false
+    for (const map of peers.values()) {
+      for (const entry of map.values()) {
+        if (filter && !filter.has(entry.targetId)) continue
+        const nextTitle = resolveTitle(entry.targetId, entry.engine, entry.title)
+        if (nextTitle === entry.title) continue
+        entry.title = nextTitle
+        peersChanged = true
+        const src = liveSource(entry)
+        if (src) notifyDirect.add(src)
+        else if (isNativeSource(entry.sourceId)) notifyNative = true
+      }
+    }
+    for (const bucket of pending.values()) {
+      for (const entry of bucket.values()) {
+        let changedTarget = false
+        const nextTargets = entry.preview.targets.map(t => {
+          if (filter && !filter.has(t.id)) return t
+          const nextTitle = resolveTitle(t.id, t.engine, t.title)
+          if (nextTitle === t.title) return t
+          changedTarget = true
+          return {...t, title:nextTitle}
+        })
+        if (!changedTarget) continue
+        entry.preview.targets = nextTargets
+        if (entry.session) notifyDirect.add(entry.session)
+        else notifyNative = true
+      }
+    }
+    if (peersChanged) persistPeers()
+    for (const s of notifyDirect) changed(s)
+    if (notifyNative) nativeChanged?.()
   }
   function forget(sessionId:string) {
     let notifyNative = false
@@ -914,9 +1121,13 @@ export function createChatSend({sessions,list,recent,busy:isBusy,nativeBusy,chan
       if (src) notifyDirect.add(src)
       else if (isNativeSource(sourceId)) notifyNative = true
     }
+    for (const key of [...coldChecked.keys()]) {
+      const [sourceId, targetId] = key.split('\0')
+      if (sourceId === sessionId || targetId === sessionId) coldChecked.delete(key)
+    }
     if (peersChanged) persistPeers()
     for (const s of notifyDirect) changed(s)
     if (notifyNative) nativeChanged?.()
   }
-  return {view,statusFor,decide,call,callNative,nativeRequests,nativePeers,nativePreview,isLinked,syncTargets,forget}
+  return {view,statusFor,decide,call,callNative,nativeRequests,nativePeers,nativePreview,isLinked,syncTargets,refreshTitles,forget}
 }

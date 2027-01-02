@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Button, IconCloseOutlineRegular, StateDot, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import { getNativeChatSend, postChatSend } from './chat-api.mts'
 import {
+  chatSendAutoReturnErrorText,
   chatSendErrorMessage,
   chatSendRequestedLabel,
   chatSendTarget,
@@ -263,29 +264,50 @@ export function ChatSendCollaborationBar({
     }
   }
 
-  const stateLabel = (state: ChatSendPeer['state']) =>
-    state === 'running' ? t('chatSend.peerRunning')
-      : state === 'done' ? t('chatSend.peerDone')
-      : state === 'error' ? t('chatSend.peerError')
-      : ''
-
   return <div className="dchat-chat-send-bar-wrap">
     <div className="dchat-chat-send-bar" role="region" aria-label={t('chatSend.collaborating')}>
       <span className="dchat-chat-send-bar-label">{t('chatSend.collaborating')}</span>
       {peers.map(peer => {
         const label = engineLabel(engines, peer.engine)
-        const baseStatus = stateLabel(peer.state)
-        const status = baseStatus && peer.autoReturn && peer.state === 'running'
-          ? `${baseStatus} · ${t('chatSend.autoReturnBadge')}`
-          : baseStatus
+        let status = ''
+        let dotState: 'ongoing' | 'done' | 'error' | undefined
+        let errorDetail = ''
+        if (peer.state === 'running') {
+          dotState = 'ongoing'
+          status = peer.canToggleAutoReturn
+            ? t('chatSend.peerRunning')
+            : (peer.autoReturn ? `${t('chatSend.peerRunning')} · ${t('chatSend.autoReturnBadge')}` : t('chatSend.peerRunning'))
+        } else if (peer.state === 'interrupted') {
+          dotState = 'error'
+          status = peer.autoReturn ? t('chatSend.peerInterruptedNoReturn') : t('chatSend.peerInterrupted')
+        } else if (peer.state === 'done') {
+          if (peer.autoReturnError) {
+            dotState = 'error'
+            status = t('chatSend.autoReturnFailed')
+            errorDetail = chatSendAutoReturnErrorText(peer.autoReturnError, t)
+          } else if (peer.autoReturn) {
+            dotState = 'done'
+            status = t('chatSend.autoReturnWaiting')
+          } else {
+            dotState = 'done'
+            status = t('chatSend.peerDone')
+          }
+        } else if (peer.state === 'error') {
+          dotState = 'error'
+          status = t('chatSend.peerError')
+        } else if (peer.state === 'idle' && peer.autoReturned) {
+          dotState = 'done'
+          status = t('chatSend.autoReturned')
+        }
         const busy = busyPeerId === peer.id
-        const dotState = peer.state === 'running' ? 'ongoing' : peer.state === 'done' ? 'done' : peer.state === 'error' ? 'error' : undefined
         const openTarget = () => {
           if (peer.engine === 'native') openNative?.(peer.targetId.slice('native:'.length))
           else openDirect?.(peer.targetId)
         }
-        return <div key={peer.id} className="dchat-chat-send-pill" data-chat-send="peer" data-peer-state={peer.state}>
-          <button type="button" className="dchat-chat-send-pill-main" title={[peer.title || peer.targetId, label, peer.cwd].filter(Boolean).join(' · ')}
+        return <div key={peer.id} className="dchat-chat-send-pill" data-chat-send="peer" data-peer-state={peer.state}
+          data-auto-return-error={peer.autoReturnError ? 'true' : undefined}>
+          <button type="button" className="dchat-chat-send-pill-main"
+            title={[peer.title || peer.targetId, label, peer.cwd, errorDetail].filter(Boolean).join(' · ')}
             onClick={openTarget}>
             <EngineLogo engine={peer.engine === 'native' ? null : peer.engine} label={label} size={13} />
             <span className="dchat-chat-send-pill-title">{peer.title || peer.targetId}</span>
@@ -294,6 +316,13 @@ export function ChatSendCollaborationBar({
               <span>{status}</span>
             </span>}
           </button>
+          {peer.canToggleAutoReturn && <button type="button" className="dchat-chat-send-pill-toggle"
+            data-chat-send-action="autoReturn" aria-pressed={Boolean(peer.autoReturn)}
+            title={t(peer.autoReturn ? 'chatSend.autoReturnToggleOff' : 'chatSend.autoReturnToggleOn')}
+            disabled={!ready || busy}
+            onClick={() => void run(peer.id, { sourceSessionId, action: 'autoReturn', peerId: peer.id, enabled: !peer.autoReturn })}>
+            {t('chatSend.autoReturnBadge')}
+          </button>}
           {peer.canReturn && <button type="button" className="dchat-chat-send-pill-return" data-chat-send-action="return"
             title={t('chatSend.returnReplyTitle')} disabled={!ready || sourceBusy || busy}
             onClick={() => void run(peer.id, { sourceSessionId, action: 'return', peerId: peer.id })}>

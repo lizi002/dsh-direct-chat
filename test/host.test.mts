@@ -63,8 +63,9 @@ type NativeHistory = {
 }
 type Registry = {
   readAttempts: number; modelReads: number; resumeAttempts: number; starts: {resumeId?: string; replayHistory?: boolean}[]
+  renamedTitles: Map<string, string>
   archiveImplementation(fn: NativeHistory['setArchived'] | undefined): void
-  renameImplementation(fn: ((input: {title: string}) => void) | undefined): void
+  renameImplementation(fn: ((input: {remoteId?: string; title: string}) => void) | undefined): void
 }
 type Request = Readable & {method: string; url: string; headers: {cookie: string; 'content-type': string}}
 type Dispose = () => void | Promise<void>
@@ -133,8 +134,12 @@ test('authenticated sessions persist replies, serialize prompts and restore the 
     import agy from ${JSON.stringify(new URL('../engines/agy/engine.mjs',import.meta.url).href)}
     export let readAttempts=0, resumeAttempts=0, modelReads=0
     export const starts=[]
+    export const renamedTitles=new Map()
     let archiveFn=setArchived
-    let renameFn=({title})=>setTitle(title)
+    let renameFn=({remoteId,title})=>{
+      renamedTitles.set(remoteId,title)
+      if(remoteId==='remote-session') setTitle(title)
+    }
     export const archiveImplementation=fn=>{archiveFn=fn}
     export const renameImplementation=fn=>{renameFn=fn}
     export const createEngineRegistry=()=>({
@@ -506,6 +511,7 @@ test('authenticated sessions persist replies, serialize prompts and restore the 
   const forked=await reopened.call('POST',path+'/fork',{tail:{index:closingIndex,text:closing.text}})
   native.setRows([])
   assert.equal(forked.status,201)
+  assert.equal(registry.renamedTitles.get('independent-id'),'My session（3）')
   const forkPath='/'+forked.data.id
   const view=(await reopened.call('GET',forkPath)).data
   assert.equal(view.title,'My session（3）')

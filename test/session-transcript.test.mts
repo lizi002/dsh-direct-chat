@@ -674,3 +674,203 @@ test('reconnect validates force flag, keeps busy 409 default, and force-reconnec
     stream.close()
   }
 })
+
+test('renaming a collaborated target session immediately pushes the new peer title to the source SSE stream', async t => {
+  const { call, dir, store, mount, engine } = await fixture(t, { fourth: {} })
+  const bId = randomUUID()
+  await writeFile(join(store, bId + '.json'), JSON.stringify({
+    id: bId, remoteId: randomUUID(), engine: 'fourth', cwd: dir, title: 'Original B',
+    messages: [{ role: 'user', text: 'initial-b' }],
+  }))
+  const chatTools: { url: string; token: string }[] = []
+  const origStart = engine.engine.start
+  Object.assign(engine.engine, {
+    chatTool: true,
+    start(options: Parameters<typeof origStart>[0] & { chatTool?: { url: string; token: string } }) {
+      if (options.chatTool) chatTools.push(options.chatTool)
+      return origStart(options)
+    },
+  })
+  await mount()
+
+  const a = (await call('POST', '/sessions', { engine: 'fourth', cwd: dir })).data
+  assert.equal((await call('POST', `/sessions/${a.id}/prompt`, { text: 'delegate' })).status, 202)
+  assert.ok(chatTools[0])
+  const rpc = await fetch(chatTools[0].url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${chatTools[0].token}` },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'send_to_session', arguments: { sessionId: bId, text: 'Task for B' } },
+    }),
+  })
+  assert.equal(rpc.status, 200)
+  last(engine.turns).resolve({ stopReason: 'end_turn' })
+  await setImmediate()
+  await setImmediate()
+
+  type ChatSendView = { requests?: { id: string }[]; peers?: { targetId: string; title: string }[] }
+  const aAfter = (await call<Snapshot & { chatSend?: ChatSendView }>('GET', `/sessions/${a.id}`)).data
+  const requestId = aAfter.chatSend?.requests?.[0]?.id
+  assert.ok(requestId)
+  const confirm = await call('POST', '/handoff/chat-send', {
+    sourceSessionId: a.id, requestId, action: 'send', targetSessionId: bId, text: 'Task for B',
+  })
+  assert.equal(confirm.status, 200)
+  for (let i = 0; i < 20 && engine.turns.length < 2; i++) await setImmediate()
+  last(engine.turns).resolve({ stopReason: 'end_turn' })
+  await setImmediate()
+
+  const stream = await call('GET', `/sessions/${a.id}/events?activity=deferred`)
+  try {
+    const initial = stream.snapshots[0] as Snapshot & { chatSend?: ChatSendView }
+    assert.equal(initial.chatSend?.peers?.find(p => p.targetId === bId)?.title, 'Original B')
+
+    const renamed = await call('POST', `/sessions/${bId}/rename`, { title: 'Renamed B' })
+    assert.equal(renamed.status, 200)
+
+    assert.ok(
+      stream.snapshots.some(s => (s as Snapshot & { chatSend?: ChatSendView }).chatSend?.peers?.some(p => p.targetId === bId && p.title === 'Renamed B')),
+      'source SSE stream must receive updated peer title immediately after renaming target',
+    )
+  } finally {
+    stream.close()
+  }
+})
+
+test('fork writes forkTitle to native rename immediately when supported', async t => {
+  const { call, dir, store, mount, engine } = await fixture(t, { agy: {} })
+  await mount()
+  const created = (await call('POST', '/sessions', { engine: 'agy', cwd: dir })).data
+  assert.equal((await call('POST', `/sessions/${created.id}/prompt`, { text: 'hello' })).status, 202)
+  last(engine.turns).resolve({ stopReason: 'end_turn' })
+  await setImmediate()
+  await setImmediate()
+  assert.equal((await call('POST', `/sessions/${created.id}/rename`, { title: 'Origin' })).status, 200)
+  const originSnap = (await call('GET', `/sessions/${created.id}`)).data
+  const tailIndex = originSnap.forkTailIndex ?? originSnap.messages.length - 1
+  const tailText = originSnap.messages[tailIndex]?.text ?? ''
+
+  const forked = await call('POST', `/sessions/${created.id}/fork`, { tail: { index: tailIndex, text: tailText } })
+  assert.equal(forked.status, 201)
+  const forkRemoteId = last(engine.starts).id
+  assert.ok(
+    engine.metadata.some(m => m.action === 'rename' && m.remoteId === forkRemoteId && m.title === 'Origin (1)'),
+    'fork must immediately persist generated fork title to native engine',
+  )
+  const db = new DatabaseSync(join(store, 'sessions.sqlite'), { readOnly: true })
+  try {
+    const row = db.prepare('SELECT metadata FROM sessions WHERE id=?').get(forked.data.id) as { metadata: string }
+    const saved = JSON.parse(row.metadata) as { nativeTitle?: string; nativeRenamed?: boolean; pendingNativeTitle?: string }
+    assert.equal(saved.nativeTitle, 'Origin (1)')
+    assert.equal(saved.nativeRenamed, true)
+    assert.equal(saved.pendingNativeTitle, undefined)
+  } finally {
+    db.close()
+  }
+})
+
+test('pending native rename queues on native_session_missing, syncs after turn completion, clears local override, and updates peers', async t => {
+  const { call, dir, store, mount, engine } = await fixture(t, { agy: {} })
+  const chatTools: { url: string; token: string }[] = []
+  let missingNative = true
+  const nativeRenames: { remoteId: string; title: string }[] = []
+  const origStart = engine.engine.start
+  Object.assign(engine.engine, {
+    chatTool: true,
+    start(options: Parameters<typeof origStart>[0] & { chatTool?: { url: string; token: string } }) {
+      if (options.chatTool) chatTools.push(options.chatTool)
+      return origStart(options)
+    },
+    rename({ remoteId, title }: { remoteId: string; title: string }) {
+      if (missingNative) {
+        throw Object.assign(new Error('Missing native transcript'), { code: 'native_session_missing', status: 409 })
+      }
+      nativeRenames.push({ remoteId, title })
+    },
+  })
+  await mount()
+
+  const origin = (await call('POST', '/sessions', { engine: 'agy', cwd: dir })).data
+  assert.equal((await call('POST', `/sessions/${origin.id}/prompt`, { text: 'init' })).status, 202)
+  last(engine.turns).resolve({ stopReason: 'end_turn' })
+  await setImmediate()
+  await setImmediate()
+  const originSnap = (await call('GET', `/sessions/${origin.id}`)).data
+  const tailIndex = originSnap.forkTailIndex ?? originSnap.messages.length - 1
+  const tailText = originSnap.messages[tailIndex]?.text ?? ''
+
+  // Fork while native rename throws native_session_missing -> pendingNativeTitle queued.
+  const forked = await call('POST', `/sessions/${origin.id}/fork`, { tail: { index: tailIndex, text: tailText } })
+  assert.equal(forked.status, 201)
+  const forkId = forked.data.id
+  const forkRemoteId = last(engine.starts).id
+  const readMeta = () => {
+    const db = new DatabaseSync(join(store, 'sessions.sqlite'), { readOnly: true })
+    try {
+      const row = db.prepare('SELECT metadata FROM sessions WHERE id=?').get(forkId) as { metadata: string }
+      return JSON.parse(row.metadata) as { title?: string; nativeTitle?: string; nativeRenamed?: boolean; pendingNativeTitle?: string }
+    } finally {
+      db.close()
+    }
+  }
+  assert.equal(readMeta().pendingNativeTitle, 'init (1)')
+  assert.equal((await call('GET', `/sessions/${forkId}`)).data.title, 'init (1)')
+
+  // Manual rename while still missing -> localFallback stores preferences.title AND updates pendingNativeTitle.
+  assert.equal((await call('POST', `/sessions/${forkId}/rename`, { title: 'Queued Title' })).status, 200)
+  assert.equal(readMeta().pendingNativeTitle, 'Queued Title')
+  assert.equal((await call('GET', `/sessions/${forkId}`)).data.title, 'Queued Title')
+
+  // Link origin as a collaborating peer to forkId and watch SSE.
+  assert.equal((await call('POST', `/sessions/${origin.id}/prompt`, { text: 'delegate' })).status, 202)
+  const originTool = chatTools[0]
+  assert.ok(originTool)
+  const rpc = await fetch(originTool.url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${originTool.token}` },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'send_to_session', arguments: { sessionId: forkId, text: 'Task for fork' } },
+    }),
+  })
+  assert.equal(rpc.status, 200)
+  last(engine.turns).resolve({ stopReason: 'end_turn' })
+  await setImmediate()
+  await setImmediate()
+  type ChatSendView = { requests?: { id: string }[]; peers?: { targetId: string; title: string }[] }
+  const originAfter = (await call<Snapshot & { chatSend?: ChatSendView }>('GET', `/sessions/${origin.id}`)).data
+  const requestId = originAfter.chatSend?.requests?.[0]?.id
+  assert.ok(requestId)
+  assert.equal((await call('POST', '/handoff/chat-send', {
+    sourceSessionId: origin.id, requestId, action: 'send', targetSessionId: forkId, text: 'Task for fork',
+  })).status, 200)
+  for (let i = 0; i < 20 && engine.turns.length < 3; i++) await setImmediate()
+
+  // Native transcript becomes available and turn completes -> syncNativeTitle commits title and clears overrides.
+  missingNative = false
+  const stream = await call('GET', `/sessions/${origin.id}/events?activity=deferred`)
+  try {
+    last(engine.turns).resolve({ stopReason: 'end_turn' })
+    for (let i = 0; i < 20 && !readMeta().nativeRenamed; i++) await setImmediate()
+    const afterSync = readMeta()
+    assert.deepEqual(nativeRenames, [{ remoteId: forkRemoteId, title: 'Queued Title' }])
+    assert.equal(afterSync.nativeTitle, 'Queued Title')
+    assert.equal(afterSync.nativeRenamed, true)
+    assert.equal(afterSync.pendingNativeTitle, undefined)
+    assert.equal((await call('GET', `/sessions/${forkId}`)).data.title, 'Queued Title')
+
+    // Local title override in preferences.json must be cleared so subsequent CLI-side title changes show through.
+    const { readFile } = await import('node:fs/promises')
+    const prefs = JSON.parse(await readFile(join(store, 'workspace-state', 'preferences.json'), 'utf8')) as [string, { title?: string }][]
+    assert.ok(!prefs.some(([id, val]) => id === forkId && val?.title !== undefined), 'preferences.title must be cleared after native sync')
+
+    // Peer title remains synced with the committed title.
+    assert.ok(
+      stream.snapshots.some(s => (s as Snapshot & { chatSend?: ChatSendView }).chatSend?.peers?.some(p => p.targetId === forkId && p.title === 'Queued Title')),
+      'peer stream must retain synced title',
+    )
+  } finally {
+    stream.close()
+  }
+})

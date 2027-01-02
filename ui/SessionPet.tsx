@@ -7,7 +7,7 @@ import type { createDirectStatusStore } from './direct-status-store.mts'
 import type { createNavigation } from './navigation.mts'
 import type { QuestionTranslate } from './NativeQuestion.tsx'
 import { postChatSend, sessionAction } from './chat-api.mts'
-import { canPetSendDirectly, chatSendErrorMessage, chatSendTargetSummary } from './chat-send.mts'
+import { canPetSendDirectly, chatSendErrorMessage, chatSendTargetSummary, petChatSendPayload, readAutoReturnPreference } from './chat-send.mts'
 import { schemaContentToNativeQuestionAnswer } from './elicitation.mts'
 import { createNativeFailures, petMood, petTerminalKey } from './pet-failures.mts'
 import { buildPetTaskEntries } from './pet-task-entries.mts'
@@ -366,8 +366,9 @@ function EnabledSessionPet(props: Props) {
       const req = entry.request
       const singleTarget = req.targets.length === 1 ? req.targets[0] : undefined
       const directSend = canPetSendDirectly(req)
+      const autoReturn = Boolean(directSend && singleTarget && singleTarget.engine !== 'native' && readAutoReturnPreference())
       const label = singleTarget
-        ? `→ ${chatSendTargetSummary(singleTarget, id => engineLabel(engines, id))}${singleTarget.busy ? ` (${t('chatSend.busy')})` : ''}`
+        ? `→ ${chatSendTargetSummary(singleTarget, id => engineLabel(engines, id))}${singleTarget.busy ? ` (${t('chatSend.busy')})` : ''}${autoReturn ? ` · ${t('chatSend.autoReturnBadge')}` : ''}`
         : t('pet.chatSendChooseTarget', { count: req.targets.length })
       const cancel = () => void runAction(entry.key,
         () => postChatSend({ sourceSessionId: req.sourceSessionId, requestId: req.id, action: 'cancel' }),
@@ -385,10 +386,7 @@ function EnabledSessionPet(props: Props) {
               onClick={() => openEntrySession(entry.item, closeAfterOpen)}>{t('pet.chatSendEdit')}</Button>}
             <Button size="sm" variant="primary" disabled={Boolean(approvingKey)}
               onClick={() => void runAction(entry.key,
-                () => postChatSend({
-                  sourceSessionId: req.sourceSessionId, requestId: req.id, action: 'send',
-                  targetSessionId: singleTarget.id, text: req.text,
-                }),
+                () => postChatSend(petChatSendPayload(req, singleTarget, autoReturn)),
                 err => chatSendErrorMessage(err, t))}>{t('manualHandoff.confirm')}</Button>
           </> : <Button size="sm" variant="primary" disabled={Boolean(approvingKey)}
             onClick={() => openEntrySession(entry.item, closeAfterOpen)}>{t('pet.chatSendOpen')}</Button>}

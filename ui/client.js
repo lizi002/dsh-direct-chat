@@ -27152,6 +27152,23 @@ function chatSendErrorMessage(reason, t) {
   const message = code ? t(code) : "";
   return message && message !== code ? message : t("request.failed");
 }
+function chatSendAutoReturnErrorText(reason, t) {
+  if (reason === "handoff_target_busy") return t("manualHandoff.targetBusy");
+  if (reason === "handoff_target_conflict") return t("manualHandoff.targetConflict");
+  const message = reason ? t(reason) : "";
+  if (message && message !== reason) return message;
+  return reason.trim() || t("request.failed");
+}
+function petChatSendPayload(req, target, autoReturnEnabled = readAutoReturnPreference()) {
+  return {
+    sourceSessionId: req.sourceSessionId,
+    requestId: req.id,
+    action: "send",
+    targetSessionId: target.id,
+    text: req.text,
+    ...autoReturnEnabled && target.engine !== "native" ? { autoReturn: true } : {}
+  };
+}
 function canPetSendDirectly(request3) {
   return Boolean(request3.pinned && request3.targets.length === 1 && !request3.targets[0].busy && !request3.textTruncated);
 }
@@ -28289,7 +28306,8 @@ function EnabledSessionPet(props) {
       const req = entry.request;
       const singleTarget = req.targets.length === 1 ? req.targets[0] : void 0;
       const directSend = canPetSendDirectly(req);
-      const label = singleTarget ? `\u2192 ${chatSendTargetSummary(singleTarget, (id) => engineLabel(engines, id))}${singleTarget.busy ? ` (${t("chatSend.busy")})` : ""}` : t("pet.chatSendChooseTarget", { count: req.targets.length });
+      const autoReturn = Boolean(directSend && singleTarget && singleTarget.engine !== "native" && readAutoReturnPreference());
+      const label = singleTarget ? `\u2192 ${chatSendTargetSummary(singleTarget, (id) => engineLabel(engines, id))}${singleTarget.busy ? ` (${t("chatSend.busy")})` : ""}${autoReturn ? ` \xB7 ${t("chatSend.autoReturnBadge")}` : ""}` : t("pet.chatSendChooseTarget", { count: req.targets.length });
       const cancel = () => void runAction(
         entry.key,
         () => postChatSend({ sourceSessionId: req.sourceSessionId, requestId: req.id, action: "cancel" }),
@@ -28320,13 +28338,7 @@ function EnabledSessionPet(props) {
                 disabled: Boolean(approvingKey),
                 onClick: () => void runAction(
                   entry.key,
-                  () => postChatSend({
-                    sourceSessionId: req.sourceSessionId,
-                    requestId: req.id,
-                    action: "send",
-                    targetSessionId: singleTarget.id,
-                    text: req.text
-                  }),
+                  () => postChatSend(petChatSendPayload(req, singleTarget, autoReturn)),
                   (err) => chatSendErrorMessage(err, t)
                 ),
                 children: t("manualHandoff.confirm")
@@ -37923,64 +37935,111 @@ function ChatSendCollaborationBar({
       setBusyPeerId(null);
     }
   };
-  const stateLabel = (state) => state === "running" ? t("chatSend.peerRunning") : state === "done" ? t("chatSend.peerDone") : state === "error" ? t("chatSend.peerError") : "";
   return /* @__PURE__ */ (0, import_jsx_runtime79.jsxs)("div", { className: "dchat-chat-send-bar-wrap", children: [
     /* @__PURE__ */ (0, import_jsx_runtime79.jsxs)("div", { className: "dchat-chat-send-bar", role: "region", "aria-label": t("chatSend.collaborating"), children: [
       /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("span", { className: "dchat-chat-send-bar-label", children: t("chatSend.collaborating") }),
       peers.map((peer) => {
         const label = engineLabel(engines, peer.engine);
-        const baseStatus = stateLabel(peer.state);
-        const status = baseStatus && peer.autoReturn && peer.state === "running" ? `${baseStatus} \xB7 ${t("chatSend.autoReturnBadge")}` : baseStatus;
+        let status = "";
+        let dotState;
+        let errorDetail = "";
+        if (peer.state === "running") {
+          dotState = "ongoing";
+          status = peer.canToggleAutoReturn ? t("chatSend.peerRunning") : peer.autoReturn ? `${t("chatSend.peerRunning")} \xB7 ${t("chatSend.autoReturnBadge")}` : t("chatSend.peerRunning");
+        } else if (peer.state === "interrupted") {
+          dotState = "error";
+          status = peer.autoReturn ? t("chatSend.peerInterruptedNoReturn") : t("chatSend.peerInterrupted");
+        } else if (peer.state === "done") {
+          if (peer.autoReturnError) {
+            dotState = "error";
+            status = t("chatSend.autoReturnFailed");
+            errorDetail = chatSendAutoReturnErrorText(peer.autoReturnError, t);
+          } else if (peer.autoReturn) {
+            dotState = "done";
+            status = t("chatSend.autoReturnWaiting");
+          } else {
+            dotState = "done";
+            status = t("chatSend.peerDone");
+          }
+        } else if (peer.state === "error") {
+          dotState = "error";
+          status = t("chatSend.peerError");
+        } else if (peer.state === "idle" && peer.autoReturned) {
+          dotState = "done";
+          status = t("chatSend.autoReturned");
+        }
         const busy = busyPeerId === peer.id;
-        const dotState = peer.state === "running" ? "ongoing" : peer.state === "done" ? "done" : peer.state === "error" ? "error" : void 0;
         const openTarget = () => {
           if (peer.engine === "native") openNative?.(peer.targetId.slice("native:".length));
           else openDirect?.(peer.targetId);
         };
-        return /* @__PURE__ */ (0, import_jsx_runtime79.jsxs)("div", { className: "dchat-chat-send-pill", "data-chat-send": "peer", "data-peer-state": peer.state, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime79.jsxs)(
-            "button",
-            {
-              type: "button",
-              className: "dchat-chat-send-pill-main",
-              title: [peer.title || peer.targetId, label, peer.cwd].filter(Boolean).join(" \xB7 "),
-              onClick: openTarget,
-              children: [
-                /* @__PURE__ */ (0, import_jsx_runtime79.jsx)(EngineLogo, { engine: peer.engine === "native" ? null : peer.engine, label, size: 13 }),
-                /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("span", { className: "dchat-chat-send-pill-title", children: peer.title || peer.targetId }),
-                dotState && status && /* @__PURE__ */ (0, import_jsx_runtime79.jsxs)("span", { className: "dchat-chat-send-pill-state", children: [
-                  /* @__PURE__ */ (0, import_jsx_runtime79.jsx)(import_dsh_client_ui_primitives46.StateDot, { size: peer.state === "running" ? 10 : 6, state: dotState }),
-                  /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("span", { children: status })
-                ] })
-              ]
-            }
-          ),
-          peer.canReturn && /* @__PURE__ */ (0, import_jsx_runtime79.jsx)(
-            "button",
-            {
-              type: "button",
-              className: "dchat-chat-send-pill-return",
-              "data-chat-send-action": "return",
-              title: t("chatSend.returnReplyTitle"),
-              disabled: !ready || sourceBusy || busy,
-              onClick: () => void run(peer.id, { sourceSessionId, action: "return", peerId: peer.id }),
-              children: t("chatSend.returnReply")
-            }
-          ),
-          /* @__PURE__ */ (0, import_jsx_runtime79.jsx)(
-            "button",
-            {
-              type: "button",
-              className: "dchat-chat-send-pill-unlink",
-              "data-chat-send-action": "revoke",
-              "aria-label": t("chatSend.unlink"),
-              title: t("chatSend.unlink"),
-              disabled: !ready || busy,
-              onClick: () => void run(peer.id, { sourceSessionId, action: "revoke", grantId: peer.id }),
-              children: /* @__PURE__ */ (0, import_jsx_runtime79.jsx)(import_dsh_client_ui_primitives46.IconCloseOutlineRegular, { size: 12 })
-            }
-          )
-        ] }, peer.id);
+        return /* @__PURE__ */ (0, import_jsx_runtime79.jsxs)(
+          "div",
+          {
+            className: "dchat-chat-send-pill",
+            "data-chat-send": "peer",
+            "data-peer-state": peer.state,
+            "data-auto-return-error": peer.autoReturnError ? "true" : void 0,
+            children: [
+              /* @__PURE__ */ (0, import_jsx_runtime79.jsxs)(
+                "button",
+                {
+                  type: "button",
+                  className: "dchat-chat-send-pill-main",
+                  title: [peer.title || peer.targetId, label, peer.cwd, errorDetail].filter(Boolean).join(" \xB7 "),
+                  onClick: openTarget,
+                  children: [
+                    /* @__PURE__ */ (0, import_jsx_runtime79.jsx)(EngineLogo, { engine: peer.engine === "native" ? null : peer.engine, label, size: 13 }),
+                    /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("span", { className: "dchat-chat-send-pill-title", children: peer.title || peer.targetId }),
+                    dotState && status && /* @__PURE__ */ (0, import_jsx_runtime79.jsxs)("span", { className: "dchat-chat-send-pill-state", children: [
+                      /* @__PURE__ */ (0, import_jsx_runtime79.jsx)(import_dsh_client_ui_primitives46.StateDot, { size: peer.state === "running" ? 10 : 6, state: dotState }),
+                      /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("span", { children: status })
+                    ] })
+                  ]
+                }
+              ),
+              peer.canToggleAutoReturn && /* @__PURE__ */ (0, import_jsx_runtime79.jsx)(
+                "button",
+                {
+                  type: "button",
+                  className: "dchat-chat-send-pill-toggle",
+                  "data-chat-send-action": "autoReturn",
+                  "aria-pressed": Boolean(peer.autoReturn),
+                  title: t(peer.autoReturn ? "chatSend.autoReturnToggleOff" : "chatSend.autoReturnToggleOn"),
+                  disabled: !ready || busy,
+                  onClick: () => void run(peer.id, { sourceSessionId, action: "autoReturn", peerId: peer.id, enabled: !peer.autoReturn }),
+                  children: t("chatSend.autoReturnBadge")
+                }
+              ),
+              peer.canReturn && /* @__PURE__ */ (0, import_jsx_runtime79.jsx)(
+                "button",
+                {
+                  type: "button",
+                  className: "dchat-chat-send-pill-return",
+                  "data-chat-send-action": "return",
+                  title: t("chatSend.returnReplyTitle"),
+                  disabled: !ready || sourceBusy || busy,
+                  onClick: () => void run(peer.id, { sourceSessionId, action: "return", peerId: peer.id }),
+                  children: t("chatSend.returnReply")
+                }
+              ),
+              /* @__PURE__ */ (0, import_jsx_runtime79.jsx)(
+                "button",
+                {
+                  type: "button",
+                  className: "dchat-chat-send-pill-unlink",
+                  "data-chat-send-action": "revoke",
+                  "aria-label": t("chatSend.unlink"),
+                  title: t("chatSend.unlink"),
+                  disabled: !ready || busy,
+                  onClick: () => void run(peer.id, { sourceSessionId, action: "revoke", grantId: peer.id }),
+                  children: /* @__PURE__ */ (0, import_jsx_runtime79.jsx)(import_dsh_client_ui_primitives46.IconCloseOutlineRegular, { size: 12 })
+                }
+              )
+            ]
+          },
+          peer.id
+        );
       })
     ] }),
     error && /* @__PURE__ */ (0, import_jsx_runtime79.jsx)("p", { className: "dchat-error dchat-chat-send-bar-error", role: "alert", children: error })
@@ -43152,6 +43211,10 @@ function DirectSessionPanel({
   const brandedId = (0, import_react86.useMemo)(() => brandString(sessionId), [sessionId]);
   const [foldersChosen, setFoldersChosen] = (0, import_react86.useState)(null);
   const [returningPeerId, setReturningPeerId] = (0, import_react86.useState)(null);
+  const [peerReturnError, setPeerReturnError] = (0, import_react86.useState)("");
+  (0, import_react86.useEffect)(() => {
+    setPeerReturnError("");
+  }, [sessionId]);
   const resolvedContextMenu = useContextMenu ?? noopContextMenu;
   const workspaceHook = useWorkspaces ?? fallbackUseWorkspaces;
   const workspaceAccessHook = useWorkspaceAccess ?? fallbackUseWorkspaceAccess;
@@ -43392,8 +43455,10 @@ function DirectSessionPanel({
             }
           ) }),
           peers.map((peer) => {
-            const dotState = peer.state === "running" ? "ongoing" : peer.state === "done" ? "done" : peer.state === "error" ? "error" : "idle";
-            const trailingLabel = peer.autoReturn && peer.state === "running" ? `${engineLabel(engines, peer.engine)} \xB7 ${t("chatSend.autoReturnBadge")}` : engineLabel(engines, peer.engine);
+            const errorDetail = peer.autoReturnError ? chatSendAutoReturnErrorText(peer.autoReturnError, t) : "";
+            const dotState = peer.state === "error" || peer.state === "interrupted" || Boolean(peer.autoReturnError) ? "error" : peer.state === "running" ? "ongoing" : peer.state === "done" || Boolean(peer.autoReturned) ? "done" : "idle";
+            const engineName = engineLabel(engines, peer.engine);
+            const trailingLabel = peer.state === "interrupted" ? `${engineName} \xB7 ${peer.autoReturn ? t("chatSend.peerInterruptedNoReturn") : t("chatSend.peerInterrupted")}` : peer.state === "running" && peer.autoReturn && !peer.canToggleAutoReturn ? `${engineName} \xB7 ${t("chatSend.autoReturnBadge")}` : peer.state === "done" && peer.autoReturnError ? `${engineName} \xB7 ${t("chatSend.autoReturnFailed")}` : peer.state === "done" && peer.autoReturn ? `${engineName} \xB7 ${t("chatSend.autoReturnWaiting")}` : peer.state === "idle" && peer.autoReturned ? `${engineName} \xB7 ${t("chatSend.autoReturned")}` : engineName;
             return /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("div", { "data-session-panel-row": "", "data-session-panel-peer": peer.id, children: [
               /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)(
                 "button",
@@ -43412,6 +43477,23 @@ function DirectSessionPanel({
                 }
               ),
               /* @__PURE__ */ (0, import_jsx_runtime86.jsxs)("span", { "data-row-part": "trailing", children: [
+                peer.canToggleAutoReturn && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+                  "button",
+                  {
+                    type: "button",
+                    className: "dchat-panel-peer-toggle",
+                    "data-session-panel-peer-auto-return": peer.id,
+                    "aria-pressed": Boolean(peer.autoReturn),
+                    title: t(peer.autoReturn ? "chatSend.autoReturnToggleOff" : "chatSend.autoReturnToggleOn"),
+                    disabled: returningPeerId === peer.id,
+                    onClick: () => {
+                      setPeerReturnError("");
+                      setReturningPeerId(peer.id);
+                      void postChatSend({ sourceSessionId: sessionId, action: "autoReturn", peerId: peer.id, enabled: !peer.autoReturn }).catch((reason) => setPeerReturnError(chatSendErrorMessage(reason, t))).finally(() => setReturningPeerId((current) => current === peer.id ? null : current));
+                    },
+                    children: t("chatSend.autoReturnBadge")
+                  }
+                ),
                 peer.canReturn && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
                   "button",
                   {
@@ -43421,17 +43503,25 @@ function DirectSessionPanel({
                     title: t("chatSend.returnReplyTitle"),
                     disabled: Boolean(runtimeSummary?.busy) || returningPeerId === peer.id,
                     onClick: () => {
+                      setPeerReturnError("");
                       setReturningPeerId(peer.id);
-                      void postChatSend({ sourceSessionId: sessionId, action: "return", peerId: peer.id }).catch(() => {
-                      }).finally(() => setReturningPeerId((current) => current === peer.id ? null : current));
+                      void postChatSend({ sourceSessionId: sessionId, action: "return", peerId: peer.id }).catch((reason) => setPeerReturnError(chatSendErrorMessage(reason, t))).finally(() => setReturningPeerId((current) => current === peer.id ? null : current));
                     },
                     children: t("chatSend.returnReply")
                   }
                 ),
-                /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("span", { children: trailingLabel })
+                /* @__PURE__ */ (0, import_jsx_runtime86.jsx)(
+                  "span",
+                  {
+                    className: peer.autoReturnError ? "dchat-panel-peer-status-error" : void 0,
+                    title: errorDetail || void 0,
+                    children: trailingLabel
+                  }
+                )
               ] })
             ] }, peer.id);
-          })
+          }),
+          peerReturnError && /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { className: "dchat-error dchat-panel-peer-error", role: "alert", children: peerReturnError })
         ] });
       }
       return /* @__PURE__ */ (0, import_jsx_runtime86.jsx)("div", { "data-slot": "" });
@@ -43482,6 +43572,7 @@ function DirectSessionPanel({
     panelT,
     renderFactorySlot,
     resolvedContextMenu,
+    peerReturnError,
     returningPeerId,
     runtimeSummary?.busy,
     sessionId,
@@ -47299,6 +47390,13 @@ var en5 = {
   "chatSend.autoReturn": "Auto-return final reply when done",
   "chatSend.autoReturnHint": "Returns one completed reply back to this session; skips errors or interrupted turns.",
   "chatSend.autoReturnBadge": "Auto-return",
+  "chatSend.autoReturnWaiting": "Waiting to auto-return",
+  "chatSend.autoReturned": "Auto-returned",
+  "chatSend.autoReturnFailed": "Auto-return failed",
+  "chatSend.peerInterrupted": "Interrupted",
+  "chatSend.peerInterruptedNoReturn": "Interrupted \xB7 not returned",
+  "chatSend.autoReturnToggleOn": "Enable auto-return when done",
+  "chatSend.autoReturnToggleOff": "Disable auto-return",
   "chatSend.unlink": "Disconnect",
   "chatSend.sendAll": "Send all ({count})",
   "chatSend.pendingCount": "{count} pending sends"
@@ -48100,6 +48198,13 @@ var zh5 = {
   "chatSend.autoReturn": "\u5B8C\u6210\u540E\u81EA\u52A8\u56DE\u4F20\u6700\u7EC8\u56DE\u590D",
   "chatSend.autoReturnHint": "\u5BF9\u65B9\u672C\u8F6E\u6B63\u5E38\u5B8C\u6210\u540E\u81EA\u52A8\u628A\u6700\u7EC8\u56DE\u590D\u9001\u56DE\u5F53\u524D\u4F1A\u8BDD\uFF1B\u51FA\u9519\u6216\u4E2D\u65AD\u65F6\u4E0D\u4F1A\u81EA\u52A8\u56DE\u4F20\u3002",
   "chatSend.autoReturnBadge": "\u81EA\u52A8\u56DE\u4F20",
+  "chatSend.autoReturnWaiting": "\u5F85\u81EA\u52A8\u56DE\u4F20",
+  "chatSend.autoReturned": "\u5DF2\u81EA\u52A8\u56DE\u4F20",
+  "chatSend.autoReturnFailed": "\u81EA\u52A8\u56DE\u4F20\u5931\u8D25",
+  "chatSend.peerInterrupted": "\u5DF2\u4E2D\u65AD",
+  "chatSend.peerInterruptedNoReturn": "\u5DF2\u4E2D\u65AD \xB7 \u672A\u56DE\u4F20",
+  "chatSend.autoReturnToggleOn": "\u5F00\u542F\u5B8C\u6210\u540E\u81EA\u52A8\u56DE\u4F20",
+  "chatSend.autoReturnToggleOff": "\u5173\u95ED\u81EA\u52A8\u56DE\u4F20",
   "chatSend.unlink": "\u65AD\u5F00\u534F\u4F5C",
   "chatSend.sendAll": "\u5168\u90E8\u53D1\u9001\uFF08{count}\uFF09",
   "chatSend.pendingCount": "{count} \u6761\u5F85\u786E\u8BA4\u53D1\u9001"
@@ -52999,8 +53104,68 @@ html [data-sidebar-drawer] .dchat-title {
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, var(--dsw-alias-border-l2));
 }
 
-.dchat-chat-send-pill[data-peer-state="error"] {
+.dchat-chat-send-pill[data-peer-state="interrupted"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warning, #d97706) 45%, var(--dsw-alias-border-l2));
+}
+
+.dchat-chat-send-pill[data-peer-state="error"],
+.dchat-chat-send-pill[data-auto-return-error="true"] {
   border-color: color-mix(in srgb, var(--dsw-alias-state-error, #d94336) 40%, var(--dsw-alias-border-l2));
+}
+
+.dchat-chat-send-pill-toggle {
+  flex: none;
+  padding: 3px 7px;
+  border: 0;
+  border-left: 1px solid var(--dsw-alias-border-l2);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dchat-chat-send-pill-toggle[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.dchat-chat-send-pill-toggle:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dchat-panel-peer-toggle {
+  padding: 1px 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.dchat-panel-peer-toggle[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, var(--dsw-alias-border-l2));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.dchat-panel-peer-toggle:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dchat-panel-peer-status-error {
+  color: var(--dsw-alias-state-error, #d94336);
+}
+
+.dchat-panel-peer-error {
+  padding: 2px 10px 6px;
+  font-size: 12px;
 }
 
 .dchat-chat-send-pill-main {

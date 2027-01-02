@@ -828,8 +828,12 @@ test('DirectSessionPanel renders actionable directory, branch/worktree, local ch
               manage: () => { events.openConfig++ },
             },
             peers: [
-              { id: 'p1', targetId: 'direct-2', title: 'Direct peer', engine: 'claude', cwd: '/home/dev/work/app', state: 'running', canReturn: false, autoReturn: true, lastSentAt: 1 },
+              { id: 'p1', targetId: 'direct-2', title: 'Direct peer', engine: 'claude', cwd: '/home/dev/work/app', state: 'running', canReturn: false, autoReturn: true, canToggleAutoReturn: true, lastSentAt: 1 },
               { id: 'p2', targetId: 'native:nat-9', title: 'Native peer', engine: 'native', cwd: '/home/dev/work/app', state: 'done', canReturn: true, lastSentAt: 2 },
+              { id: 'p3', targetId: 'direct-3', title: 'Waiting peer', engine: 'codex', cwd: '/home/dev/work/app', state: 'done', canReturn: true, autoReturn: true, lastSentAt: 3 },
+              { id: 'p4', targetId: 'direct-4', title: 'Failed auto peer', engine: 'agy', cwd: '/home/dev/work/app', state: 'done', canReturn: true, autoReturnError: 'handoff_target_conflict', lastSentAt: 4 },
+              { id: 'p5', targetId: 'direct-5', title: 'Done auto peer', engine: 'claude', cwd: '/home/dev/work/app', state: 'idle', canReturn: false, autoReturned: true, lastSentAt: 5 },
+              { id: 'p6', targetId: 'direct-6', title: 'Interrupted peer', engine: 'claude', cwd: '/home/dev/work/app', state: 'interrupted', canReturn: false, autoReturn: true, lastSentAt: 6 },
             ],
             openConfig: () => { events.openConfig++ },
           }
@@ -1058,7 +1062,13 @@ test('DirectSessionPanel renders actionable directory, branch/worktree, local ch
           resolveDir, loader: 'ts',
           contents: `
             export const getGitBranches = async () => ({ isGit: true, root: '/home/dev/work/app', current: 'feat/panel', commit: 'abc1234', branches: ['main', 'feat/panel'], isWorktree: true })
-            export const postChatSend = async action => { window.__panelEvents.returnedPeers.push(action); return { ok: true } }
+            export const postChatSend = async action => {
+              window.__panelEvents.returnedPeers.push(action)
+              if (action.peerId === 'p4') {
+                throw Object.assign(new Error('Conflict'), { code: 'handoff_target_conflict' })
+              }
+              return { ok: true }
+            }
           `,
         }))
         builder.onLoad({ filter: /forge-changes-data\.mts$/, namespace: 'console-local' }, () => ({
@@ -1158,11 +1168,20 @@ test('DirectSessionPanel renders actionable directory, branch/worktree, local ch
   await configRow.locator('button[data-row-part="body"]').click()
   await configMenu.getByRole('menuitemradio', { name: '管理会话配置' }).click()
 
-  // Actionable collaboration peer rows (auto-return badge + inline return + direct/native navigation)
+  // Actionable collaboration peer rows (auto-return badge + waiting/failed/done states + inline return + error alert)
   assert.match(await page.locator('[data-session-panel-peer="p1"]').innerText(), /自动回传/)
+  assert.match(await page.locator('[data-session-panel-peer="p3"]').innerText(), /待自动回传/)
+  assert.match(await page.locator('[data-session-panel-peer="p4"]').innerText(), /自动回传失败/)
+  assert.match(await page.locator('[data-session-panel-peer="p5"]').innerText(), /已自动回传/)
+  assert.match(await page.locator('[data-session-panel-peer="p6"]').innerText(), /已中断 · 未回传/)
+  await page.locator('[data-session-panel-peer-auto-return="p1"]').click()
   await page.locator('[data-session-panel-peer="p1"] button[data-row-part="body"]').click()
   await page.locator('[data-session-panel-peer-return="p2"]').click()
   await page.locator('[data-session-panel-peer="p2"] button[data-row-part="body"]').click()
+  await page.locator('[data-session-panel-peer-return="p4"]').click()
+  const peerErrorAlert = page.locator('[role="alert"].dchat-panel-peer-error')
+  await peerErrorAlert.waitFor()
+  assert.ok((await peerErrorAlert.innerText()).trim().length > 0)
 
   // Expanding a background job renders the slim drawer instead of TerminalBlock
   const jobRow = page.locator('[data-session-panel-section="jobs"] button').filter({ hasText: 'npm run build' })
@@ -1182,7 +1201,11 @@ test('DirectSessionPanel renders actionable directory, branch/worktree, local ch
   }).__panelEvents)
   assert.deepEqual(recorded.editedWorkspaces, ['ws-1'])
   assert.ok(recorded.checkedFolders.some(list => list.includes('/home/dev/work/app') && list.includes('/home/dev/work/missing')))
-  assert.deepEqual(recorded.returnedPeers, [{ sourceSessionId: 's1', action: 'return', peerId: 'p2' }])
+  assert.deepEqual(recorded.returnedPeers, [
+    { sourceSessionId: 's1', action: 'autoReturn', peerId: 'p1', enabled: false },
+    { sourceSessionId: 's1', action: 'return', peerId: 'p2' },
+    { sourceSessionId: 's1', action: 'return', peerId: 'p4' },
+  ])
   assert.equal(recorded.browseFiles, 0)
   assert.equal(recorded.openChanges, 1)
   assert.deepEqual(recorded.selectedConfigs, ['cfg-1'])

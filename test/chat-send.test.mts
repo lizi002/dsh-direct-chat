@@ -983,3 +983,382 @@ test('opt-in autoReturn delivers once after source is idle, skips error replies 
   // Tool description clarifies the delivered-turn constraint.
   assert.match(chatSendTool.description, /cannot call send_to_session back/i)
 })
+
+test('peer and pending target titles follow nativeTitle/titleFor renames and persist updates', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-peer-titles-'))
+  t.after(async () => { await rm(dir, { recursive: true, force: true }) })
+  const peersFile = join(dir, 'chat-peers.json')
+  const a = session('a', 'agy', 'Source'), b = session('b', 'codex', 'Old plan')
+  const sessions = new Map([['a', a], ['b', b]])
+  const ready = adapter()
+  a.adapter = ready
+  const userMessage = { role: 'user' as const, text: 'Send to Codex' }
+  a.record.messages.push(userMessage)
+  a.busy = true
+  a.turn = { userMessage }
+  const preferredTitles = new Map<string, string>()
+  const changedSessions: string[] = []
+  const hostShutdown = new AbortController()
+  const flow = createChatSend({
+    sessions,
+    peersFile,
+    signal: hostShutdown.signal,
+    list: async () => [...sessions.values()].map(({ record: r }) => ({
+      id: r.id, engine: r.engine, title: preferredTitles.get(r.id) ?? r.nativeTitle ?? r.title,
+      cwd: r.cwd, archived: r.archived, readOnly: r.resumable === false,
+    })),
+    busy: s => s.busy,
+    titleFor: (id, engine) => engine === 'native' ? undefined : preferredTitles.get(id) ?? sessions.get(id)?.record.nativeTitle ?? sessions.get(id)?.record.title,
+    changed: s => { changedSessions.push(s.record.id) },
+    async recent({ id }) { const messages = sessions.get(id)!.record.messages; return { messages, total: messages.length } },
+    async deliver(input) { input.check(); return { deliveryId: 'delivered-title-1' } },
+  })
+
+  await flow.call('a', ready, 'send_to_session', { sessionId: 'b', text: 'First send' }, new AbortController().signal)
+  const reqId = flow.view(a)?.requests?.[0]?.id
+  assert.ok(reqId)
+  assert.equal(flow.view(a)?.requests?.[0]?.targets[0]?.title, 'Old plan')
+
+  // Pending target title updates immediately via titleFor and notifies source on refreshTitles.
+  changedSessions.length = 0
+  b.record.nativeTitle = 'Renamed pending plan'
+  assert.equal(flow.view(a)?.requests?.[0]?.targets[0]?.title, 'Renamed pending plan')
+  flow.refreshTitles(['b'])
+  assert.deepEqual(changedSessions, ['a'])
+
+  // Approve into a peer, then rename target via nativeTitle while record.title stays stale.
+  await flow.decide({ sourceSessionId: 'a', requestId: reqId, action: 'send', targetSessionId: 'b', text: 'First send' })
+  assert.equal(flow.view(a)?.peers?.[0]?.title, 'Renamed pending plan')
+
+  changedSessions.length = 0
+  b.record.nativeTitle = 'Renamed peer plan'
+  assert.equal(flow.view(a)?.peers?.[0]?.title, 'Renamed peer plan')
+  flow.refreshTitles(['b'])
+  assert.deepEqual(changedSessions, ['a'])
+  const persisted = JSON.parse(await readFile(peersFile, 'utf8')) as Array<{ targetId: string; title: string }>
+  assert.equal(persisted[0]?.title, 'Renamed peer plan')
+
+  // Local preference rename via titleFor also refreshes and persists.
+  changedSessions.length = 0
+  preferredTitles.set('b', 'Local override title')
+  flow.refreshTitles(['b'])
+  assert.equal(flow.view(a)?.peers?.[0]?.title, 'Local override title')
+  assert.deepEqual(changedSessions, ['a'])
+  const persisted2 = JSON.parse(await readFile(peersFile, 'utf8')) as Array<{ targetId: string; title: string }>
+  assert.equal(persisted2[0]?.title, 'Local override title')
+})
+
+test('autoReturn hydrates cold target via withLoaded, delivers once, and reports autoReturned', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-auto-cold-'))
+  t.after(async () => { await rm(dir, { recursive: true, force: true }) })
+  const peersFile = join(dir, 'chat-peers.json')
+  const a = session('a', 'codex', 'Source'), b = session('b', 'agy', 'Target')
+  const sessions = new Map([['a', a], ['b', b]])
+  const ready = adapter()
+  a.adapter = ready
+  const userMsg = { role: 'user' as const, text: 'Delegate to AGY' }
+  a.record.messages.push(userMsg)
+  a.busy = true
+  a.turn = { userMessage: userMsg }
+  const sent: ChatDelivery[] = []
+  let loadedCount = 0
+  const savedMessages = [
+    { role: 'user' as const, text: 'Cold task', manualHandoff: { deliveryId: 'del-cold-1' } },
+    { role: 'assistant' as const, text: 'Cold final answer' },
+  ]
+  const flow = createChatSend({
+    sessions,
+    peersFile,
+    signal: new AbortController().signal,
+    list: async () => [...sessions.values()].map(({ record: r }) => ({
+      id: r.id, engine: r.engine, title: r.title, cwd: r.cwd, archived: r.archived, readOnly: r.resumable === false,
+    })),
+    busy: s => s.busy,
+    changed() {},
+    async recent({ id }) { const messages = sessions.get(id)!.record.messages; return { messages, total: messages.length } },
+    async deliver(input) { input.check(); sent.push(input); return { deliveryId: sent.length === 1 ? 'del-cold-1' : 'del-return-1' } },
+    async withLoaded(records, run) {
+      for (const rec of records) {
+        if (rec === b.record) {
+          loadedCount++
+          Object.defineProperty(rec, 'messages', { configurable: true, enumerable: true, writable: true, value: savedMessages })
+        }
+      }
+      await run()
+    },
+  })
+  const flush = () => new Promise(resolve => setTimeout(resolve, 15))
+
+  await flow.call('a', ready, 'send_to_session', { sessionId: 'b', text: 'Cold task' }, new AbortController().signal)
+  const reqId = flow.view(a)?.requests?.[0]?.id
+  assert.ok(reqId)
+  await flow.decide({ sourceSessionId: 'a', requestId: reqId, action: 'send', targetSessionId: 'b', text: 'Cold task', autoReturn: true })
+  assert.equal(sent.length, 1)
+
+  // Make target b cold while source a is still busy.
+  Object.defineProperty(b.record, 'messages', {
+    configurable: true, enumerable: false,
+    get() { throw Error('Load conversation before reading messages') },
+  })
+  a.busy = true
+  flow.syncTargets()
+  await flush()
+  assert.equal(loadedCount, 0)
+  assert.equal(sent.length, 1)
+
+  // Source becomes idle -> syncTargets hydrates cold target b and delivers once.
+  a.busy = false
+  flow.syncTargets()
+  await flush()
+  assert.equal(loadedCount, 1)
+  assert.equal(sent.length, 2)
+  assert.equal(sent[1].target.id, 'a')
+  assert.equal(sent[1].text, 'Cold final answer')
+  const peer = flow.view(a)?.peers?.[0]
+  assert.equal(peer?.autoReturned, true)
+  assert.equal(peer?.autoReturn, undefined)
+  assert.equal(peer?.canReturn, false)
+
+  // Repeating syncTargets does not re-send.
+  flow.syncTargets()
+  await flush()
+  assert.equal(sent.length, 2)
+})
+
+test('non-busy autoReturn error persists autoReturnError, stops auto-retries, keeps canReturn, and clears after manual return', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-auto-err-'))
+  t.after(async () => { await rm(dir, { recursive: true, force: true }) })
+  const peersFile = join(dir, 'chat-peers.json')
+  const a = session('a', 'codex', 'Source'), b = session('b', 'claude', 'Target')
+  const sessions = new Map([['a', a], ['b', b]])
+  const ready = adapter()
+  a.adapter = ready
+  const userMsg = { role: 'user' as const, text: 'Delegate' }
+  a.record.messages.push(userMsg)
+  a.busy = true
+  a.turn = { userMessage: userMsg }
+  let failReturn = true
+  let deliverCalls = 0
+  const changedSessions: string[] = []
+  const flow = createChatSend({
+    sessions,
+    peersFile,
+    signal: new AbortController().signal,
+    list: async () => [...sessions.values()].map(({ record: r }) => ({
+      id: r.id, engine: r.engine, title: r.title, cwd: r.cwd, archived: r.archived, readOnly: r.resumable === false,
+    })),
+    busy: s => s.busy,
+    changed: s => { changedSessions.push(s.record.id) },
+    async recent({ id }) { const messages = sessions.get(id)!.record.messages; return { messages, total: messages.length } },
+    async deliver(input) {
+      deliverCalls++
+      input.check()
+      if (deliverCalls === 2 && failReturn) {
+        throw Object.assign(new Error('Conflict'), { code: 'handoff_target_conflict', status: 409 })
+      }
+      return { deliveryId: `del-${deliverCalls}` }
+    },
+  })
+  const flush = () => new Promise(resolve => setTimeout(resolve, 15))
+
+  await flow.call('a', ready, 'send_to_session', { sessionId: 'b', text: 'Task' }, new AbortController().signal)
+  const reqId = flow.view(a)?.requests?.[0]?.id
+  assert.ok(reqId)
+  await flow.decide({ sourceSessionId: 'a', requestId: reqId, action: 'send', targetSessionId: 'b', text: 'Task', autoReturn: true })
+  b.record.messages = [
+    { role: 'user', text: 'Task', manualHandoff: { deliveryId: 'del-1' } },
+    { role: 'assistant', text: 'Completed result' },
+  ]
+  changedSessions.length = 0
+  a.busy = false
+  flow.syncTargets()
+  await flush()
+
+  const failedPeer = flow.view(a)?.peers?.[0]
+  assert.equal(failedPeer?.autoReturnError, 'handoff_target_conflict')
+  assert.equal(failedPeer?.autoReturn, undefined)
+  assert.equal(failedPeer?.canReturn, true)
+  assert.ok(changedSessions.includes('a'))
+  const persisted = JSON.parse(await readFile(peersFile, 'utf8')) as Array<{ autoReturnError?: string }>
+  assert.equal(persisted[0]?.autoReturnError, 'handoff_target_conflict')
+
+  // Subsequent syncTargets must not retry automatically.
+  flow.syncTargets()
+  await flush()
+  assert.equal(deliverCalls, 2)
+
+  // Manual return succeeds and clears autoReturnError.
+  failReturn = false
+  await flow.decide({ sourceSessionId: 'a', action: 'return', peerId: failedPeer!.id })
+  const clearedPeer = flow.view(a)?.peers?.[0]
+  assert.equal(clearedPeer?.autoReturnError, undefined)
+  assert.equal(clearedPeer?.canReturn, false)
+  const persisted2 = JSON.parse(await readFile(peersFile, 'utf8')) as Array<{ autoReturnError?: string }>
+  assert.equal(persisted2[0]?.autoReturnError, undefined)
+})
+
+test('interrupted delivery turn surfaces interrupted state across cold reload and clears once a valid reply arrives', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-peer-interrupted-'))
+  t.after(async () => { await rm(dir, { recursive: true, force: true }) })
+  const peersFile = join(dir, 'chat-peers.json')
+  const a = session('a', 'codex', 'Source'), b = session('b', 'claude', 'Target')
+  const sessions = new Map([['a', a], ['b', b]])
+  const ready = adapter()
+  a.adapter = ready
+  const userMsg = { role: 'user' as const, text: 'Delegate' }
+  a.record.messages.push(userMsg)
+  a.busy = true
+  a.turn = { userMessage: userMsg }
+  let deliverCalls = 0
+  const makeFlow = () => createChatSend({
+    sessions,
+    peersFile,
+    signal: new AbortController().signal,
+    list: async () => [...sessions.values()].map(({ record: r }) => ({
+      id: r.id, engine: r.engine, title: r.title, cwd: r.cwd, archived: r.archived, readOnly: r.resumable === false,
+    })),
+    busy: s => s.busy,
+    changed() {},
+    async recent({ id }) { const messages = sessions.get(id)!.record.messages; return { messages, total: messages.length } },
+    async deliver(input) { input.check(); deliverCalls++; return { deliveryId: `del-int-${deliverCalls}` } },
+  })
+  const flush = () => new Promise(resolve => setTimeout(resolve, 15))
+
+  const flow = makeFlow()
+  await flow.call('a', ready, 'send_to_session', { sessionId: 'b', text: 'Task' }, new AbortController().signal)
+  const reqId = flow.view(a)?.requests?.[0]?.id
+  assert.ok(reqId)
+  await flow.decide({ sourceSessionId: 'a', requestId: reqId, action: 'send', targetSessionId: 'b', text: 'Task', autoReturn: true })
+
+  // Target turn ends interrupted -> state becomes interrupted, no auto-return fires.
+  b.record.messages = [
+    { role: 'user', text: 'Task', manualHandoff: { deliveryId: 'del-int-1' } },
+    { role: 'assistant', text: 'partial', interrupted: true },
+  ]
+  a.busy = false
+  flow.syncTargets()
+  await flush()
+  const interruptedPeer = flow.view(a)?.peers?.[0]
+  assert.equal(interruptedPeer?.state, 'interrupted')
+  assert.equal(interruptedPeer?.canReturn, false)
+  assert.equal(deliverCalls, 1)
+
+  const persisted = JSON.parse(await readFile(peersFile, 'utf8')) as Array<{ knownInterruptedDeliveryId?: string }>
+  assert.equal(persisted[0]?.knownInterruptedDeliveryId, 'del-int-1')
+
+  // Restart with cold target messages -> interrupted state is preserved from persisted metadata.
+  Object.defineProperty(b.record, 'messages', {
+    configurable: true, enumerable: false,
+    get() { throw Error('Load conversation before reading messages') },
+  })
+  const reloaded = makeFlow()
+  assert.equal(reloaded.view(a)?.peers?.[0]?.state, 'interrupted')
+  assert.equal(reloaded.view(a)?.peers?.[0]?.canReturn, false)
+
+  // Target continues and finishes with a valid reply -> transitions back to done and auto-returns.
+  Object.defineProperty(b.record, 'messages', {
+    configurable: true, enumerable: true, writable: true,
+    value: [
+      { role: 'user', text: 'Task', manualHandoff: { deliveryId: 'del-int-1' } },
+      { role: 'assistant', text: 'partial', interrupted: true },
+      { role: 'user', text: 'continue' },
+      { role: 'assistant', text: 'Final completed answer' },
+    ],
+  })
+  reloaded.syncTargets()
+  await flush()
+  assert.equal(deliverCalls, 2)
+  assert.equal(reloaded.view(a)?.peers?.[0]?.autoReturned, true)
+  const persistedAfter = JSON.parse(await readFile(peersFile, 'utf8')) as Array<{ knownInterruptedDeliveryId?: string }>
+  assert.equal(persistedAfter[0]?.knownInterruptedDeliveryId, undefined)
+})
+
+test('mid-flight autoReturn toggle updates persisted state, triggers immediately when done+idle, and rejects invalid targets', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-auto-toggle-'))
+  t.after(async () => { await rm(dir, { recursive: true, force: true }) })
+  const peersFile = join(dir, 'chat-peers.json')
+  const a = session('a', 'codex', 'Source'), b = session('b', 'claude', 'Target'), n = session('native:n1', 'native', 'Native')
+  const sessions = new Map([['a', a], ['b', b], ['native:n1', n]])
+  const ready = adapter()
+  a.adapter = ready
+  const userMsg = { role: 'user' as const, text: 'Delegate' }
+  a.record.messages.push(userMsg)
+  a.busy = true
+  a.turn = { userMessage: userMsg }
+  let deliverCalls = 0
+  const changedSessions: string[] = []
+  const flow = createChatSend({
+    sessions,
+    peersFile,
+    signal: new AbortController().signal,
+    list: async () => [...sessions.values()].map(({ record: r }) => ({
+      id: r.id, engine: r.engine, title: r.title, cwd: r.cwd, archived: r.archived, readOnly: r.resumable === false,
+    })),
+    busy: s => s.busy,
+    changed: s => { changedSessions.push(s.record.id) },
+    async recent({ id }) { const messages = sessions.get(id)!.record.messages; return { messages, total: messages.length } },
+    async deliver(input) { input.check(); deliverCalls++; return { deliveryId: `del-tog-${deliverCalls}` } },
+  })
+  const flush = () => new Promise(resolve => setTimeout(resolve, 15))
+
+  await flow.call('a', ready, 'send_to_session', { sessionId: 'b', text: 'Task' }, new AbortController().signal)
+  const reqId = flow.view(a)?.requests?.[0]?.id
+  assert.ok(reqId)
+  await flow.decide({ sourceSessionId: 'a', requestId: reqId, action: 'send', targetSessionId: 'b', text: 'Task' })
+  const peerId = flow.view(a)?.peers?.[0]?.id
+  assert.ok(peerId)
+
+  // While target is running, toggling autoReturn is allowed and persists.
+  b.busy = true
+  assert.equal(flow.view(a)?.peers?.[0]?.canToggleAutoReturn, true)
+  assert.equal(flow.view(a)?.peers?.[0]?.autoReturn, undefined)
+
+  changedSessions.length = 0
+  await flow.decide({ sourceSessionId: 'a', action: 'autoReturn', peerId, enabled: true })
+  assert.equal(flow.view(a)?.peers?.[0]?.autoReturn, true)
+  assert.ok(changedSessions.includes('a'))
+  assert.equal((JSON.parse(await readFile(peersFile, 'utf8')) as Array<{ autoReturn?: boolean }>)[0]?.autoReturn, true)
+
+  await flow.decide({ sourceSessionId: 'a', action: 'autoReturn', peerId, enabled: false })
+  assert.equal(flow.view(a)?.peers?.[0]?.autoReturn, undefined)
+  assert.equal((JSON.parse(await readFile(peersFile, 'utf8')) as Array<{ autoReturn?: boolean }>)[0]?.autoReturn, undefined)
+
+  // Target completes while toggle is off -> does not auto-return yet.
+  b.busy = false
+  a.busy = false
+  b.record.messages = [
+    { role: 'user', text: 'Task', manualHandoff: { deliveryId: 'del-tog-1' } },
+    { role: 'assistant', text: 'Done reply' },
+  ]
+  flow.syncTargets()
+  await flush()
+  assert.equal(deliverCalls, 1)
+  assert.equal(flow.view(a)?.peers?.[0]?.canToggleAutoReturn, true)
+
+  // Invalid enabled type rejects with 400.
+  await assert.rejects(flow.decide({ sourceSessionId: 'a', action: 'autoReturn', peerId, enabled: 'yes' }), { status: 400 })
+
+  // Toggling on while target is done and source is idle triggers immediate auto-return.
+  await flow.decide({ sourceSessionId: 'a', action: 'autoReturn', peerId, enabled: true })
+  await flush()
+  assert.equal(deliverCalls, 2)
+  assert.equal(flow.view(a)?.peers?.[0]?.autoReturned, true)
+  assert.equal(flow.view(a)?.peers?.[0]?.canToggleAutoReturn, undefined)
+
+  // Already returned peer rejects further toggle with 409.
+  await assert.rejects(flow.decide({ sourceSessionId: 'a', action: 'autoReturn', peerId, enabled: false }), { status: 409 })
+
+  // Native target rejects toggle with 409.
+  const msg2 = { role: 'user' as const, text: 'Send native' }
+  a.record.messages.push(msg2)
+  a.busy = true
+  a.turn = { userMessage: msg2 }
+  await flow.call('a', ready, 'send_to_session', { sessionId: 'native:n1', text: 'Hi native' }, new AbortController().signal)
+  const nativeReqId = flow.view(a)?.requests?.[0]?.id
+  assert.ok(nativeReqId)
+  await flow.decide({ sourceSessionId: 'a', requestId: nativeReqId, action: 'send', targetSessionId: 'native:n1', text: 'Hi native' })
+  const nativePeer = flow.view(a)?.peers?.find(p => p.engine === 'native')
+  assert.ok(nativePeer)
+  assert.equal(nativePeer.canToggleAutoReturn, undefined)
+  await assert.rejects(flow.decide({ sourceSessionId: 'a', action: 'autoReturn', peerId: nativePeer.id, enabled: true }), { status: 409 })
+})

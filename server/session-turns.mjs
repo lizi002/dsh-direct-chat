@@ -20,7 +20,7 @@ function createSessionTurns({
   canDrain,
   resolvePrompt,
   reviewArtifacts,
-  refreshEngine,
+  syncNativeTitle,
   refreshAfterTurn,
   scheduleRelease,
   prepareHistory,
@@ -214,15 +214,8 @@ function createSessionTurns({
       }
       s.record.remoteId = a.id;
       if (!s.configuring && s.unconfirmedOptions !== a) s.record.options = a.options;
-      if (type === "done" && handoffTitle && s.record.engine === "codex" && !s.record.nativeRenamed && s.record.remoteId && typeof a.rename === "function") {
-        try {
-          await a.rename(handoffTitle);
-          s.record.nativeTitle = handoffTitle;
-          s.record.nativeRenamed = true;
-          await refreshEngine(s.record.engine).catch(() => {
-          });
-        } catch {
-        }
+      if (type === "done" && s.record.remoteId) {
+        await syncNativeTitle(s, a, handoffTitle);
       }
       if (type === "error") s.record.lastError = typeof result?.message === "string" && result.message ? result.message : "Request failed";
       else if (turn.steerError) s.record.lastError = turn.steerError;

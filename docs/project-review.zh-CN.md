@@ -2,6 +2,13 @@
 
 审查对象为 `direct-chat` 当前工作树，包含已提交代码和未提交文件，不含宿主仓库。本轮按模块抽查实现，并运行仓库测试；不是逐行审计或发布验收。
 
+## Linux 0.2.0-rc.2 验收（2027-01-02）
+
+- [x] **本轮收口范围**　在 `9d64b04` 基础上补齐协作 peer / 待确认目标改名实时同步与持久化修正、CLI 会话名单一真相源（Fork 即时写回原生 CLI 与 `pendingNativeTitle` 轮次完成自动补写并清理 `preferences.title`）、会话回传可靠性与交互完善（桌宠快捷卡片透传自动回传偏好、冷目标经 `withLoaded` 按需加载、非 busy 异常持久化 `autoReturnError` 并保留手动回传重试与显式报错、协作条与会话面板完整展示 `待自动回传 / 自动回传失败 / 已自动回传 / 已中断 · 未回传` 及运行中一键切换自动回传）。
+- [x] **构建与静态检查**　`npm run build:server`、`npm run build:ui` 通过，`ui/client.js` 严格保持 9 个宿主外部依赖；`npm run check`（`check:migration` 0 个手写 JS、`tsconfig.engine.json`、`tsconfig.browser.json`、`tsconfig.ui.json`）通过；`git diff --check` 通过且 diff 无本机家目录路径泄漏。
+- [x] **自动化测试与浏览器验证**　`npm test` 通过：**1,867 项，1,854 通过、13 跳过（平台限定）、0 失败、0 取消**；Playwright 浏览器测试 **39/39 通过**（`session-panel-layout.browser.ts`、`isolated-mcp.browser.ts`、`shared-assets-settings.browser.ts`）。`npm pack --dry-run --ignore-scripts` 预览 `dsh-direct-chat-0.2.0-rc.2.tgz`：**243 个文件，1.0 MB（解包 4.6 MB）**。
+- [ ] **未验证范围**　Windows / macOS、桌面端原生窗口交互与真实外部模型供应商 / 账号凭据仍待验证；`ui/native-message-handoff.browser.ts`（2026-12-12 旧独立组件 mock）仍存在过期 stub（缺少 `IconCheckOutlineRegular`、旧 `Modal` 布局及按钮文案），未在本轮修改或纳入验收计数。
+
 ## Linux 0.2.0-rc.1 验收（2026-12-22）
 
 - [x] **打包与提交**　打包提交 `c108d190e818b989909102d25ec80b3436476b4d`（干净工作树，`build:server` / `build:ui` 重建无差异）。产物 `dist/dsh-direct-chat-0.2.0-rc.1.tgz`：239 个文件，909.6 kB（解包 3.9 MB），SHA-256 `e7fd298bd1cc82a78262a4eb1341bb9b45bc3afc73d7041e83418c297ecf9d37`。本文不进入 `package.json` 的 `files` 清单，补记后包内容不变。

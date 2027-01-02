@@ -3,10 +3,12 @@ import { test } from 'node:test'
 import { postChatSend } from './chat-api.mts'
 import {
   canPetSendDirectly,
+  chatSendAutoReturnErrorText,
   chatSendErrorMessage,
   chatSendRequestedLabel,
   chatSendTarget,
   chatSendTargetSummary,
+  petChatSendPayload,
   readAutoReturnPreference,
   readyChatSendBatch,
   saveAutoReturnPreference,
@@ -136,4 +138,31 @@ test('autoReturn preference reads and writes localStorage safely', t => {
   assert.equal(readAutoReturnPreference(), true)
   saveAutoReturnPreference(false)
   assert.equal(readAutoReturnPreference(), false)
+})
+
+test('petChatSendPayload forwards autoReturn only for non-native targets when enabled', () => {
+  const req = { sourceSessionId: 'src-1', id: 'req-1', text: 'Run check' }
+  assert.deepEqual(petChatSendPayload(req, { id: 'b', engine: 'claude' }, true), {
+    sourceSessionId: 'src-1', requestId: 'req-1', action: 'send', targetSessionId: 'b', text: 'Run check', autoReturn: true,
+  })
+  assert.deepEqual(petChatSendPayload(req, { id: 'b', engine: 'claude' }, false), {
+    sourceSessionId: 'src-1', requestId: 'req-1', action: 'send', targetSessionId: 'b', text: 'Run check',
+  })
+  assert.deepEqual(petChatSendPayload(req, { id: 'native:n1', engine: 'native' }, true), {
+    sourceSessionId: 'src-1', requestId: 'req-1', action: 'send', targetSessionId: 'native:n1', text: 'Run check',
+  })
+})
+
+test('chatSendAutoReturnErrorText formats known codes and falls back to raw text', () => {
+  const t = (key: string) => ({
+    'manualHandoff.targetBusy': 'BUSY',
+    'manualHandoff.targetConflict': 'CONFLICT',
+    'request.failed': 'FAILED',
+    'known_err': 'KNOWN',
+  }[key] ?? key)
+  assert.equal(chatSendAutoReturnErrorText('handoff_target_busy', t), 'BUSY')
+  assert.equal(chatSendAutoReturnErrorText('handoff_target_conflict', t), 'CONFLICT')
+  assert.equal(chatSendAutoReturnErrorText('known_err', t), 'KNOWN')
+  assert.equal(chatSendAutoReturnErrorText('raw backend failure', t), 'raw backend failure')
+  assert.equal(chatSendAutoReturnErrorText('   ', t), 'FAILED')
 })

@@ -25,7 +25,7 @@ type Services = Pick<ReturnType<typeof createSessionEvents>, 'emit' | 'finishAct
   canDrain(record: SessionRecord): boolean
   resolvePrompt(engine: string, input: PromptInput): unknown
   reviewArtifacts(record: SessionRecord): LiveSession['reviewArtifacts']
-  refreshEngine(engine: string): Promise<void>
+  syncNativeTitle(session: LiveSession, adapter: Adapter, handoffTitle: string): Promise<void>
   refreshAfterTurn(session: LiveSession): void
   scheduleRelease(session: LiveSession): void
   prepareHistory: ReturnType<typeof createSessionCheckpoints>['prepareHistory']
@@ -38,7 +38,7 @@ type Services = Pick<ReturnType<typeof createSessionEvents>, 'emit' | 'finishAct
 }
 
 export function createSessionTurns({ attachments: { resolveAttachments, stageAttachments, stageQueueItem, discardQueueFiles, queuedAttachments },
-  open, release, releaseUnconfirmed, requireWritable, canDrain, resolvePrompt, reviewArtifacts, refreshEngine, refreshAfterTurn, scheduleRelease,
+  open, release, releaseUnconfirmed, requireWritable, canDrain, resolvePrompt, reviewArtifacts, syncNativeTitle, refreshAfterTurn, scheduleRelease,
   prepareHistory, shareSettledHistory, save, taskState, broadcast, broadcastGlobalStatus, snapshot, emit: publish, finishActivity, settlePendingQuestions }: Services) {
   type Continuation = { result: Promise<{stopReason:string}>; events: SessionEvent[] }
   // A native wake can arrive while the previous turn is committing its last rows.
@@ -207,13 +207,8 @@ export function createSessionTurns({ attachments: { resolveAttachments, stageAtt
       s.record.remoteId = a.id
       // Only the configuration request can commit an unacknowledged selection.
       if (!s.configuring && s.unconfirmedOptions !== a) s.record.options = a.options
-      if (type === 'done' && handoffTitle && s.record.engine === 'codex' && !s.record.nativeRenamed && s.record.remoteId && typeof a.rename === 'function') {
-        try {
-          await a.rename(handoffTitle)
-          s.record.nativeTitle = handoffTitle
-          s.record.nativeRenamed = true
-          await refreshEngine(s.record.engine).catch(() => {})
-        } catch {}
+      if (type === 'done' && s.record.remoteId) {
+        await syncNativeTitle(s, a, handoffTitle)
       }
       if (type === 'error') s.record.lastError = typeof result?.message === 'string' && result.message ? result.message : 'Request failed'
       else if (turn.steerError) s.record.lastError = turn.steerError

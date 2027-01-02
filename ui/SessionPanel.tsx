@@ -21,6 +21,7 @@ import { SessionPanelToggle as NativeSessionPanelToggle } from '@deepseek-ai/dsh
 import type { SessionPanelSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/slots.ts'
 import { presentationOf } from '@deepseek-ai/dsh-client-ui-session-panel/src/client/visibility.ts'
 import { getGitBranches, postChatSend } from './chat-api.mts'
+import { chatSendAutoReturnErrorText, chatSendErrorMessage } from './chat-send.mts'
 import type { DirectChatProps, Metadata, RuntimeSummary } from './chat-panel.ts'
 import {
   createSessionPanelTranslator, ENVIRONMENT_SECTION_ID, jobItemId, useDirectMediaQuery, type DirectSessionPanelController,
@@ -713,6 +714,8 @@ export function DirectSessionPanel({
   const brandedId = useMemo(() => brandString<SessionId>(sessionId), [sessionId])
   const [foldersChosen, setFoldersChosen] = useState<boolean | null>(null)
   const [returningPeerId, setReturningPeerId] = useState<string | null>(null)
+  const [peerReturnError, setPeerReturnError] = useState('')
+  useEffect(() => { setPeerReturnError('') }, [sessionId])
   const resolvedContextMenu = (useContextMenu ?? noopContextMenu) as UseContextMenuFn
   const workspaceHook = useWorkspaces ?? fallbackUseWorkspaces
   const workspaceAccessHook = useWorkspaceAccess ?? fallbackUseWorkspaceAccess
@@ -974,13 +977,23 @@ export function DirectSessionPanel({
               </div>
             )}
             {peers.map(peer => {
-              const dotState = peer.state === 'running' ? 'ongoing'
-                : peer.state === 'done' ? 'done'
-                : peer.state === 'error' ? 'error'
+              const errorDetail = peer.autoReturnError ? chatSendAutoReturnErrorText(peer.autoReturnError, t) : ''
+              const dotState = peer.state === 'error' || peer.state === 'interrupted' || Boolean(peer.autoReturnError) ? 'error'
+                : peer.state === 'running' ? 'ongoing'
+                : peer.state === 'done' || Boolean(peer.autoReturned) ? 'done'
                 : 'idle'
-              const trailingLabel = peer.autoReturn && peer.state === 'running'
-                ? `${engineLabel(engines, peer.engine)} · ${t('chatSend.autoReturnBadge')}`
-                : engineLabel(engines, peer.engine)
+              const engineName = engineLabel(engines, peer.engine)
+              const trailingLabel = peer.state === 'interrupted'
+                ? `${engineName} · ${peer.autoReturn ? t('chatSend.peerInterruptedNoReturn') : t('chatSend.peerInterrupted')}`
+                : peer.state === 'running' && peer.autoReturn && !peer.canToggleAutoReturn
+                ? `${engineName} · ${t('chatSend.autoReturnBadge')}`
+                : peer.state === 'done' && peer.autoReturnError
+                ? `${engineName} · ${t('chatSend.autoReturnFailed')}`
+                : peer.state === 'done' && peer.autoReturn
+                ? `${engineName} · ${t('chatSend.autoReturnWaiting')}`
+                : peer.state === 'idle' && peer.autoReturned
+                ? `${engineName} · ${t('chatSend.autoReturned')}`
+                : engineName
               return (
                 <div key={peer.id} data-session-panel-row="" data-session-panel-peer={peer.id}>
                   <button
@@ -996,6 +1009,25 @@ export function DirectSessionPanel({
                     <span data-row-part="content">{peer.title || peer.targetId}</span>
                   </button>
                   <span data-row-part="trailing">
+                    {peer.canToggleAutoReturn && (
+                      <button
+                        type="button"
+                        className="dchat-panel-peer-toggle"
+                        data-session-panel-peer-auto-return={peer.id}
+                        aria-pressed={Boolean(peer.autoReturn)}
+                        title={t(peer.autoReturn ? 'chatSend.autoReturnToggleOff' : 'chatSend.autoReturnToggleOn')}
+                        disabled={returningPeerId === peer.id}
+                        onClick={() => {
+                          setPeerReturnError('')
+                          setReturningPeerId(peer.id)
+                          void postChatSend({ sourceSessionId: sessionId, action: 'autoReturn', peerId: peer.id, enabled: !peer.autoReturn })
+                            .catch(reason => setPeerReturnError(chatSendErrorMessage(reason, t)))
+                            .finally(() => setReturningPeerId(current => current === peer.id ? null : current))
+                        }}
+                      >
+                        {t('chatSend.autoReturnBadge')}
+                      </button>
+                    )}
                     {peer.canReturn && (
                       <button
                         type="button"
@@ -1004,20 +1036,23 @@ export function DirectSessionPanel({
                         title={t('chatSend.returnReplyTitle')}
                         disabled={Boolean(runtimeSummary?.busy) || returningPeerId === peer.id}
                         onClick={() => {
+                          setPeerReturnError('')
                           setReturningPeerId(peer.id)
                           void postChatSend({ sourceSessionId: sessionId, action: 'return', peerId: peer.id })
-                            .catch(() => {})
+                            .catch(reason => setPeerReturnError(chatSendErrorMessage(reason, t)))
                             .finally(() => setReturningPeerId(current => current === peer.id ? null : current))
                         }}
                       >
                         {t('chatSend.returnReply')}
                       </button>
                     )}
-                    <span>{trailingLabel}</span>
+                    <span className={peer.autoReturnError ? 'dchat-panel-peer-status-error' : undefined}
+                      title={errorDetail || undefined}>{trailingLabel}</span>
                   </span>
                 </div>
               )
             })}
+            {peerReturnError && <div className="dchat-error dchat-panel-peer-error" role="alert">{peerReturnError}</div>}
           </div>
         )
       }
@@ -1053,7 +1088,7 @@ export function DirectSessionPanel({
   }, [
     browseFiles, diffController, diffSummary, editWorkspace, engines, foldersExpanded, gitInfo, hostHome,
     matchedWorkspaceId, metadata, openChild, openDirect, openNative, otherFolders, panelT, renderFactorySlot,
-    resolvedContextMenu, returningPeerId, runtimeSummary?.busy, sessionId, t, toolsById,
+    resolvedContextMenu, peerReturnError, returningPeerId, runtimeSummary?.busy, sessionId, t, toolsById,
     unavailableDirs, unavailableOtherCount, workspaceAccessHook, workspaceTitle,
   ])
 
