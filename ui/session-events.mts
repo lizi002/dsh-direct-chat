@@ -56,7 +56,7 @@ type Agent = EngineEvents['agent'] & { sessionId?: string; kind?: string; create
 
 export type SessionState = {
   account?: Account; canSwitchConfig?: boolean
-  id?: string; parentId?: string; observedAgentStatus?: string; busy?: boolean; runStartedAt?: number; stopReason?: string
+  id?: string; parentId?: string; observedAgentStatus?: string; busy?: boolean; runStartedAt?: number; lastActivityAt?: number; stopReason?: string
   error?: string; errorCode?: string; retry?: EngineEvents['retry'] | null
   messages?: readonly Message[]; updates?: readonly UpdateParams[]
   permissions?: readonly Permission[]; elicitations?: readonly EngineEvents['elicitation'][]
@@ -221,9 +221,9 @@ export function applyEvent(session: Feed, event: SessionEvent): Feed {
     case 'elicitation_resolved':
       return { ...session, elicitations: (session.elicitations ?? []).filter(item => item.id !== data.id) }
     case 'done':
-      return { ...session, busy: false, runStartedAt: undefined, retry: null, permissions: [], elicitations: [], stopReason: data.stopReason }
+      return { ...session, busy: false, runStartedAt: undefined, lastActivityAt: undefined, retry: null, permissions: [], elicitations: [], stopReason: data.stopReason }
     case 'error':
-      return { ...session, busy: false, runStartedAt: undefined, retry: null, permissions: [], elicitations: [],
+      return { ...session, busy: false, runStartedAt: undefined, lastActivityAt: undefined, retry: null, permissions: [], elicitations: [],
         error: data.message, errorCode: typeof data.code === 'string' ? data.code : undefined }
     case 'message': {
       const { index, message, clearActivity } = data
@@ -260,6 +260,26 @@ function compactToolUpdates(updates: readonly UpdateParams[]) {
   const compacted: UpdateParams[] = []
   const positions = new Map<string, number>()
   for (const params of updates) {
+    if (params.update?.sessionUpdate === 'agent_thought_chunk') {
+      const chunk = streamText(params.update.content)
+      if (!chunk) continue
+      const last = compacted.at(-1)
+      if (last?.update?.sessionUpdate === 'agent_thought_chunk') {
+        compacted[compacted.length - 1] = {
+          ...params,
+          update: {
+            sessionUpdate: 'agent_thought_chunk',
+            content: { type: 'text', text: (streamText(last.update.content) ?? '') + chunk },
+          },
+        }
+      } else {
+        compacted.push({
+          ...params,
+          update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: chunk } },
+        })
+      }
+      continue
+    }
     const id = toolUpdateId(params.update)
     const index = id ? positions.get(id) : undefined
     if (index !== undefined) {
@@ -291,6 +311,26 @@ function applyUpdate(session: SessionState, params: UpdateParams): SessionState 
     return Array.isArray(update.configOptions) ? { ...session, options: update.configOptions } : session
   }
   const previous = liveRows(session.updates)
+  if (update.sessionUpdate === 'agent_thought_chunk') {
+    const chunk = streamText(update.content)
+    if (!chunk) return session
+    const last = previous.at(-1)
+    if (last?.update?.sessionUpdate === 'agent_thought_chunk') {
+      const updates = previous.slice()
+      updates[updates.length - 1] = {
+        ...params,
+        update: {
+          sessionUpdate: 'agent_thought_chunk',
+          content: { type: 'text', text: (streamText(last.update.content) ?? '') + chunk },
+        },
+      }
+      return { ...session, updates }
+    }
+    return { ...session, updates: [...previous, {
+      ...params,
+      update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: chunk } },
+    }] }
+  }
   const toolCallId = toolUpdateId(update)
   if (toolCallId) {
     const index = previous.findIndex(item => toolUpdateId(item.update) === toolCallId)

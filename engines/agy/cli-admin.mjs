@@ -2,6 +2,7 @@
 import { lstatSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { accountEmail, execCli, execSystemTool, parseSemver } from "../common/cli-admin-common.mjs";
 function field(value, key) {
   if (value !== null && typeof value === "object") return Reflect.get(value, key);
@@ -9,15 +10,26 @@ function field(value, key) {
 function parseJson(text) {
   return JSON.parse(text);
 }
-function agyStoredAuth(data, token) {
-  const expires = field(token, "expiry_date") ?? Date.parse(String(field(token, "expiry")));
-  if (agyTokenField(field(token, "refresh_token")) || agyTokenField(field(token, "access_token")) && (typeof expires !== "number" || !Number.isFinite(expires) || expires > Date.now())) {
-    return { authenticated: true, account: accountEmail(field(data, "id_token_email")) || "Google OAuth" };
-  }
-}
-const agyTokenField = (value) => typeof value === "string" && value.length > 0;
 const agyTokenFile = "antigravity-oauth-token";
 const agyLegacyCredentialFiles = ["oauth_creds.json", "credentials.json"];
+const isolatedAccountCache = /* @__PURE__ */ new Map();
+function isAgyOAuthMetadata(data, requireTokenWrapper) {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) return false;
+  if (Object.hasOwn(data, "installed") || Object.hasOwn(data, "web")) return false;
+  const token = field(data, "token");
+  const container = requireTokenWrapper ? token : token ?? data;
+  if (container === null || typeof container !== "object" || Array.isArray(container)) return false;
+  const hasRefresh = Object.hasOwn(container, "refresh_token");
+  const hasAccess = Object.hasOwn(container, "access_token");
+  const method = field(data, "auth_method");
+  const hasAuthMethod = typeof method === "string" && method.length > 0;
+  if (!hasRefresh && !hasAccess && !hasAuthMethod) return false;
+  const expires = field(container, "expiry_date") ?? Date.parse(String(field(container, "expiry")));
+  if (!hasRefresh && typeof expires === "number" && Number.isFinite(expires) && expires <= Date.now()) {
+    return false;
+  }
+  return true;
+}
 function agyOAuthDirectory(env) {
   const effective = { ...process.env, ...env };
   if (effective.ANTIGRAVITY_APP_DATA_DIR && isAbsolute(effective.ANTIGRAVITY_APP_DATA_DIR)) {
@@ -28,22 +40,61 @@ function agyOAuthDirectory(env) {
     effective.ANTIGRAVITY_APP_DATA_DIR || "antigravity-cli"
   );
 }
-function readAgyFileAuth(directory, legacy = false) {
+function agyFileMarker(directory) {
+  try {
+    const info = lstatSync(join(directory, agyTokenFile), { bigint: true, throwIfNoEntry: false });
+    if (info?.isFile() && info.size > 0n) {
+      return `${info.ino}:${info.mtimeNs}:${info.size}`;
+    }
+  } catch {
+  }
+}
+function readAgyFileMetadata(directory, legacy = false) {
   const files = [agyTokenFile, ...legacy ? agyLegacyCredentialFiles : []];
   for (const name of files) {
     try {
-      const data = parseJson(readFileSync(join(directory, name), "utf8"));
-      const token = field(data, "token");
-      const auth = agyStoredAuth(data, name === agyTokenFile ? token : token || data);
-      if (auth) return auth;
+      const file = join(directory, name);
+      const info = lstatSync(file, { throwIfNoEntry: false });
+      if (!info?.isFile() || info.size <= 0) continue;
+      const data = parseJson(readFileSync(file, "utf8"));
+      if (isAgyOAuthMetadata(data, name === agyTokenFile)) {
+        return { authenticated: true, account: accountEmail(field(data, "id_token_email")) || "Google OAuth" };
+      }
     } catch {
     }
   }
 }
 function readAgyOAuthEmail(home) {
   const directory = home ? join(home, ".gemini", "antigravity-cli") : agyOAuthDirectory();
-  const account = readAgyFileAuth(directory)?.account;
+  const cached = isolatedAccountCache.get(directory);
+  const marker = cached && agyFileMarker(directory);
+  if (cached && marker && cached.marker === marker) return cached.account;
+  const account = readAgyFileMetadata(directory)?.account;
   return accountEmail(account);
+}
+async function checkAgyCliAuthStatus({ signal, env }) {
+  let stdout = "";
+  try {
+    const result = await execCli("agy", ["login", "--status"], { signal, env, timeout: 5e3 });
+    stdout = stripVTControlCharacters(result.stdout || "");
+  } catch (error) {
+    signal?.throwIfAborted();
+    const out = stripVTControlCharacters(String(field(error, "stdout") || ""));
+    const err = stripVTControlCharacters(String(field(error, "stderr") || ""));
+    if (/\bnot\s+(?:signed|logged)\s+in\b/i.test(`${out}
+${err}`)) {
+      return { authenticated: false };
+    }
+    return void 0;
+  }
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^\s*(?:Signed|Logged)\s+in(?:\s+as\s+([^\s(]+))?/i.exec(line);
+    if (match) {
+      const email = match[1] ? accountEmail(match[1].replace(/[.,;]+$/, "")) : void 0;
+      return { authenticated: true, account: email || "Google OAuth" };
+    }
+  }
+  return void 0;
 }
 const agyAuthStateFile = (directory) => join(directory, "cache", "acp-auth-state.json");
 function agyNativeOAuthMarker(env) {
@@ -144,21 +195,6 @@ async function agyKeyringItem({ signal, env }) {
   }
   return { unique: false };
 }
-async function readAgyKeyringAuth(item, signal) {
-  if (!item?.unique) return;
-  try {
-    const { stdout } = await execSystemTool("secret-tool", ["search", ...agyKeyringAttributes], { signal, timeout: 1500 });
-    const [header, ...lines] = stdout.split(/\r?\n/);
-    const suffix = item.path.slice(item.path.lastIndexOf("/"));
-    if (header !== `[${suffix}]` && header !== `[${item.path}]`) return;
-    const secret = "secret = ";
-    const line = lines.find((line2) => line2.startsWith(secret));
-    if (!line) return;
-    const data = parseJson(line.slice(secret.length));
-    return agyStoredAuth(data, field(data, "token"));
-  } catch {
-  }
-}
 const agyLogoutError = (message, code) => Object.assign(new Error(message), { status: 409, code });
 const agyNativeLogoutError = () => agyLogoutError(
   "Open AGY in a terminal and run /logout to sign out of the native login.",
@@ -205,8 +241,10 @@ function clearAgyFileCredentials(directory, home) {
       const file = join(directory, name);
       try {
         const data = parseJson(readFileSync(file, "utf8"));
-        const token = field(data, "token") || data;
-        if (agyTokenField(field(token, "access_token")) || agyTokenField(field(token, "refresh_token"))) files.push(file);
+        if (data !== null && typeof data === "object" && !Array.isArray(data) && !Object.hasOwn(data, "installed") && !Object.hasOwn(data, "web")) {
+          const token = field(data, "token") || data;
+          if (token !== null && typeof token === "object" && !Array.isArray(token) && (Object.hasOwn(token, "access_token") || Object.hasOwn(token, "refresh_token"))) files.push(file);
+        }
       } catch (error) {
         if (field(error, "code") !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
       }
@@ -235,7 +273,7 @@ const agyCliAdmin = {
     const winItem = await windowsAgyCredential({ signal, env });
     if (!marker && !winItem) return { authenticated: false };
     const account = emailMatch || "Google OAuth";
-    const fileAuth = readAgyFileAuth(agyOAuthDirectory(env));
+    const fileAuth = readAgyFileMetadata(agyOAuthDirectory(env));
     const item = fileAuth?.account !== account ? await agyKeyringItem({ signal, env }) : void 0;
     const credential = item?.marker || winItem;
     if (credential && accountEmail(account)) {
@@ -271,6 +309,7 @@ const agyCliAdmin = {
       if (env && !home) throw new Error("Missing AGY profile directory");
       const directory = home ? join(home, ".gemini", "antigravity-cli") : agyOAuthDirectory();
       clearAgyFileCredentials(directory, home);
+      isolatedAccountCache.delete(directory);
       if (!env) rmSync(agyReceiptFile(), { force: true });
     } catch {
       throw agyLogoutError("AGY could not clear the selected profile\u2019s local credentials.", "agy_logout_storage");
@@ -281,15 +320,29 @@ const agyCliAdmin = {
     return { authenticated: false };
   },
   async authStatus({ signal, env } = {}) {
+    const cliAuth = await checkAgyCliAuthStatus({ signal, env });
+    if (cliAuth !== void 0) {
+      if (env) {
+        const directory = agyOAuthDirectory(env);
+        if (cliAuth.authenticated) {
+          const email = accountEmail(cliAuth.account);
+          const marker = email ? agyFileMarker(directory) : void 0;
+          if (email && marker) isolatedAccountCache.set(directory, { marker, account: email });
+        } else {
+          isolatedAccountCache.delete(directory);
+        }
+      }
+      return cliAuth;
+    }
     if (!env) {
       const receipt = readAgyReceipt(agyNativeOAuthMarker());
       const item = await agyKeyringItem({ signal });
       if (item) {
         if (item.unique && receipt?.item === item.marker) return { authenticated: true, account: receipt.account };
-        return await readAgyKeyringAuth(item, signal) || { authenticated: true, account: "Google OAuth" };
+        return { authenticated: true, account: "Google OAuth" };
       }
     }
-    const fileAuth = readAgyFileAuth(agyOAuthDirectory(env), !env || Boolean(env?.SSH_CONNECTION));
+    const fileAuth = readAgyFileMetadata(agyOAuthDirectory(env), !env || Boolean(env?.SSH_CONNECTION));
     if (fileAuth) return fileAuth;
     const winItem = await windowsAgyCredential({ signal, env });
     if (winItem) {

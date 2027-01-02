@@ -465,3 +465,212 @@ test('chat-send cold peer does not break /events snapshot and hydrates on one-cl
     stream.close()
   }
 })
+
+test('initial SSE snapshot > 2 MiB is not self-evicted after synchronous : connected write', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-initial-sse-'))
+  const oldHome = process.env.HOME, oldProfile = process.env.USERPROFILE, oldDsh = process.env.DSH_HOME
+  process.env.HOME = join(dir, 'native-home')
+  if (process.platform === 'win32') process.env.USERPROFILE = process.env.HOME
+  process.env.DSH_HOME = dir
+  let dispose: (() => void | Promise<void>) | undefined
+  t.after(async () => {
+    await dispose?.()
+    if (oldProfile === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = oldProfile
+    if (oldHome === undefined) delete process.env.HOME
+    else process.env.HOME = oldHome
+    if (oldDsh === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = oldDsh
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 })
+  })
+  const store = join(dir, 'direct-chat')
+  await mkdir(store)
+  await writeFile(join(store, 'profiles.json'), JSON.stringify({ fourth: {} }))
+  const id = randomUUID()
+  const bigText = 'x'.repeat(terminalBufferBytes + 256 * 1024)
+  await writeFile(join(store, `${id}.json`), JSON.stringify({
+    id, remoteId: randomUUID(), engine: 'fourth', cwd: dir, messages: [{ role: 'user', text: bigText }],
+  }))
+  const moduleUrl = new URL('./session-account-engine.mts', import.meta.url)
+  moduleUrl.searchParams.set('engine', 'fourth')
+  moduleUrl.searchParams.set('instance', randomUUID())
+  const { apply } = await import(`../index.mjs?init-sse=${dir}`)
+  let handler!: (req: unknown, res: unknown) => Promise<void>
+  apply({
+    effect(fn: () => () => void | Promise<void>) { dispose = fn() },
+    connection: { admit() { return { peer: { principal: { kind: 'owner' } } } } },
+    webServer: { register(route: { handler: typeof handler }) { handler = route.handler; return () => {} } },
+  }, { engines: [], engineModules: [moduleUrl.href], sessionConfigs: [] })
+
+  const events = new EventEmitter()
+  const chunks: string[] = []
+  const res = Object.assign(events, {
+    headersSent: false,
+    destroyed: false,
+    writableEnded: false,
+    writableLength: 0,
+    writeHead() { this.headersSent = true },
+    write(chunk: string) {
+      chunks.push(chunk)
+      if (chunk === ': connected\n\n') this.writableLength = 207
+      return true
+    },
+    end() { this.writableEnded = true; events.emit('close') },
+    destroy() { this.destroyed = true; events.emit('close') },
+  })
+  await handler(Object.assign(Readable.from([]), {
+    method: 'GET', url: `/api/direct-chat/sessions/${id}/events?activity=deferred`, headers: {},
+  }), res)
+  assert.equal(res.destroyed, false, 'initial snapshot must not self-evict on buffered : connected frame')
+  assert.ok(chunks.some(chunk => chunk.includes('"type":"snapshot"') && chunk.length > terminalBufferBytes))
+
+  // Subsequent broadcasts must still evict a backpressured slow client.
+  res.writableLength = terminalBufferBytes + 1
+  const renameReq = Object.assign(Readable.from([Buffer.from(JSON.stringify({ title: 'After backpressure' }))]), {
+    method: 'POST', url: `/api/direct-chat/sessions/${id}/rename`, headers: { 'content-type': 'application/json' },
+  })
+  let renameStatus = 0
+  const renameRes = {
+    headersSent: false,
+    writeHead(code: number) { renameStatus = code; renameRes.headersSent = true },
+    end() {},
+    once() {}, off() {},
+  }
+  await handler(renameReq, renameRes)
+  assert.equal(renameStatus, 200)
+  assert.equal(res.destroyed, true)
+})
+
+test('SSE allows a draining multi-snapshot burst above 2 MiB while evicting true backlogs', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-sse-burst-'))
+  const oldHome = process.env.HOME, oldProfile = process.env.USERPROFILE, oldDsh = process.env.DSH_HOME
+  process.env.HOME = join(dir, 'native-home')
+  if (process.platform === 'win32') process.env.USERPROFILE = process.env.HOME
+  process.env.DSH_HOME = dir
+  let dispose: (() => void | Promise<void>) | undefined
+  t.after(async () => {
+    await dispose?.()
+    if (oldProfile === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = oldProfile
+    if (oldHome === undefined) delete process.env.HOME
+    else process.env.HOME = oldHome
+    if (oldDsh === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = oldDsh
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 })
+  })
+  const store = join(dir, 'direct-chat')
+  await mkdir(store)
+  await writeFile(join(store, 'profiles.json'), JSON.stringify({ fourth: {} }))
+  const id = randomUUID()
+  const payloadText = 'b'.repeat(Math.floor(terminalBufferBytes * 0.55))
+  await writeFile(join(store, `${id}.json`), JSON.stringify({
+    id, remoteId: randomUUID(), engine: 'fourth', cwd: dir, messages: [{ role: 'user', text: payloadText }],
+  }))
+  const moduleUrl = new URL('./session-account-engine.mts', import.meta.url)
+  moduleUrl.searchParams.set('engine', 'fourth')
+  moduleUrl.searchParams.set('instance', randomUUID())
+  const { apply } = await import(`../index.mjs?burst-sse=${dir}`)
+  let handler!: (req: unknown, res: unknown) => Promise<void>
+  apply({
+    effect(fn: () => () => void | Promise<void>) { dispose = fn() },
+    connection: { admit() { return { peer: { principal: { kind: 'owner' } } } } },
+    webServer: { register(route: { handler: typeof handler }) { handler = route.handler; return () => {} } },
+  }, { engines: [], engineModules: [moduleUrl.href], sessionConfigs: [] })
+
+  const events = new EventEmitter()
+  const chunks: string[] = []
+  const res = Object.assign(events, {
+    headersSent: false,
+    destroyed: false,
+    writableEnded: false,
+    writableLength: 0,
+    writeHead() { this.headersSent = true },
+    write(chunk: string) { chunks.push(chunk); return true },
+    end() { this.writableEnded = true; events.emit('close') },
+    destroy() { this.destroyed = true; events.emit('close') },
+  })
+  await handler(Object.assign(Readable.from([]), {
+    method: 'GET', url: `/api/direct-chat/sessions/${id}/events?activity=deferred`, headers: {},
+  }), res)
+
+  const sendRename = async (title: string) => {
+    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({ title }))]), {
+      method: 'POST', url: `/api/direct-chat/sessions/${id}/rename`, headers: { 'content-type': 'application/json' },
+    })
+    let status = 0
+    const reply = {
+      headersSent: false,
+      writeHead(code: number) { status = code; reply.headersSent = true },
+      end() {},
+      once() {}, off() {},
+    }
+    await handler(req, reply)
+    return status
+  }
+
+  // Healthy draining client (1.2 MiB queued <= 2 MiB) receiving a ~1.1 MiB snapshot (~2.3 MiB total <= 8 MiB).
+  res.writableLength = Math.floor(terminalBufferBytes * 0.6)
+  assert.equal(await sendRename('Burst allowed'), 200)
+  assert.equal(res.destroyed, false)
+  assert.ok(chunks.some(chunk => chunk.includes('Burst allowed')))
+
+  // Stalled client whose existing backlog already exceeds 2 MiB must still be evicted.
+  res.writableLength = terminalBufferBytes + 1
+  assert.equal(await sendRename('Backlog evicted'), 200)
+  assert.equal(res.destroyed, true)
+  assert.ok(!chunks.some(chunk => chunk.includes('Backlog evicted')))
+})
+
+test('reconnect validates force flag, keeps busy 409 default, and force-reconnects a stalled turn safely', async t => {
+  const { call, dir, mount, engine } = await fixture(t, { fourth: {} })
+  const origStart = engine.engine.start
+  let closeCalls = 0
+  Object.assign(engine.engine, {
+    async start(options: Parameters<typeof origStart>[0]) {
+      const adapter = await origStart(options)
+      const origClose = adapter.close.bind(adapter)
+      let activeTurn: PromiseWithResolvers<{ stopReason: string }> | undefined
+      const origPrompt = adapter.prompt.bind(adapter)
+      adapter.prompt = (text: string, attachments: unknown[]) => {
+        const promise = origPrompt(text, attachments)
+        activeTurn = last(engine.turns)
+        return promise
+      }
+      adapter.close = async () => {
+        closeCalls++
+        activeTurn?.reject(new Error('closed for reconnect'))
+        activeTurn = undefined
+        return origClose()
+      }
+      return adapter
+    },
+  })
+  await mount()
+
+  const created = (await call('POST', '/sessions', { engine: 'fourth', cwd: dir })).data
+  const path = `/sessions/${created.id}`
+  assert.equal((await call('POST', `${path}/reconnect`, { extra: true })).status, 400)
+  assert.equal((await call('POST', `${path}/reconnect`, { force: 'yes' })).status, 400)
+
+  assert.equal((await call('POST', `${path}/prompt`, { text: 'hang here' })).status, 202)
+  assert.equal((await call('POST', `${path}/prompt`, { text: 'queued follow-up', delivery: 'queue' })).status, 202)
+
+  assert.equal((await call('POST', `${path}/reconnect`, {})).status, 409)
+  assert.equal((await call('POST', `${path}/reconnect`, { force: false })).status, 409)
+  assert.equal(engine.starts.length, 1)
+
+  const stream = await call('GET', `${path}/events?activity=deferred`)
+  try {
+    const forced = await call('POST', `${path}/reconnect`, { force: true })
+    assert.equal(forced.status, 200)
+    assert.equal(forced.data.busy, false)
+    assert.equal(forced.data.queuePaused, true)
+    assert.equal(forced.data.queue.length, 1)
+    assert.equal(forced.data.error, undefined)
+    assert.equal(closeCalls, 1)
+    assert.equal(engine.starts.length, 2, 'force reconnect must reopen a fresh adapter after closing the old one')
+    assert.ok(stream.snapshots.some(s => s.busy === false && s.queuePaused === true))
+  } finally {
+    stream.close()
+  }
+})

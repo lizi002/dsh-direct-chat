@@ -253,3 +253,30 @@ test('chat-send requests and peers follow only the current session snapshot', ()
   assert.equal(applyEvent(next, { type: 'action_response', action: 'configure', data: { ...next, id: 'other' } }).chatSend,
     undefined)
 })
+
+test('adjacent agent_thought_chunk updates coalesce in snapshots and live events without crossing tool calls', () => {
+  const thought = (text?: unknown) => update('agent_thought_chunk', { content: { type: 'text', text } })
+  const tool = update('tool_call', { toolCallId: 't1', status: 'in_progress' })
+  const initial = applyEvent(null, snapshot({
+    messages: [],
+    updates: [thought('A'), thought(''), thought('B'), tool, thought('C'), thought('D')],
+  }))
+  assert.deepEqual(initial.updates, [thought('AB'), tool, thought('CD')])
+  const emptyIgnored = applyEvent(initial, { type: 'update', data: thought('') })
+  assert.equal(emptyIgnored, initial)
+  const merged = applyEvent(initial, { type: 'update', data: thought('E') })
+  assert.deepEqual(merged.updates, [thought('AB'), tool, thought('CDE')])
+  const afterTool = applyEvent(
+    applyEvent(merged, { type: 'update', data: update('tool_call', { toolCallId: 't2', status: 'pending' }) }),
+    { type: 'update', data: thought('F') },
+  )
+  assert.equal(afterTool.updates?.length, 5)
+  assert.deepEqual(afterTool.updates?.at(-1), thought('F'))
+})
+
+test('done and error events clear lastActivityAt', () => {
+  const busy = applyEvent(null, snapshot({ busy: true, runStartedAt: 10, lastActivityAt: 20, messages: [] }))
+  assert.equal(busy.lastActivityAt, 20)
+  assert.equal(applyEvent(busy, { type: 'done', data: { stopReason: 'end_turn' } }).lastActivityAt, undefined)
+  assert.equal(applyEvent(busy, { type: 'error', data: { message: 'boom' } }).lastActivityAt, undefined)
+})

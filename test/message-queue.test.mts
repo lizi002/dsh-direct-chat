@@ -857,3 +857,53 @@ test('removing the last queued item after an unconfirmed steer clears queuePause
   await pause()
   assert.equal((await session.view()).error,undefined)
 })
+
+test('immediate steer broadcasts one snapshot and deferred steer broadcasts only echo plus settle', async t=>{
+  {
+    const {engine,mount} = await fixture(t)
+    const session = await mount().start()
+    await session.send('first')
+    const events = await session.events()
+    const before = events().filter(e => e.type === 'snapshot').length
+    const steered = session.send('follow-up','steer')
+    await pause()
+    engine.steering[0].resolve()
+    assert.equal((await steered).status,202)
+    await pause()
+    const added = events().filter(e => e.type === 'snapshot').slice(before)
+    assert.equal(added.length,1)
+    assert.deepEqual(added[0].data.messages?.map(row=>row.text),['first','follow-up'])
+    engine.turns[0].resolve({stopReason:'end_turn'})
+    await pause()
+  }
+  {
+    const {engine,mount} = await fixture(t,'agy','deferred')
+    const session = await mount().start()
+    await session.send('first')
+    const events = await session.events()
+    const before = events().filter(e => e.type === 'snapshot').length
+    assert.equal((await session.send('accepted steer','steer')).status,202)
+    await pause()
+    engine.steering[0].accepted()
+    engine.steering[0].resolve()
+    await pause()
+    const added = events().filter(e => e.type === 'snapshot').slice(before)
+    assert.equal(added.length,2)
+    assert.ok(added[0].data.steering)
+    assert.equal(added[1].data.steering,undefined)
+    assert.deepEqual(added[1].data.messages?.map(row=>row.text),['first','accepted steer'])
+
+    const beforeReject = events().filter(e => e.type === 'snapshot').length
+    assert.equal((await session.send('rejected steer','steer')).status,202)
+    await pause()
+    engine.steering[1].reject(Object.assign(Error('AGY rejected follow-up'),{status:409}))
+    await pause()
+    const rejectedSnapshots = events().filter(e => e.type === 'snapshot').slice(beforeReject)
+    assert.equal(rejectedSnapshots.length,2)
+    assert.ok(rejectedSnapshots[0].data.steering)
+    assert.equal(rejectedSnapshots[1].data.steering,undefined)
+    assert.equal(rejectedSnapshots[1].data.error,'AGY rejected follow-up')
+    engine.turns[0].resolve({stopReason:'end_turn'})
+    await pause()
+  }
+})

@@ -94,6 +94,7 @@ function createSessionTurns({
       } else {
         s.starting = null;
         s.turnStartedAt = null;
+        s.lastActivityAt = null;
         resume(s, a, work);
       }
       return true;
@@ -109,6 +110,7 @@ function createSessionTurns({
     s.afterActivity = false;
     const startedAt = s.startedAt = performance.now();
     s.turnStartedAt = s.turnStartedAt ?? Date.now();
+    s.lastActivityAt = Date.now();
     s.waitStartedAt = null;
     s.waitMs = 0;
     s.turnHasUsage = false;
@@ -180,6 +182,7 @@ function createSessionTurns({
       broadcast(s, "metrics", s.record.metrics);
       s.startedAt = null;
       s.turnStartedAt = null;
+      s.lastActivityAt = null;
       s.record.updatedAt = Date.now();
       if (s.record.requestId) taskState(
         s,
@@ -309,6 +312,7 @@ function createSessionTurns({
     s.starting = starting;
     s.busy = true;
     s.turnStartedAt = Date.now();
+    s.lastActivityAt = s.turnStartedAt;
     s.unreadDone = false;
     s.unreadError = false;
     broadcastGlobalStatus();
@@ -340,6 +344,7 @@ function createSessionTurns({
       }
       s.busy = false;
       s.turnStartedAt = null;
+      s.lastActivityAt = null;
       broadcastGlobalStatus();
       scheduleRelease(s);
       throw error;
@@ -381,6 +386,7 @@ function createSessionTurns({
     };
     s.steering = pending;
     let didDispatch = false;
+    let steeringSnapshotDirty = false;
     pending.promise = Promise.resolve().then(async () => {
       for (const { text, files, item } of entries) {
         const attachments = item ? queuedAttachments(s, item, a.capabilities) : files;
@@ -413,7 +419,9 @@ function createSessionTurns({
             }
           }
           saveUserMessage(s, prepared.message, item, { steering: true, position });
+          s.lastActivityAt = Date.now();
           broadcast(s, "snapshot", snapshot(s));
+          steeringSnapshotDirty = Boolean(pending.echo);
         };
         try {
           let attempt;
@@ -433,7 +441,9 @@ function createSessionTurns({
                 start: dispatch ?? s.record.messages.length
               };
               await Promise.race([attempt, Promise.resolve()]);
+              s.lastActivityAt = Date.now();
               broadcast(s, "snapshot", snapshot(s));
+              steeringSnapshotDirty = true;
             }
             dispatched.resolve();
           }
@@ -451,11 +461,15 @@ function createSessionTurns({
       dispatched.resolve();
     }).catch((error) => {
       dispatched.reject(error);
-      if (pauseOnFailure && s.record.queue.some((item) => pending.items.has(item))) s.queuePaused = true;
+      if (pauseOnFailure && s.record.queue.some((item) => pending.items.has(item))) {
+        s.queuePaused = true;
+        steeringSnapshotDirty = true;
+      }
       if (s.turn === turn && didDispatch && (requestError(error).code === "steering_unconfirmed" || deferred && !pending.cancelled && !s.cancelling)) {
         const message = requestError(error).message;
         turn.steerError = message;
         s.record.lastError = message;
+        steeringSnapshotDirty = true;
         try {
           save(s);
         } catch {
@@ -463,8 +477,9 @@ function createSessionTurns({
       }
       throw error;
     }).finally(() => {
+      const shouldBroadcast = steeringSnapshotDirty || Boolean(pending.echo);
       s.steering = null;
-      broadcast(s, "snapshot", snapshot(s));
+      if (shouldBroadcast) broadcast(s, "snapshot", snapshot(s));
     });
     if (!deferred) return await pending.promise;
     pending.promise.catch(() => {

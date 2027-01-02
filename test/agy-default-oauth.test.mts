@@ -154,8 +154,10 @@ printf '[/item1]\nsecret = %s\n' "$(cat "$DSH_HOME/keyring-secret")"
 
   await writeFile(item, '99\n')
   await writeFile(secret, '{"token":{"refresh_token":"fixture"},"id_token_email":"terminal@example.test"}')
-  assert.equal((await engineProfile()).account, 'terminal@example.test')
-  assert.equal((await profile()).account, 'terminal@example.test')
+  assert.equal((await engineProfile()).account, undefined)
+  assert.equal((await profile()).authenticated, true)
+  assert.equal((await profile()).account, 'Google OAuth')
+  await assert.rejects(readFile(secretRead), { code: 'ENOENT' })
   const { agyCliAdmin } = await import('../engines/common/cli-admin.mjs')
   assert.deepEqual(await agyCliAdmin.authStatus({ env: { HOME: join(dir, 'unsigned-profile') } }), { authenticated: false })
   await assert.rejects(readFile(receipt), { code: 'ENOENT' })
@@ -173,7 +175,6 @@ printf '[/item1]\nsecret = %s\n' "$(cat "$DSH_HOME/keyring-secret")"
     await previous
     assert.equal((await current).account, undefined)
   } finally { await rm(hold, { force: true }); await previous }
-  await rm(secretRead)
   assert.equal((await engineProfile()).account, undefined)
   assert.equal((await profile()).account, 'Google OAuth')
   await assert.rejects(readFile(secretRead), { code: 'ENOENT' })
@@ -236,4 +237,76 @@ printf '[/item1]\nsecret = %s\n' "$(cat "$DSH_HOME/keyring-secret")"
   assert.equal((await profile()).authenticated, false)
   await writeFile(legacyFile, '{"refresh_token":"fixture","id_token_email":"legacy@example.test"}')
   assert.equal((await profile()).account, 'legacy@example.test')
+})
+
+test('AGY login --status reports signed-in account without secret-tool or token reads', { skip: process.platform !== 'linux' }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'direct-chat-agy-status-'))
+  const home = join(dir, 'home')
+  const isolatedHome = join(dir, 'isolated')
+  const isolatedDir = join(isolatedHome, '.gemini', 'antigravity-cli')
+  const secretRead = join(dir, 'keyring-secret-read')
+  const statusLog = join(dir, 'status-log')
+  const overrides = { HOME: home, DSH_HOME: dir, PATH: dir + ':' + process.env.PATH,
+    ANTIGRAVITY_GEMINI_DIR: undefined, ANTIGRAVITY_APP_DATA_DIR: undefined,
+    ANTIGRAVITY_CREDENTIAL_SCOPE: undefined, AGY_ACCOUNT: undefined, AGY_ADC_AUTH: undefined }
+  const oldEnv = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]))
+  function setEnv(values: NodeJS.ProcessEnv) {
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+  setEnv(overrides)
+  t.after(async () => {
+    setEnv(oldEnv)
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  await mkdir(home, { recursive: true })
+  await mkdir(isolatedDir, { recursive: true })
+  await writeFile(join(isolatedDir, 'antigravity-oauth-token'), 'not-json-never-opened-by-cache', { mode: 0o600 })
+  await writeFile(join(dir, 'agy'), '#!/bin/sh\n' + String.raw`
+if [ "$1 $2" != 'login --status' ]; then exit 3; fi
+printf '%s|%s\n' "$HOME" "$DBUS_SESSION_BUS_ADDRESS" >> "$DSH_HOME/status-log"
+if [ -f "$DSH_HOME/signed-out" ]; then
+  echo "W0102 15:15:50.000000 1 composite_token_storage.go:1000] Failed to load stored token from keyring" >&2
+  echo "Error: not signed in; run 'agy login' to sign in" >&2
+  exit 1
+fi
+echo "W0102 15:15:50.000000 1 composite_token_storage.go:1000] Failed to load stored token from keyring" >&2
+if [ "$HOME" = "$DSH_HOME/isolated" ]; then
+  if [ ! -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ]; then
+    echo "Error: not signed in; run 'agy login' to sign in" >&2
+    exit 1
+  fi
+  echo "Signed in as isolated@example.test (Google OAuth)."
+else
+  echo "Signed in as terminal@example.test (Google OAuth)."
+fi
+`, { mode: 0o700 })
+  await writeFile(join(dir, 'secret-tool'), '#!/bin/sh\n' + String.raw`
+touch "$DSH_HOME/keyring-secret-read"
+exit 1
+`, { mode: 0o700 })
+
+  const { agyCliAdmin } = await import('../engines/agy/cli-admin.mjs')
+  assert.deepEqual(await agyCliAdmin.authStatus(), { authenticated: true, account: 'terminal@example.test' })
+  await assert.rejects(readFile(secretRead), { code: 'ENOENT' })
+
+  const isolatedEnv = { HOME: isolatedHome, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/dev/null/dsh-agy-private-bus' }
+  assert.deepEqual(await agyCliAdmin.authStatus({ env: isolatedEnv }), { authenticated: true, account: 'isolated@example.test' })
+  assert.equal(agyCliAdmin.readOAuthAccount(isolatedHome), 'isolated@example.test')
+
+  await writeFile(join(dir, 'signed-out'), '')
+  assert.deepEqual(await agyCliAdmin.authStatus({ env: isolatedEnv }), { authenticated: false })
+  assert.equal(agyCliAdmin.readOAuthAccount(isolatedHome), undefined)
+
+  await rm(join(dir, 'signed-out'))
+  assert.deepEqual(await agyCliAdmin.authStatus({ env: isolatedEnv }), { authenticated: true, account: 'isolated@example.test' })
+  await agyCliAdmin.logoutCli({ env: isolatedEnv })
+  assert.equal(agyCliAdmin.readOAuthAccount(isolatedHome), undefined)
+
+  const calls = (await readFile(statusLog, 'utf8')).trim().split('\n')
+  assert.ok(calls.some(line => line.startsWith(`${isolatedHome}|unix:path=/dev/null/dsh-agy-private-bus`)))
+  await assert.rejects(readFile(secretRead), { code: 'ENOENT' })
 })

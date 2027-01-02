@@ -1057,8 +1057,8 @@ function sessionMcp(id, signal) {
     { signal }
   );
 }
-function reconnectSession(id) {
-  return sendJson(`${sessionsUrl}/${encodeURIComponent(id)}/reconnect`, "POST", {});
+function reconnectSession(id, options) {
+  return sendJson(`${sessionsUrl}/${encodeURIComponent(id)}/reconnect`, "POST", options?.force ? { force: true } : {});
 }
 function addSessionMcpToConfig(id, name) {
   return sendJson(`${sessionsUrl}/${encodeURIComponent(id)}/mcp-config`, "POST", { action: "add-mcp", name });
@@ -32105,12 +32105,13 @@ function applyEvent(session, event2) {
     case "elicitation_resolved":
       return { ...session, elicitations: (session.elicitations ?? []).filter((item) => item.id !== data.id) };
     case "done":
-      return { ...session, busy: false, runStartedAt: void 0, retry: null, permissions: [], elicitations: [], stopReason: data.stopReason };
+      return { ...session, busy: false, runStartedAt: void 0, lastActivityAt: void 0, retry: null, permissions: [], elicitations: [], stopReason: data.stopReason };
     case "error":
       return {
         ...session,
         busy: false,
         runStartedAt: void 0,
+        lastActivityAt: void 0,
         retry: null,
         permissions: [],
         elicitations: [],
@@ -32147,6 +32148,26 @@ function compactToolUpdates(updates) {
   const compacted = [];
   const positions = /* @__PURE__ */ new Map();
   for (const params of updates) {
+    if (params.update?.sessionUpdate === "agent_thought_chunk") {
+      const chunk = streamText(params.update.content);
+      if (!chunk) continue;
+      const last = compacted.at(-1);
+      if (last?.update?.sessionUpdate === "agent_thought_chunk") {
+        compacted[compacted.length - 1] = {
+          ...params,
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: (streamText(last.update.content) ?? "") + chunk }
+          }
+        };
+      } else {
+        compacted.push({
+          ...params,
+          update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: chunk } }
+        });
+      }
+      continue;
+    }
     const id = toolUpdateId(params.update);
     const index2 = id ? positions.get(id) : void 0;
     if (index2 !== void 0) {
@@ -32177,6 +32198,26 @@ function applyUpdate(session, params) {
     return Array.isArray(update.configOptions) ? { ...session, options: update.configOptions } : session;
   }
   const previous = liveRows(session.updates);
+  if (update.sessionUpdate === "agent_thought_chunk") {
+    const chunk = streamText(update.content);
+    if (!chunk) return session;
+    const last = previous.at(-1);
+    if (last?.update?.sessionUpdate === "agent_thought_chunk") {
+      const updates = previous.slice();
+      updates[updates.length - 1] = {
+        ...params,
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: (streamText(last.update.content) ?? "") + chunk }
+        }
+      };
+      return { ...session, updates };
+    }
+    return { ...session, updates: [...previous, {
+      ...params,
+      update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: chunk } }
+    }] };
+  }
   const toolCallId = toolUpdateId(update);
   if (toolCallId) {
     const index2 = previous.findIndex((item) => toolUpdateId(item.update) === toolCallId);
@@ -34958,6 +34999,53 @@ function transcriptJobs(live, messages, previous) {
     }
   }
   return jobs;
+}
+
+// turn-silence.mts
+var SILENT_TURN_THRESHOLD_MS = 9e4;
+var PROGRESS_UPDATES = /* @__PURE__ */ new Set([
+  "agent_message_chunk",
+  "agent_thought_chunk",
+  "tool_call",
+  "tool_call_update",
+  "plan",
+  "usage_update"
+]);
+function isTurnProgressEvent(event2) {
+  switch (event2.type) {
+    case "message":
+    case "metrics":
+    case "retry":
+    case "permission":
+    case "permission_resolved":
+    case "elicitation":
+    case "elicitation_resolved":
+    case "agents":
+      return true;
+    case "update":
+      return PROGRESS_UPDATES.has(event2.data?.update?.sessionUpdate);
+    default:
+      return false;
+  }
+}
+function isForegroundPendingTool(tool) {
+  if (!tool) return false;
+  return (tool.status === "pending" || tool.status === "in_progress") && !isBackgroundTool(tool);
+}
+function evaluateSilentTurn(input) {
+  if (!input.busy || !input.ready || input.readOnly || input.hasRetryNotice || input.hasPendingInteraction || input.hasForegroundPendingTool || input.hasRunningSubagent || !input.lastActivityAt) {
+    return { stalled: false, silentMs: 0, minutes: 0 };
+  }
+  const thresholdMs = input.thresholdMs ?? SILENT_TURN_THRESHOLD_MS;
+  const silentMs = Math.max(0, input.now - input.lastActivityAt);
+  if (silentMs < thresholdMs) {
+    return { stalled: false, silentMs, minutes: 0 };
+  }
+  return {
+    stalled: true,
+    silentMs,
+    minutes: Math.max(1, Math.floor(silentMs / 6e4))
+  };
 }
 
 // codex-transcript.mts
@@ -38022,6 +38110,10 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
   };
   const [draggingFiles, setDraggingFiles] = (0, import_react81.useState)(false);
   const fileDragDepth = (0, import_react81.useRef)(0);
+  const [localActivity, setLocalActivity] = (0, import_react81.useState)(null);
+  const [silenceNow, setSilenceNow] = (0, import_react81.useState)(() => Date.now());
+  const activeIdRef = (0, import_react81.useRef)(id);
+  activeIdRef.current = id;
   const [error, setError] = (0, import_react81.useState)("");
   const [invalidEvent, setInvalidEvent] = (0, import_react81.useState)(false);
   const modelSave = (0, import_react81.useRef)(null);
@@ -38181,10 +38273,22 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
     if (!id) return;
     const claimed = connectAttempt === 0 ? sessionPrefetcher?.claim(id) ?? null : null;
     const source2 = claimed ? claimed.source : openEvents(id);
+    let lastBumpAt = 0;
     const replies = createReplyStream((event2) => {
       if (event2.type === "snapshot") {
         setStream({ id, phase: "ready" });
         setInvalidEvent(false);
+        lastBumpAt = 0;
+        setLocalActivity(null);
+      } else if (event2.type === "done" || event2.type === "error") {
+        lastBumpAt = 0;
+        setLocalActivity(null);
+      } else if (isTurnProgressEvent(event2)) {
+        const at = Date.now();
+        if (at - lastBumpAt >= 5e3) {
+          lastBumpAt = at;
+          setLocalActivity({ id, at });
+        }
       }
       setFeed((previous) => applyEvent(previous?.id === id ? previous : null, event2));
       if (event2.type === "done" || event2.type === "error") void navigation.refreshHistory?.();
@@ -38919,7 +39023,57 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
     setActiveTurn(item.turn);
     jumpToMessage(messageIndex);
   }, [jumpToMessage]);
+  const forceReconnect = async () => {
+    if (!id || pending2 || stoppingSteer || !ready || readOnly) return;
+    const targetId = id;
+    setPending("reconnect");
+    setError("");
+    try {
+      const next = await reconnectSession(targetId, { force: true });
+      if (activeIdRef.current !== targetId) return;
+      setLocalActivity(null);
+      setFeed((previous) => previous?.id && previous.id !== targetId ? previous : applyEvent(previous?.id === targetId ? previous : null, { type: "snapshot", data: next }));
+    } catch (reason) {
+      if (activeIdRef.current !== targetId) return;
+      const err = requestError2(reason);
+      const translated = err.code ? t(err.code) : "";
+      setError(translated && translated !== err.code ? translated : err.message || t("request.failed"));
+    } finally {
+      if (activeIdRef.current === targetId) setPending(null);
+    }
+  };
   const lastUserIndex = (0, import_react81.useMemo)(() => allMessages.findLastIndex((row) => row.role === "user"), [allMessages]);
+  const hasForegroundPendingTool = (0, import_react81.useMemo)(() => activity.tools.some(isForegroundPendingTool) || allMessages.slice(lastUserIndex + 1).some((msg) => msg.tools?.some(isForegroundPendingTool)), [activity.tools, allMessages, lastUserIndex]);
+  const hasRetryNotice = Boolean(session?.retry?.detail);
+  const hasPendingInteraction = !readOnly && ((session?.permissions?.length ?? 0) > 0 || (session?.elicitations?.length ?? 0) > 0);
+  const hasRunningSubagent = agents.some((agent) => agent.status === "running" || agent.status === "in_progress");
+  const serverActivityAt = session?.lastActivityAt ?? 0;
+  const clientActivityAt = localActivity && id && localActivity.id === id ? localActivity.at : 0;
+  const lastActivityAt = promptBusy ? Math.max(serverActivityAt, clientActivityAt, runStartedAt ?? 0) || void 0 : void 0;
+  const hasSilentSuppressor = !promptBusy || !ready || readOnly || hasRetryNotice || hasPendingInteraction || hasForegroundPendingTool || hasRunningSubagent || !lastActivityAt;
+  const silentBeforeThreshold = Boolean(lastActivityAt && silenceNow < lastActivityAt + SILENT_TURN_THRESHOLD_MS);
+  (0, import_react81.useEffect)(() => {
+    if (hasSilentSuppressor || !lastActivityAt) return;
+    const tick = () => setSilenceNow(Date.now());
+    const remaining = SILENT_TURN_THRESHOLD_MS - Math.max(0, Date.now() - lastActivityAt);
+    if (remaining > 0) {
+      const timer2 = setTimeout(tick, remaining + 50);
+      return () => clearTimeout(timer2);
+    }
+    const timer = setInterval(tick, 3e4);
+    return () => clearInterval(timer);
+  }, [hasSilentSuppressor, lastActivityAt, silentBeforeThreshold]);
+  const silentTurn = evaluateSilentTurn({
+    busy: promptBusy,
+    ready,
+    readOnly,
+    hasRetryNotice,
+    hasPendingInteraction,
+    hasForegroundPendingTool,
+    hasRunningSubagent,
+    lastActivityAt,
+    now: silenceNow
+  });
   const seenLiveToolsRef = (0, import_react81.useRef)(null);
   const runtimeTools = (0, import_react81.useMemo)(() => {
     const previous = seenLiveToolsRef.current;
@@ -39491,6 +39645,13 @@ function SessionPane({ queueDock, questionComposer, composerControls, onAgentSum
               }
             ),
             session?.busy && session?.retry?.detail && /* @__PURE__ */ (0, import_jsx_runtime80.jsx)("p", { role: "status", className: "dchat-retry", children: session.retry.attempt && session.retry.maxAttempts ? t("session.retryingCount", { attempt: session.retry.attempt, max: session.retry.maxAttempts, detail: session.retry.detail }) : t("session.retrying", { detail: session.retry.detail }) }),
+            silentTurn.stalled && /* @__PURE__ */ (0, import_jsx_runtime80.jsxs)("div", { role: "status", className: "dchat-silent-hang", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime80.jsx)("span", { className: "dchat-silent-hang-text", children: t("session.silentHang", { minutes: silentTurn.minutes }) }),
+              /* @__PURE__ */ (0, import_jsx_runtime80.jsxs)("span", { className: "dchat-silent-hang-actions", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(import_dsh_client_ui_primitives47.Button, { size: "sm", variant: "outline", disabled: stopBlocked || pending2 === "reconnect", onClick: () => void perform("cancel"), children: t("session.silentHangStop") }),
+                /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(import_dsh_client_ui_primitives47.Button, { size: "sm", variant: "outline", disabled: Boolean(pending2) || stoppingSteer, onClick: () => void forceReconnect(), children: pending2 === "reconnect" ? t("session.silentHangReconnecting") : t("session.silentHangReconnect") })
+              ] })
+            ] }),
             conflict ? /* @__PURE__ */ (0, import_jsx_runtime80.jsx)(
               McpBindingConflict,
               {
@@ -46640,6 +46801,10 @@ var en5 = {
   agy_cli_missing: "The Antigravity CLI (agy) was not found. Install it or add it to PATH.",
   "session.retrying": "Retrying \xB7 {detail}",
   "session.retryingCount": "Retrying ({attempt}/{max}) \xB7 {detail}",
+  "session.silentHang": "No response for over {minutes} min. The upstream connection may be stalled.",
+  "session.silentHangStop": "Stop",
+  "session.silentHangReconnect": "Stop & reconnect",
+  "session.silentHangReconnecting": "Reconnecting\u2026",
   "stream.invalid": "Invalid conversation event",
   copy: "Copy",
   copied: "Copied",
@@ -47517,6 +47682,10 @@ var zh5 = {
   agy_cli_missing: "\u672A\u627E\u5230 Antigravity CLI (agy)\u3002\u8BF7\u5B89\u88C5\u5B83\u6216\u5C06\u5176\u52A0\u5165 PATH\u3002",
   "session.retrying": "\u6B63\u5728\u91CD\u8BD5 \xB7 {detail}",
   "session.retryingCount": "\u6B63\u5728\u91CD\u8BD5 ({attempt}/{max}) \xB7 {detail}",
+  "session.silentHang": "\u5DF2\u8D85\u8FC7 {minutes} \u5206\u949F\u672A\u6536\u5230\u54CD\u5E94\uFF0C\u4E0A\u6E38\u8FDE\u63A5\u53EF\u80FD\u5DF2\u6302\u8D77\u3002",
+  "session.silentHangStop": "\u505C\u6B62",
+  "session.silentHangReconnect": "\u505C\u6B62\u5E76\u91CD\u8FDE",
+  "session.silentHangReconnecting": "\u6B63\u5728\u91CD\u8FDE\u2026",
   "stream.invalid": "\u6536\u5230\u65E0\u6548\u7684\u4F1A\u8BDD\u4E8B\u4EF6",
   copy: "\u590D\u5236",
   copied: "\u5DF2\u590D\u5236",
@@ -53226,6 +53395,34 @@ html [data-sidebar-drawer] .dchat-title {
   font-size: 12.5px;
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+.dchat-silent-hang {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-label, #d97706) 24%, transparent);
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-label, #d97706) 11%, transparent);
+  color: var(--dsw-alias-state-warn-label, #b45309);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.dchat-silent-hang-text {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+
+.dchat-silent-hang-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .dchat-native-conflict {

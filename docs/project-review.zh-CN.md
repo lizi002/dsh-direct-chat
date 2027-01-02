@@ -11,7 +11,7 @@
   - `session-config-browser.mts --release --require-clean`：`--session-groups`、`--native-message-handoff`、`--turn-footer`、`--terminal-resume` 通过（`b180940`）；`--message-handoff`、`--sidebar-terminal`（终端关闭 511 ms）通过（`7359ddd`，更新了 2 处适配 `0.3.0-rc.4` 的冒烟选择器：窄屏侧栏抽屉 `data-shortcut-modal="sidebar"` 及终端关闭状态在标签页与正文同时显示）。
   - `node --test ui/shared-assets-settings.browser.ts`：31/31 通过（`b180940`）。
 - [x] **离线压缩包安装（DSH `0.3.0-rc.4`）**　在临时 `DSH_HOME` 中执行 `dsh plugin --profile web add --offline dist/dsh-direct-chat-0.2.0-rc.1.tgz` 与 `list`（`pnpm v11.24.0`，746 ms）：安装成功，`name: dsh-direct-chat`、`version: 0.2.0-rc.1`、`engines.dsh: 0.3.0-rc.4`，无版本绕过。
-- [ ] **未验证范围**　Windows / macOS、桌面端原生窗口交互与真实外部模型供应商 / 账号凭据仍待验证；AGY 纯元数据登录探测仍作为 RC 后跟进项保留。
+- [ ] **未验证范围**　Windows / macOS、桌面端原生窗口交互与真实外部模型供应商 / 账号凭据仍待验证；AGY 登录探测已在 `0.2.0-rc.2` 迁移为官方 `agy login --status` + 纯元数据回退（Linux 实机 `agy 1.6.7` 与自动化回归已验证，Windows / macOS 待验）。
 
 ## Windows pre.5 升级与隔离验收（2026-12-18）
 
@@ -78,7 +78,7 @@ Linux 临时 HOME、仅回环，使用插件 HTTP 接口。每个引擎 4352 轮
 - [商业条款](https://www.anthropic.com/legal/commercial-terms)及上述集成条件仍需在发版前确认适用范围。网页终端的按键和输出仍会通过浏览器与插件服务器传输，包括用户自行粘贴的内容，不能承诺第三方服务绝对不经手输入。应避免代理记录请求体，并使用受信任的加密连接；需要完全避开网页传输时，在对应账户环境的本机独立终端登录。对照 DSH 源码 `4878cdabd87` 的 `packages/subagent/subagent-claude-code`：官方 SDK、已有设置与认证，不为 Claude 创建网页登录。产品程序化接入优先 API Key 或受支持的云服务。
 - [官方认证步骤](https://code.claude.com/docs/en/authentication)明确允许用户将浏览器给出的登录码粘贴进官方 CLI 提示符，不等于第三方网页可代收。[Agent SDK 条件](https://code.claude.com/docs/en/agent-sdk/overview)另有限制。Direct Chat 的 `server/cli-launch.mts` 使用 `--print` 与 `stream-json` 并设置 `CLAUDE_CODE_ENTRYPOINT=sdk-ts`，不是单纯提供交互终端，改变登录界面不会改变调用方式。发版前还需核对 `ui/EngineHero.tsx` 的 Claude 图标是否有授权；描述支持的引擎与使用品牌图标是两件事。
 - Linux 隔离验证：`node test/smoke/chat-tool-launch.mts agy`、`claude`、`codex` 以真实 CLI、临时 HOME 和本机假模型验证工具发现及明文留存。AGY 1.5.30 会把 HTTP MCP 请求头写入会话 SQLite，故仅用 ACP stdio，原生历史中不放临时凭据。多一个随 AGY 关闭的 stdio 进程；验证工具调用、回执及外部终端同 ID 续聊。Codex 0.175.0 会在 shell 快照写入启动环境，启用发送工具的进程临时禁用两版快照，不改配置文件；后续优先找无需影响快照的原生凭据传递方式。Claude Code 2.1.347 用原生环境变量展开。保密扫描覆盖合成轮次运行中和退出后的临时 HOME 与 `/tmp`，不保证自定义 hook 或命令不会转储环境。未验收 Windows、macOS 和真实订阅账号。
-- [Google Antigravity 附加条款第 6 条](https://antigravity.google/terms)：允许通过 ACP、MCP 使用未修改的运行时，不代表可将订阅凭据给第三方直接调用模型或跨人共享。现有 `engines/agy-cli-admin.mts` 在登录状态探测中读取文件或钥匙环的令牌字段，未发现用其直连推理；应另行迁移至官方状态接口或仅看元数据，验证登录、过期、退出与多账号识别后再替换。1.5.30 已有 `agy logout`，需要先验证作用范围。聊天内发送不依赖上述探测结果或凭据。`0.2.0-rc.1` 已在中英文 README 明确本机 CLI / API Key / DSH 模型源主链路及 Lobe Icons（MIT）与商标非隶属声明；AGY 纯元数据探测留作 RC 后跟进。
+- [Google Antigravity 附加条款第 6 条](https://antigravity.google/terms)：允许通过 ACP、MCP 使用未修改的运行时，不代表可将订阅凭据给第三方直接调用模型或跨人共享。现有 `engines/agy-cli-admin.mts` 在登录状态探测中读取文件或钥匙环的令牌字段，未发现用其直连推理；应另行迁移至官方状态接口或仅看元数据，验证登录、过期、退出与多账号识别后再替换。1.5.30 已有 `agy logout`，需要先验证作用范围。聊天内发送不依赖上述探测结果或凭据。`0.2.0-rc.1` 在中英文 README 明确本机 CLI / API Key / DSH 模型源主链路及 Lobe Icons（MIT）与商标非隶属声明；`0.2.0-rc.2` 已将 `engines/agy/cli-admin.mts` 迁移为优先调用官方 `agy login --status` 并配合纯元数据回退（移除 `secret-tool` 及 `access_token` / `refresh_token` 字段值读取，隔离账号邮箱按文件元信息缓存，Linux 实机 `agy 1.6.7` 与回归测试已验证，Windows / macOS 待验）。
 
 ## 下版适配计划（2026-12-15 盘点）
 

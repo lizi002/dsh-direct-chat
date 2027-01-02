@@ -16,7 +16,7 @@ import {
   engineLabel, liveSessionConfig, sessionConfigAvailability,
 } from './engine-catalog.mts'
 import { configGroups, pendingSteerText, promptDelivery } from './composer-state.mts'
-import { createSession, getGitBranches, mutateEngineProfile, openEvents, prepareSession, sessionAction, uploadSessionAttachment } from './chat-api.mts'
+import { createSession, getGitBranches, mutateEngineProfile, openEvents, prepareSession, reconnectSession, sessionAction, uploadSessionAttachment } from './chat-api.mts'
 import { autoPrepareKey, createAutoPrepareController } from './auto-prepare.mts'
 import { applyEvent, applySessionConfigResponse, createReplyStream, permissionId, projectActivity } from './session-events.mts'
 import { stripHandoffEnvelope } from '../server/handoff.mjs'
@@ -58,6 +58,7 @@ import { WorkspacePicker } from './WorkspacePicker.tsx'
 import { inTranscriptRange, isNearTranscriptBottom, transcriptTurnItems, transcriptVisibleTurns } from './transcript-scroll.mts'
 import { useTranscriptWindow } from './useTranscriptWindow.ts'
 import { soleForegroundJob, transcriptJobs } from './transcript-jobs.mts'
+import { evaluateSilentTurn, isForegroundPendingTool, isTurnProgressEvent, SILENT_TURN_THRESHOLD_MS } from './turn-silence.mts'
 import { openExternalLink } from './host-integration.mts'
 import { sessionInputHistory, stepInputHistory } from './input-history.mts'
 import { McpBindingConflict } from './McpBindingConflict.tsx'
@@ -217,6 +218,10 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
   }
   const [draggingFiles, setDraggingFiles] = useState(false)
   const fileDragDepth = useRef(0)
+  const [localActivity, setLocalActivity] = useState<{ id: string; at: number } | null>(null)
+  const [silenceNow, setSilenceNow] = useState(() => Date.now())
+  const activeIdRef = useRef(id)
+  activeIdRef.current = id
   const [error, setError] = useState('')
   const [invalidEvent, setInvalidEvent] = useState(false)
   const modelSave = useRef<Promise<Session> | null>(null)
@@ -361,10 +366,22 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     if (!id) return
     const claimed = connectAttempt === 0 ? sessionPrefetcher?.claim(id) ?? null : null
     const source = claimed ? claimed.source : openEvents(id)
+    let lastBumpAt = 0
     const replies = createReplyStream<Session>(event => {
       if (event.type === 'snapshot') {
         setStream({ id, phase: 'ready' })
         setInvalidEvent(false)
+        lastBumpAt = 0
+        setLocalActivity(null)
+      } else if (event.type === 'done' || event.type === 'error') {
+        lastBumpAt = 0
+        setLocalActivity(null)
+      } else if (isTurnProgressEvent(event)) {
+        const at = Date.now()
+        if (at - lastBumpAt >= 5_000) {
+          lastBumpAt = at
+          setLocalActivity({ id, at })
+        }
       }
       setFeed(previous => applyEvent(previous?.id === id ? previous : null, event))
       if (event.type === 'done' || event.type === 'error') void navigation.refreshHistory?.()
@@ -1049,7 +1066,65 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
     jumpToMessage(messageIndex)
   }, [jumpToMessage])
 
+  const forceReconnect = async () => {
+    if (!id || pending || stoppingSteer || !ready || readOnly) return
+    const targetId = id
+    setPending('reconnect')
+    setError('')
+    try {
+      const next = await reconnectSession(targetId, { force: true })
+      if (activeIdRef.current !== targetId) return
+      setLocalActivity(null)
+      setFeed(previous => previous?.id && previous.id !== targetId ? previous
+        : applyEvent(previous?.id === targetId ? previous : null, { type: 'snapshot', data: next }))
+    } catch (reason) {
+      if (activeIdRef.current !== targetId) return
+      const err = requestError(reason)
+      const translated = err.code ? t(err.code) : ''
+      setError(translated && translated !== err.code ? translated : err.message || t('request.failed'))
+    } finally {
+      if (activeIdRef.current === targetId) setPending(null)
+    }
+  }
+
   const lastUserIndex = useMemo(() => allMessages.findLastIndex(row => row.role === 'user'), [allMessages])
+  const hasForegroundPendingTool = useMemo(() => (
+    activity.tools.some(isForegroundPendingTool)
+    || allMessages.slice(lastUserIndex + 1).some(msg => msg.tools?.some(isForegroundPendingTool))
+  ), [activity.tools, allMessages, lastUserIndex])
+  const hasRetryNotice = Boolean(session?.retry?.detail)
+  const hasPendingInteraction = !readOnly && ((session?.permissions?.length ?? 0) > 0 || (session?.elicitations?.length ?? 0) > 0)
+  const hasRunningSubagent = agents.some(agent => agent.status === 'running' || agent.status === 'in_progress')
+  const serverActivityAt = session?.lastActivityAt ?? 0
+  const clientActivityAt = localActivity && id && localActivity.id === id ? localActivity.at : 0
+  const lastActivityAt = promptBusy
+    ? (Math.max(serverActivityAt, clientActivityAt, runStartedAt ?? 0) || undefined)
+    : undefined
+  const hasSilentSuppressor = !promptBusy || !ready || readOnly || hasRetryNotice || hasPendingInteraction
+    || hasForegroundPendingTool || hasRunningSubagent || !lastActivityAt
+  const silentBeforeThreshold = Boolean(lastActivityAt && silenceNow < lastActivityAt + SILENT_TURN_THRESHOLD_MS)
+  useEffect(() => {
+    if (hasSilentSuppressor || !lastActivityAt) return
+    const tick = () => setSilenceNow(Date.now())
+    const remaining = SILENT_TURN_THRESHOLD_MS - Math.max(0, Date.now() - lastActivityAt)
+    if (remaining > 0) {
+      const timer = setTimeout(tick, remaining + 50)
+      return () => clearTimeout(timer)
+    }
+    const timer = setInterval(tick, 30_000)
+    return () => clearInterval(timer)
+  }, [hasSilentSuppressor, lastActivityAt, silentBeforeThreshold])
+  const silentTurn = evaluateSilentTurn({
+    busy: promptBusy,
+    ready,
+    readOnly,
+    hasRetryNotice,
+    hasPendingInteraction,
+    hasForegroundPendingTool,
+    hasRunningSubagent,
+    lastActivityAt,
+    now: silenceNow,
+  })
   const seenLiveToolsRef = useRef<{ id: typeof id; jobs: Map<string, Tool> } | null>(null)
   const runtimeTools = useMemo(() => {
     const previous = seenLiveToolsRef.current
@@ -1427,6 +1502,17 @@ export function SessionPane({ queueDock, questionComposer, composerControls, onA
           ? t('session.retryingCount', { attempt: session.retry.attempt, max: session.retry.maxAttempts, detail: session.retry.detail })
           : t('session.retrying', { detail: session.retry.detail })}
       </p>}
+      {silentTurn.stalled && <div role="status" className="dchat-silent-hang">
+        <span className="dchat-silent-hang-text">{t('session.silentHang', { minutes: silentTurn.minutes })}</span>
+        <span className="dchat-silent-hang-actions">
+          <Button size="sm" variant="outline" disabled={stopBlocked || pending === 'reconnect'} onClick={() => void perform('cancel')}>
+            {t('session.silentHangStop')}
+          </Button>
+          <Button size="sm" variant="outline" disabled={Boolean(pending) || stoppingSteer} onClick={() => void forceReconnect()}>
+            {pending === 'reconnect' ? t('session.silentHangReconnecting') : t('session.silentHangReconnect')}
+          </Button>
+        </span>
+      </div>}
       {conflict ? <McpBindingConflict key={JSON.stringify([prepKey, conflict.mcpName, conflict.origin])} conflict={conflict}
         originLabel={engines.find(item => item.id === conflict.origin)?.label ?? (conflict.origin === 'claude' ? 'Claude Code' : 'Antigravity')}
         targetLabel={engineLabel(engines, engine ?? '')} engineSource={engineSource} t={t}

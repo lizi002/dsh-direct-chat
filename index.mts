@@ -1001,13 +1001,14 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
     if (typeof res.destroy === 'function') res.destroy()
     else res.end()
   }
-  function writeEventFrame(s: LiveSession, res: ServerResponse, frame: string) {
+  const eventStreamBurstBytes = Math.max(terminalBufferBytes * 4, 8 * 1024 * 1024)
+  function writeEventFrame(s: LiveSession, res: ServerResponse, frame: string, initial = false) {
     if (streamClosed(res)) {
       detachEventClient(s, res)
       return false
     }
     const queued = typeof res.writableLength === 'number' ? res.writableLength : 0
-    if (queued > 0 && queued + Buffer.byteLength(frame) > terminalBufferBytes) {
+    if (!initial && queued > 0 && (queued > terminalBufferBytes || queued + Buffer.byteLength(frame) > eventStreamBurstBytes)) {
       evictEventClient(s, res)
       return false
     }
@@ -1423,7 +1424,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
         : s.record.lastError ? { error: s.record.lastError } : {}),
       ...(busy && s.retryNotice ? { retry: s.retryNotice } : {}),
       capabilities:sessionCapabilities(s),
-      busy, runStartedAt: busy ? (s.turnStartedAt ?? undefined) : undefined, permissions: [...s.permissions.values()], elicitations: [...s.elicitations.values()], updates, queue:s.record.queue, queuePaused:s.queuePaused }
+      busy, runStartedAt: busy ? (s.turnStartedAt ?? undefined) : undefined, ...(busy && s.lastActivityAt ? { lastActivityAt: s.lastActivityAt } : {}), permissions: [...s.permissions.values()], elicitations: [...s.elicitations.values()], updates, queue:s.record.queue, queuePaused:s.queuePaused }
   }
   async function prepareComposer(s: LiveSession) {
     if (s.busy || s.forking || s.cancelling) throw reject(409,'Session is busy')
@@ -2945,7 +2946,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       eventClientDetachers.set(res, detach)
       res.on('close', detach)
       const initial = responseSnapshot(s)
-      writeEventFrame(s, res, 'data: ' + JSON.stringify({type:'snapshot',data:initial}) + '\n\n')
+      writeEventFrame(s, res, 'data: ' + JSON.stringify({type:'snapshot',data:initial}) + '\n\n', true)
       if (backgroundCatalog) {
         // DSH directory refresh runs off the initial SSE handshake and pushes updates when account or options change.
         const { account, options } = initial
@@ -3020,6 +3021,48 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       return json(res,200,{ok:true})
     }
     if (action === 'reconnect') {
+      if (Object.keys(data).some(key => key !== 'force') || (data.force !== undefined && typeof data.force !== 'boolean')) {
+        throw reject(400, 'Expected optional boolean force flag')
+      }
+      if (data.force === true) {
+        if (s.closing || s.bindingChange || s.forking || s.askingSideQuestion || s.configuring ||
+            activeTask(s.record.taskStatus) || (s.opening && !s.adapter) || s.cancelling) {
+          throw reject(409, 'Wait for the current operation to finish before reconnecting')
+        }
+        requireSessionConfig(s.record)
+        requireWritable(s)
+        if (s.record.queue.length) s.queuePaused = true
+        if (s.starting) s.starting.cancelled = true
+        s.steering?.stopWaiting()
+        const settlingTurn = s.turn
+        const teardown = (async () => {
+          await shutdown.release(s)
+          await Promise.resolve()
+          if (settlingTurn?.settling) await settlingTurn.settling
+        })()
+        s.cancelling = teardown
+        try {
+          await teardown
+        } finally {
+          if (s.cancelling === teardown) s.cancelling = null
+        }
+        requirePresent(id, s.record)
+        if (s.busy || s.turn || s.closing) {
+          throw reject(409, 'Wait for the current turn to finish before reconnecting')
+        }
+        s.openError = undefined
+        s.openErrorCode = undefined
+        s.unreadError = false
+        if (s.record.lastError) {
+          delete s.record.lastError
+          save(s)
+        }
+        await open(s)
+        requirePresent(id, s.record)
+        broadcast(s, 'snapshot', snapshot(s))
+        broadcastGlobalStatus()
+        return json(res, 200, responseSnapshot(s))
+      }
       if (adapterInUse(s) || s.closing || s.bindingChange || s.record.queue.length) {
         throw reject(409, 'Wait for the current turn to finish before reconnecting')
       }
@@ -3157,6 +3200,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       if (typeof data.id !== 'string' || !s.permissions.has(data.id) || !s.adapter?.approve) throw reject(409, 'Permission request expired')
       await s.adapter.approve(data.id, textField(data.option, 'option'))
       s.permissions.delete(data.id)
+      s.lastActivityAt = Date.now()
       syncTurnWait(s)
       if(s.record.requestId && !s.permissions.size && !s.elicitations.size) taskState(s,'running')
       broadcast(s,'permission_resolved',{id:data.id})
@@ -3174,6 +3218,7 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       // The adapter can resolve or replace this ID before elicit() returns.
       if (s.elicitations.get(elicitId) !== request) return json(res,200,responseSnapshot(s))
       s.elicitations.delete(elicitId)
+      s.lastActivityAt = Date.now()
       updateQuestionStep(s, elicitId, {
         status: elicitAction === 'accept' ? 'answered' : elicitAction === 'decline' ? 'declined' : 'cancelled',
         ...(elicitAction === 'accept' && isObject(data.content) ? { answer: data.content } : {}),
@@ -3191,7 +3236,10 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       const previousAdapter = s.adapter
       s.busy = true
       s.configuring = dshOption ? 'dsh' : 'cli'
-      if (!dshOption) s.turnStartedAt = Date.now()
+      if (!dshOption) {
+        s.turnStartedAt = Date.now()
+        s.lastActivityAt = s.turnStartedAt
+      }
       try {
         const a = await open(s)
         if (s.turn || s.adapter!==a) throw reject(409,'Session is busy')
@@ -3226,7 +3274,10 @@ export function apply(ctx: PluginHost, config: PluginConfig = {}) {
       } finally {
         s.configuring = undefined
         s.busy = Boolean(s.turn)
-        if (!s.busy) s.turnStartedAt = null
+        if (!s.busy) {
+          s.turnStartedAt = null
+          s.lastActivityAt = null
+        }
         broadcastGlobalStatus()
         if (!dshOption || !previousAdapter || previousAdapter!==s.adapter) broadcast(s,'snapshot',snapshot(s))
         scheduleRelease(s)

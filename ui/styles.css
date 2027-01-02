@@ -2682,6 +2682,34 @@ html [data-sidebar-drawer] .dchat-title {
   overflow-wrap: anywhere;
 }
 
+.dchat-silent-hang {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-label, #d97706) 24%, transparent);
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-label, #d97706) 11%, transparent);
+  color: var(--dsw-alias-state-warn-label, #b45309);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.dchat-silent-hang-text {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+
+.dchat-silent-hang-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 .dchat-native-conflict {
   display: flex;
   flex-wrap: wrap;

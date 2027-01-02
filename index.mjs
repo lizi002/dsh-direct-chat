@@ -1032,13 +1032,14 @@ function apply(ctx, config = {}) {
     if (typeof res.destroy === "function") res.destroy();
     else res.end();
   }
-  function writeEventFrame(s, res, frame) {
+  const eventStreamBurstBytes = Math.max(terminalBufferBytes * 4, 8 * 1024 * 1024);
+  function writeEventFrame(s, res, frame, initial = false) {
     if (streamClosed(res)) {
       detachEventClient(s, res);
       return false;
     }
     const queued = typeof res.writableLength === "number" ? res.writableLength : 0;
-    if (queued > 0 && queued + Buffer.byteLength(frame) > terminalBufferBytes) {
+    if (!initial && queued > 0 && (queued > terminalBufferBytes || queued + Buffer.byteLength(frame) > eventStreamBurstBytes)) {
       evictEventClient(s, res);
       return false;
     }
@@ -1498,6 +1499,7 @@ function apply(ctx, config = {}) {
       capabilities: sessionCapabilities(s),
       busy,
       runStartedAt: busy ? s.turnStartedAt ?? void 0 : void 0,
+      ...busy && s.lastActivityAt ? { lastActivityAt: s.lastActivityAt } : {},
       permissions: [...s.permissions.values()],
       elicitations: [...s.elicitations.values()],
       updates,
@@ -3253,7 +3255,7 @@ function apply(ctx, config = {}) {
       eventClientDetachers.set(res, detach2);
       res.on("close", detach2);
       const initial = responseSnapshot(s);
-      writeEventFrame(s, res, "data: " + JSON.stringify({ type: "snapshot", data: initial }) + "\n\n");
+      writeEventFrame(s, res, "data: " + JSON.stringify({ type: "snapshot", data: initial }) + "\n\n", true);
       if (backgroundCatalog) {
         const { account, options } = initial;
         void dshGateway.refresh().then(() => {
@@ -3331,6 +3333,47 @@ function apply(ctx, config = {}) {
       return json(res, 200, { ok: true });
     }
     if (action === "reconnect") {
+      if (Object.keys(data).some((key) => key !== "force") || data.force !== void 0 && typeof data.force !== "boolean") {
+        throw reject(400, "Expected optional boolean force flag");
+      }
+      if (data.force === true) {
+        if (s.closing || s.bindingChange || s.forking || s.askingSideQuestion || s.configuring || activeTask(s.record.taskStatus) || s.opening && !s.adapter || s.cancelling) {
+          throw reject(409, "Wait for the current operation to finish before reconnecting");
+        }
+        requireSessionConfig(s.record);
+        requireWritable(s);
+        if (s.record.queue.length) s.queuePaused = true;
+        if (s.starting) s.starting.cancelled = true;
+        s.steering?.stopWaiting();
+        const settlingTurn = s.turn;
+        const teardown = (async () => {
+          await shutdown.release(s);
+          await Promise.resolve();
+          if (settlingTurn?.settling) await settlingTurn.settling;
+        })();
+        s.cancelling = teardown;
+        try {
+          await teardown;
+        } finally {
+          if (s.cancelling === teardown) s.cancelling = null;
+        }
+        requirePresent(id, s.record);
+        if (s.busy || s.turn || s.closing) {
+          throw reject(409, "Wait for the current turn to finish before reconnecting");
+        }
+        s.openError = void 0;
+        s.openErrorCode = void 0;
+        s.unreadError = false;
+        if (s.record.lastError) {
+          delete s.record.lastError;
+          save(s);
+        }
+        await open(s);
+        requirePresent(id, s.record);
+        broadcast(s, "snapshot", snapshot(s));
+        broadcastGlobalStatus();
+        return json(res, 200, responseSnapshot(s));
+      }
       if (adapterInUse(s) || s.closing || s.bindingChange || s.record.queue.length) {
         throw reject(409, "Wait for the current turn to finish before reconnecting");
       }
@@ -3468,6 +3511,7 @@ data: ${JSON.stringify(payload)}
       if (typeof data.id !== "string" || !s.permissions.has(data.id) || !s.adapter?.approve) throw reject(409, "Permission request expired");
       await s.adapter.approve(data.id, textField(data.option, "option"));
       s.permissions.delete(data.id);
+      s.lastActivityAt = Date.now();
       syncTurnWait(s);
       if (s.record.requestId && !s.permissions.size && !s.elicitations.size) taskState(s, "running");
       broadcast(s, "permission_resolved", { id: data.id });
@@ -3484,6 +3528,7 @@ data: ${JSON.stringify(payload)}
       await s.adapter.elicit(elicitId, { action: elicitAction, ...elicitAction === "accept" ? { content: data.content } : {} });
       if (s.elicitations.get(elicitId) !== request) return json(res, 200, responseSnapshot(s));
       s.elicitations.delete(elicitId);
+      s.lastActivityAt = Date.now();
       updateQuestionStep(s, elicitId, {
         status: elicitAction === "accept" ? "answered" : elicitAction === "decline" ? "declined" : "cancelled",
         ...elicitAction === "accept" && isObject(data.content) ? { answer: data.content } : {}
@@ -3501,7 +3546,10 @@ data: ${JSON.stringify(payload)}
       const previousAdapter = s.adapter;
       s.busy = true;
       s.configuring = dshOption ? "dsh" : "cli";
-      if (!dshOption) s.turnStartedAt = Date.now();
+      if (!dshOption) {
+        s.turnStartedAt = Date.now();
+        s.lastActivityAt = s.turnStartedAt;
+      }
       try {
         const a = await open(s);
         if (s.turn || s.adapter !== a) throw reject(409, "Session is busy");
@@ -3535,7 +3583,10 @@ data: ${JSON.stringify(payload)}
       } finally {
         s.configuring = void 0;
         s.busy = Boolean(s.turn);
-        if (!s.busy) s.turnStartedAt = null;
+        if (!s.busy) {
+          s.turnStartedAt = null;
+          s.lastActivityAt = null;
+        }
         broadcastGlobalStatus();
         if (!dshOption || !previousAdapter || previousAdapter !== s.adapter) broadcast(s, "snapshot", snapshot(s));
         scheduleRelease(s);

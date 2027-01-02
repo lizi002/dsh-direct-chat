@@ -68,6 +68,7 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
     }
     if (type === 'turn_usage') {
       if (s.startedAt == null || !s.turn) return
+      if (s.busy) s.lastActivityAt = Date.now()
       const { totalTokens, uncachedInputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens } = data ?? {}
       const valid = (count: unknown): count is number => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
       if (valid(totalTokens) && totalTokens > 0 && valid(uncachedInputTokens) && valid(outputTokens) &&
@@ -80,6 +81,7 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
     }
     if (type === 'usage') {
       if (s.startedAt == null) return
+      if (s.busy) s.lastActivityAt = Date.now()
       const firstInTurn = !s.turnHasUsage
       s.turnHasUsage = true
       const metrics = s.record.metrics ??= {}
@@ -133,6 +135,7 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
     }
     if (type === 'agentIndexChanged') return refreshAgents(s)
     if (type === 'agent' && data?.id) {
+      if (s.busy) s.lastActivityAt = Date.now()
       const agents = s.record.nativeAgents ??= []
       const id = 'native:' + data.id
       const existing = agents.find(agent => agent.id === id)
@@ -168,6 +171,7 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
     if (type === 'update' && u?.sessionUpdate === 'agent_message_chunk') {
       const chunk = streamText(u.content)
       if (!chunk) return
+      if (s.busy) s.lastActivityAt = Date.now()
       s.retryNotice = null
       const boundary = !s.lastText || s.afterActivity || (u.messageId && s.lastMessageId !== u.messageId)
       if (boundary) {
@@ -197,6 +201,7 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
       s.updates = s.updates.filter(item => item.update.sessionUpdate !== u.sessionUpdate)
       s.updates.push(data)
       if (u.sessionUpdate === 'usage_update') {
+        if (s.busy) s.lastActivityAt = Date.now()
         const used = typeof u.used === 'number' && Number.isSafeInteger(u.used) && u.used >= 0 ? u.used : undefined
         const size = typeof u.size === 'number' && Number.isSafeInteger(u.size) && u.size > 0 ? u.size : undefined
         if (used !== undefined || size !== undefined) {
@@ -238,6 +243,37 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
           broadcastGlobalStatus()
         }
       }
+      if (u.sessionUpdate === 'agent_thought_chunk') {
+        const chunk = streamText(u.content)
+        if (!chunk) return
+        if (s.busy) s.lastActivityAt = Date.now()
+        if (hasDisplayActivity(u) && s.lastText && !s.afterActivity) {
+          s.afterActivity = true
+          if (!s.lastText.phase) {
+            s.lastText.phase = 'commentary'
+            publishMessage(s, s.lastText)
+          }
+        }
+        const prev = s.updates.at(-1)
+        if (prev?.update?.sessionUpdate === 'agent_thought_chunk') {
+          s.updates[s.updates.length - 1] = {
+            update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: (streamText(prev.update.content) ?? '') + chunk } },
+          }
+        } else {
+          s.updates.push({ update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: chunk } } })
+        }
+        if (!s.busy && hasDisplayActivity(u)) {
+          const activity = finishActivity(s)
+          if (activity) {
+            scheduleSave(s)
+            publishMessage(s, activity, true)
+          }
+          refreshIdleTools()
+          return
+        }
+        broadcast(s, type, data)
+        return
+      }
       const index = isTool && u.toolCallId
         ? s.updates.findIndex(({ update }) => update?.toolCallId === u.toolCallId) : -1
       const previous = index >= 0 ? s.updates[index].update : undefined
@@ -249,6 +285,7 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
           const previous = row.tools.find(tool => tool?.toolCallId === u.toolCallId)
           const tool = compactTool({ ...previous, ...u })
           if (isDeepStrictEqual(tool, previous)) return
+          if (s.busy) s.lastActivityAt = Date.now()
           const target = Object.isFrozen(row) ? (s.record.messages[pos] = {...row}) : row
           target.tools = row.tools.map(item => item === previous ? tool : item)
           if (Array.isArray(target.steps)) target.steps = target.steps.map(step =>
@@ -264,6 +301,7 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
           return
         }
       }
+      if (s.busy && (isTool || u.sessionUpdate === 'plan')) s.lastActivityAt = Date.now()
       if (hasDisplayActivity(u) && s.lastText && !s.afterActivity) {
         s.afterActivity = true
         if (!s.lastText.phase) {
@@ -290,14 +328,17 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
       }
       return
     } else if (type === 'retry') {
+      if (s.busy) s.lastActivityAt = Date.now()
       s.retryNotice = data
     } else if (type === 'permission') {
+      if (s.busy) s.lastActivityAt = Date.now()
       s.retryNotice = null
       s.permissions.set(data.toolCall.toolCallId, data)
       syncTurnWait(s)
       if (s.record.requestId) taskState(s,'waiting')
       broadcastGlobalStatus()
     } else if (type === 'elicitation') {
+      if (s.busy) s.lastActivityAt = Date.now()
       s.retryNotice = null
       s.elicitations.set(data.id, data)
       persistQuestionStep(s, data)
@@ -306,6 +347,7 @@ export function createSessionEvents({ broadcast, broadcastGlobalStatus, publishM
       broadcastGlobalStatus()
     } else if (type === 'elicitation_resolved') {
       if (!s.elicitations.delete(data.id)) return
+      if (s.busy) s.lastActivityAt = Date.now()
       updateQuestionStep(s, data.id, { status: 'cancelled' })
       syncTurnWait(s)
       if (s.record.requestId && !s.permissions.size && !s.elicitations.size) taskState(s,'running')

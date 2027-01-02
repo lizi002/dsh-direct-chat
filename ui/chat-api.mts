@@ -452,8 +452,8 @@ export function sessionMcp(id:string,signal:AbortSignal) {
   return request<{status:string;text:string;summary?:SessionMcpSummary;isolatedMcp?:IsolatedMcp;isolatedMcpError?:boolean}>(
     `/api/direct-chat/sessions/${encodeURIComponent(id)}/mcp`,{signal})
 }
-export function reconnectSession(id:string) {
-  return sendJson(`${sessionsUrl}/${encodeURIComponent(id)}/reconnect`,'POST',{})
+export function reconnectSession(id:string, options?: { force?: boolean }) {
+  return sendJson<Session>(`${sessionsUrl}/${encodeURIComponent(id)}/reconnect`,'POST',options?.force ? { force: true } : {})
 }
 export function addSessionMcpToConfig(id:string,name:string) {
   return sendJson(`${sessionsUrl}/${encodeURIComponent(id)}/mcp-config`,'POST',{action:'add-mcp',name})
